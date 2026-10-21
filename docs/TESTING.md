@@ -1,0 +1,130 @@
+# 自己測試 kmvpn
+
+分三個階段，由簡單到真實：
+
+| 階段 | 需要 | 驗證什麼 |
+|---|---|---|
+| A. 虛擬機 + 模擬伺服器 | 只要這台 Mac | 安裝、設定、LuCI、連線流程 |
+| B. 虛擬機 + 真實帳號 | 一組 KM 帳號（會佔用 1 個裝置名額） | 跟正式伺服器真的連得上、真的能上網 |
+| C. 實體路由器 | 一台裝了 OpenWrt 的路由器 | 家裡的手機、電腦透過路由器走 VPN |
+
+以下指令都在 Mac 的「終端機」執行，`#` 開頭的是說明，不用打。
+
+## 準備（只做一次）
+
+```bash
+brew install qemu go gh
+git clone https://github.com/p84183/km-openwrt.git ~/git/km-openwrt   # 已經有就略過
+cd ~/git/km-openwrt
+# 下載已建好的套件（ARM64 版 + LuCI 頁面）到 dist/
+gh release download --clobber -D dist -p '*aarch64*' -p 'luci-app-kmvpn*'
+```
+
+## A. 虛擬機 + 模擬伺服器
+
+`scripts/vm.sh` 會在 Mac 上開一台 OpenWrt 虛擬機。`25` 是 OpenWrt 25.12（用 `.apk`），`24` 是 24.10（用 `.ipk`），建議兩個都測。
+
+```bash
+cd ~/git/km-openwrt
+
+# 1. 開機（第一次會下載約 15MB 的 OpenWrt，約 1 分鐘）
+scripts/vm.sh start 25
+
+# 2. 安裝套件
+scripts/vm.sh install 25 dist/kmvpn-*-aarch64.apk dist/luci-app-kmvpn-*.apk
+#    24 版用：scripts/vm.sh install 24 dist/kmvpn_*_aarch64.ipk dist/luci-app-kmvpn_*_all.ipk
+
+# 3. 另開一個終端機視窗，啟動模擬伺服器（測試期間保持開著）
+cd ~/git/km-openwrt && go run ./tools/mockserver
+```
+
+4. 用瀏覽器打開 <http://127.0.0.1:8081>（24 版是 8080），帳號 `root`、密碼留空，按 Log in。
+5. 上方選單 **Services → KM VPN**，填：
+   - 啟用：打勾
+   - 帳號：`123`（任何數字都可以）
+   - 密碼：`test`（隨便填）
+   - 進階設定 → API 網址：`http://10.0.2.2:18080`（模擬伺服器）
+6. 按右下 **Save & Apply**，幾秒後重新整理頁面，上方「連線狀態」應該是綠色的「已連線」。
+7. 按「載入線路」，線路下拉選單會出現「測試線路」。
+
+確認封包有走 VPN：
+
+```bash
+scripts/vm.sh ssh 25 'kmvpn status; ping -c 3 8.8.8.8'
+```
+
+模擬伺服器只會回應 ping，所以 ping 有回應就代表封包經過了 VPN；開網頁會失敗是正常的。模擬伺服器的視窗也會印出 `udp login` 和 `pings answered`。
+
+可以再試試：
+
+- 進階設定把傳輸協定改成 **TCP**，Save & Apply 後狀態的伺服器後面會顯示（TCP）。
+- 模式改成 **智能**，Save & Apply 後 `scripts/vm.sh ssh 25 'ip route | wc -l'` 會變成 8000 多條。
+- 在模擬伺服器的視窗按 `Ctrl+C` 關掉它：約 13 秒後狀態變成「重新連線中」，重新執行 `go run ./tools/mockserver` 後會自己連回來。
+
+## B. 虛擬機 + 真實帳號
+
+虛擬機本身就能上網，所以不用路由器也能測正式伺服器。
+
+1. 在 LuCI 的 KM VPN 頁面：
+   - 帳號、密碼：填 App「我的」頁面上的帳號，以及在 App 設定的登入密碼
+   - 進階設定 → API 網址：**清空**（改用 App 相同的正式網域）
+2. Save & Apply，按「載入線路」選一條線路，再 Save & Apply。
+3. 確認：
+
+```bash
+scripts/vm.sh ssh 25 'kmvpn status'
+# 全域模式下，路由器對外的 IP 應該變成 VPN 伺服器的 IP
+scripts/vm.sh ssh 25 'wget -qO- https://api.ipify.org; echo'
+```
+
+在 LuCI 把「啟用」取消再 Save & Apply，同一個指令應該顯示你家原本的 IP。
+
+注意：路由器會以 Android 裝置的身分登入（可在進階設定改），會佔用帳號 1 個裝置名額。
+
+## C. 實體路由器
+
+1. **準備路由器**：到 [OpenWrt Firmware Selector](https://firmware-selector.openwrt.org/) 搜尋型號，照該型號 wiki 的說明刷機（GL.iNet 出廠就有 OpenWrt，可以跳過）。電腦用網路線接 LAN 埠，打開 <http://192.168.1.1>（GL.iNet 是 192.168.8.1，進階設定裡才是 LuCI）。
+2. **確認 CPU 架構與套件格式**：LuCI 首頁 Status → Overview 的「Architecture」，或 SSH 進去執行：
+
+   ```bash
+   cat /etc/openwrt_release | grep -E 'RELEASE|ARCH'
+   ```
+
+   `DISTRIB_ARCH` 決定要用哪個檔案（對照 README 的表格，例如 `aarch64_cortex-a53` → `aarch64`，`mipsel_24kc` → `mipsel`）；版本 25.12 以後用 `.apk`，24.10 以前用 `.ipk`。
+3. **安裝**（電腦上，把 IP 換成你的路由器）：
+
+   ```bash
+   scp -O dist/kmvpn-*-aarch64.apk dist/luci-app-kmvpn-*.apk root@192.168.1.1:/tmp/
+   ssh root@192.168.1.1 'apk update && apk add --allow-untrusted /tmp/kmvpn-*.apk /tmp/luci-app-kmvpn-*.apk'
+   # .ipk 版：ssh root@192.168.1.1 'opkg update && opkg install /tmp/*.ipk'
+   ```
+
+4. **設定**：同 B 的步驟 1–2。
+5. **驗證**：用連在這台路由器 Wi-Fi 的手機打開 <https://api.ipify.org>，應該看到 VPN 伺服器的 IP；智能模式下則是只有大陸網站走 VPN。也試試看 App 平常會用到的影音網站。
+
+## 出問題時要給我的資訊
+
+```bash
+# 虛擬機
+scripts/vm.sh ssh 25 'kmvpn version; kmvpn status; logread -e kmvpn | tail -50'
+# 實體路由器
+ssh root@192.168.1.1 'kmvpn version; kmvpn status; logread -e kmvpn | tail -50'
+```
+
+記錄裡不會出現密碼和 token。
+
+## 收尾
+
+```bash
+scripts/vm.sh stop 25        # 關機，下次 start 會保留設定
+scripts/vm.sh reset 25       # 整台丟掉，下次 start 是全新的 OpenWrt
+```
+
+虛擬機檔案在 `~/git/km-openwrt-vm`（約 1GB），不需要時可以整個資料夾刪掉。
+
+## 常見問題
+
+- **LuCI 顯示「No password set」**：測試用虛擬機可以忽略；實體路由器請到 System → Administration 設定密碼。
+- **狀態一直是「重新連線中」**：看 `logread -e kmvpn`。`connection refused` 代表模擬伺服器沒開；`登入逾時` 代表伺服器沒回應（防火牆或伺服器 IP、port 不對）。
+- **狀態是「已停止（錯誤）」**：帳號問題（不存在、到期、裝置數上限），訊息欄會寫原因；修正後在 LuCI 按 Save & Apply 或執行 `/etc/init.d/kmvpn restart`。
+- **`scripts/vm.sh start` 卡住**：執行 `scripts/vm.sh reset 25` 再重來。

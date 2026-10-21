@@ -5,7 +5,7 @@ KM VPN 的 OpenWrt 路由器版本。協定、API 與連線行為移植自 km-an
 - `kmvpn`：常駐程式（Go，靜態編譯，無額外相依）
 - `luci-app-kmvpn`：LuCI 設定頁（服務 → KM VPN）
 
-協定說明見 [docs/PROTOCOL.md](docs/PROTOCOL.md)，設計決策與待辦見 [docs/DECISIONS.md](docs/DECISIONS.md)。
+協定說明見 [docs/PROTOCOL.md](docs/PROTOCOL.md)，設計決策與待辦見 [docs/DECISIONS.md](docs/DECISIONS.md)，自己測試的步驟見 [docs/TESTING.md](docs/TESTING.md)。
 
 ## 建置
 
@@ -93,4 +93,6 @@ openwrt/kmvpn/        init script、UCI 設定、防火牆、hook
 openwrt/luci-app-kmvpn/  LuCI 頁面
 tools/mkipk/          不用 SDK 的 ipk 打包工具
 scripts/gen-cn-ip.sh  從 APNIC 產生大陸 IP 清單
+scripts/vm.sh         開 OpenWrt 虛擬機測試
+tools/mockserver/     模擬的 KM API 與 VPN 伺服器
 ```
