@@ -1,0 +1,23 @@
+config kmvpn 'main'
+	option enabled '0'
+	# KM 帳號（App「我的」頁面上的數字帳號）
+	option account ''
+	# 擇一：在 App 設定的登入密碼，或從 App 取得的 token
+	option password ''
+	option token ''
+	# 線路 ID，0 = 使用第一條線路；可在 LuCI 載入線路清單後選擇
+	option line_id '0'
+	# 指定伺服器（LineServerId），0 = 由 API 決定
+	option server_id '0'
+	# global = 全部流量走 VPN；smart = 只有中國大陸 IP 走 VPN（同 App 智能模式）
+	option mode 'global'
+	# auto = 依伺服器的 ProtocolPriority；也可以強制 udp 或 tcp
+	option protocol 'auto'
+	# 讓 LAN 裝置改用 VPN 伺服器提供的 DNS
+	option use_vpn_dns '0'
+	# 進階
+	option client_type '2'
+	option lang 'zh_tw'
+	option app_version '1.9'
+	option api_url ''
+	option mtu '1400'

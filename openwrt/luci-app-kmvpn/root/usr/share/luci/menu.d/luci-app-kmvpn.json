@@ -1,0 +1,14 @@
+{
+	"admin/services/kmvpn": {
+		"title": "KM VPN",
+		"order": 60,
+		"action": {
+			"type": "view",
+			"path": "kmvpn/settings"
+		},
+		"depends": {
+			"acl": [ "luci-app-kmvpn" ],
+			"uci": { "kmvpn": true }
+		}
+	}
+}

@@ -1,0 +1,22 @@
+#!/bin/sh
+# Create a "kmvpn" firewall zone bound to the kmvpn0 device (masquerade +
+# MSS clamping) so LAN clients are NATed out through the tunnel.
+# Runs once on install.
+
+if ! uci -q get firewall.kmvpn >/dev/null; then
+	uci set firewall.kmvpn=zone
+	uci set firewall.kmvpn.name='kmvpn'
+	uci add_list firewall.kmvpn.device='kmvpn0'
+	uci set firewall.kmvpn.input='REJECT'
+	uci set firewall.kmvpn.output='ACCEPT'
+	uci set firewall.kmvpn.forward='REJECT'
+	uci set firewall.kmvpn.masq='1'
+	uci set firewall.kmvpn.mtu_fix='1'
+
+	uci set firewall.kmvpn_fwd=forwarding
+	uci set firewall.kmvpn_fwd.src='lan'
+	uci set firewall.kmvpn_fwd.dest='kmvpn'
+	uci commit firewall
+	/etc/init.d/firewall reload >/dev/null 2>&1
+fi
+exit 0

@@ -1,0 +1,279 @@
+//go:build linux
+
+// Package netcfg creates the TUN device and manages addresses and routes
+// with plain ioctl/netlink, so the router needs no extra packages (ip-full).
+package netcfg
+
+import (
+	"bufio"
+	"encoding/binary"
+	"encoding/hex"
+	"fmt"
+	"net"
+	"os"
+	"strings"
+	"syscall"
+	"unsafe"
+
+	"golang.org/x/sys/unix"
+)
+
+// Tun is an open TUN device (IFF_TUN | IFF_NO_PI).
+type Tun struct {
+	*os.File
+	Name string
+}
+
+func OpenTun(name string) (*Tun, error) {
+	fd, err := unix.Open("/dev/net/tun", unix.O_RDWR|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, fmt.Errorf("open /dev/net/tun (kmod-tun 是否已安裝？): %w", err)
+	}
+	ifr, err := unix.NewIfreq(name)
+	if err != nil {
+		unix.Close(fd)
+		return nil, err
+	}
+	ifr.SetUint16(unix.IFF_TUN | unix.IFF_NO_PI)
+	if err := unix.IoctlIfreq(fd, unix.TUNSETIFF, ifr); err != nil {
+		unix.Close(fd)
+		return nil, fmt.Errorf("TUNSETIFF: %w", err)
+	}
+	if err := unix.SetNonblock(fd, true); err != nil {
+		unix.Close(fd)
+		return nil, err
+	}
+	// a non-blocking fd is registered with the Go poller, so Close() unblocks Read()
+	return &Tun{File: os.NewFile(uintptr(fd), "/dev/net/tun"), Name: ifr.Name()}, nil
+}
+
+// ConfigureLink sets the IPv4 address/prefix and MTU, then brings the link up.
+func ConfigureLink(name string, ip net.IP, prefix int, mtu int) error {
+	s, err := unix.Socket(unix.AF_INET, unix.SOCK_DGRAM|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		return err
+	}
+	defer unix.Close(s)
+
+	set := func(req uint, fill func(*unix.Ifreq) error) error {
+		ifr, err := unix.NewIfreq(name)
+		if err != nil {
+			return err
+		}
+		if err := fill(ifr); err != nil {
+			return err
+		}
+		return unix.IoctlIfreq(s, req, ifr)
+	}
+	if err := set(unix.SIOCSIFADDR, func(r *unix.Ifreq) error { return r.SetInet4Addr(ip.To4()) }); err != nil {
+		return fmt.Errorf("SIOCSIFADDR: %w", err)
+	}
+	mask := net.IP(net.CIDRMask(prefix, 32))
+	if err := set(unix.SIOCSIFNETMASK, func(r *unix.Ifreq) error { return r.SetInet4Addr(mask.To4()) }); err != nil {
+		return fmt.Errorf("SIOCSIFNETMASK: %w", err)
+	}
+	if err := set(unix.SIOCSIFMTU, func(r *unix.Ifreq) error { r.SetUint32(uint32(mtu)); return nil }); err != nil {
+		return fmt.Errorf("SIOCSIFMTU: %w", err)
+	}
+	ifr, err := unix.NewIfreq(name)
+	if err != nil {
+		return err
+	}
+	if err := unix.IoctlIfreq(s, unix.SIOCGIFFLAGS, ifr); err != nil {
+		return fmt.Errorf("SIOCGIFFLAGS: %w", err)
+	}
+	ifr.SetUint16(ifr.Uint16() | unix.IFF_UP | unix.IFF_RUNNING)
+	if err := unix.IoctlIfreq(s, unix.SIOCSIFFLAGS, ifr); err != nil {
+		return fmt.Errorf("SIOCSIFFLAGS: %w", err)
+	}
+	return nil
+}
+
+// Route is an IPv4 route. Gateway may be nil for a device route.
+type Route struct {
+	Dst     *net.IPNet
+	Gateway net.IP
+	Dev     string
+	Metric  int
+}
+
+func (r Route) String() string {
+	s := r.Dst.String()
+	if r.Gateway != nil {
+		s += " via " + r.Gateway.String()
+	}
+	return s + " dev " + r.Dev
+}
+
+// DefaultRoute returns the current IPv4 default route, ignoring the device
+// named exclude (our own tunnel).
+func DefaultRoute(exclude string) (Route, error) {
+	f, err := os.Open("/proc/net/route")
+	if err != nil {
+		return Route{}, err
+	}
+	defer f.Close()
+	best := Route{Metric: -1}
+	sc := bufio.NewScanner(f)
+	sc.Scan() // header
+	for sc.Scan() {
+		fl := strings.Fields(sc.Text())
+		if len(fl) < 8 || fl[0] == exclude {
+			continue
+		}
+		if fl[1] != "00000000" || fl[7] != "00000000" {
+			continue
+		}
+		var metric int
+		fmt.Sscanf(fl[6], "%d", &metric)
+		if best.Metric >= 0 && metric >= best.Metric {
+			continue
+		}
+		gw := procHexIP(fl[2])
+		if gw.Equal(net.IPv4zero) {
+			gw = nil
+		}
+		best = Route{Dst: &net.IPNet{IP: net.IPv4zero.To4(), Mask: net.CIDRMask(0, 32)}, Gateway: gw, Dev: fl[0], Metric: metric}
+	}
+	if best.Metric < 0 {
+		return Route{}, fmt.Errorf("找不到 IPv4 預設路由（WAN 是否已連線？）")
+	}
+	return best, nil
+}
+
+// procHexIP decodes an address printed by /proc/net/route, which dumps the
+// in-memory (network order) value as a host-order integer.
+func procHexIP(s string) net.IP {
+	b, err := hex.DecodeString(s)
+	if err != nil || len(b) != 4 {
+		return net.IPv4zero
+	}
+	v := binary.BigEndian.Uint32(b)
+	ip := make(net.IP, 4)
+	binary.NativeEndian.PutUint32(ip, v)
+	return ip
+}
+
+// RouteBatch adds/deletes many routes over one netlink socket.
+type RouteBatch struct {
+	fd  int
+	seq uint32
+}
+
+func NewRouteBatch() (*RouteBatch, error) {
+	fd, err := unix.Socket(unix.AF_NETLINK, unix.SOCK_RAW|unix.SOCK_CLOEXEC, unix.NETLINK_ROUTE)
+	if err != nil {
+		return nil, err
+	}
+	if err := unix.Bind(fd, &unix.SockaddrNetlink{Family: unix.AF_NETLINK}); err != nil {
+		unix.Close(fd)
+		return nil, err
+	}
+	return &RouteBatch{fd: fd}, nil
+}
+
+func (b *RouteBatch) Close() error { return unix.Close(b.fd) }
+
+func (b *RouteBatch) Add(r Route) error {
+	err := b.do(unix.RTM_NEWROUTE, unix.NLM_F_CREATE|unix.NLM_F_REPLACE, r)
+	return err
+}
+
+func (b *RouteBatch) Del(r Route) error {
+	err := b.do(unix.RTM_DELROUTE, 0, r)
+	if err == unix.ESRCH {
+		return nil
+	}
+	return err
+}
+
+func (b *RouteBatch) do(typ uint16, flags uint16, r Route) error {
+	ifi, err := net.InterfaceByName(r.Dev)
+	if err != nil {
+		return fmt.Errorf("interface %s: %w", r.Dev, err)
+	}
+	ones, _ := r.Dst.Mask.Size()
+
+	rtm := unix.RtMsg{
+		Family:  unix.AF_INET,
+		Dst_len: uint8(ones),
+		Table:   unix.RT_TABLE_MAIN,
+	}
+	if typ == unix.RTM_NEWROUTE {
+		rtm.Type = unix.RTN_UNICAST
+		rtm.Protocol = unix.RTPROT_STATIC
+		rtm.Scope = unix.RT_SCOPE_UNIVERSE
+		if r.Gateway == nil {
+			rtm.Scope = unix.RT_SCOPE_LINK
+		}
+	} else {
+		rtm.Scope = unix.RT_SCOPE_NOWHERE
+	}
+
+	var attrs []byte
+	attrs = appendAttr(attrs, unix.RTA_DST, r.Dst.IP.To4())
+	if r.Gateway != nil {
+		attrs = appendAttr(attrs, unix.RTA_GATEWAY, r.Gateway.To4())
+	}
+	oif := make([]byte, 4)
+	binary.NativeEndian.PutUint32(oif, uint32(ifi.Index))
+	attrs = appendAttr(attrs, unix.RTA_OIF, oif)
+	if r.Metric > 0 {
+		m := make([]byte, 4)
+		binary.NativeEndian.PutUint32(m, uint32(r.Metric))
+		attrs = appendAttr(attrs, unix.RTA_PRIORITY, m)
+	}
+
+	b.seq++
+	body := (*[unix.SizeofRtMsg]byte)(unsafe.Pointer(&rtm))[:]
+	msgLen := unix.SizeofNlMsghdr + len(body) + len(attrs)
+	msg := make([]byte, msgLen)
+	hdr := (*unix.NlMsghdr)(unsafe.Pointer(&msg[0]))
+	hdr.Len = uint32(msgLen)
+	hdr.Type = typ
+	hdr.Flags = unix.NLM_F_REQUEST | unix.NLM_F_ACK | flags
+	hdr.Seq = b.seq
+	copy(msg[unix.SizeofNlMsghdr:], body)
+	copy(msg[unix.SizeofNlMsghdr+len(body):], attrs)
+
+	if err := unix.Sendto(b.fd, msg, 0, &unix.SockaddrNetlink{Family: unix.AF_NETLINK}); err != nil {
+		return err
+	}
+	return b.ack()
+}
+
+func (b *RouteBatch) ack() error {
+	buf := make([]byte, 4096)
+	for {
+		n, _, err := unix.Recvfrom(b.fd, buf, 0)
+		if err != nil {
+			if err == unix.EINTR {
+				continue
+			}
+			return err
+		}
+		msgs, err := syscall.ParseNetlinkMessage(buf[:n])
+		if err != nil {
+			return err
+		}
+		for _, m := range msgs {
+			if m.Header.Seq != b.seq || m.Header.Type != unix.NLMSG_ERROR {
+				continue
+			}
+			code := int32(binary.NativeEndian.Uint32(m.Data[0:4]))
+			if code == 0 {
+				return nil
+			}
+			return unix.Errno(-code)
+		}
+	}
+}
+
+func appendAttr(b []byte, typ uint16, data []byte) []byte {
+	l := unix.SizeofRtAttr + len(data)
+	a := make([]byte, (l+unix.RTA_ALIGNTO-1) & ^(unix.RTA_ALIGNTO-1))
+	binary.NativeEndian.PutUint16(a[0:2], uint16(l))
+	binary.NativeEndian.PutUint16(a[2:4], typ)
+	copy(a[unix.SizeofRtAttr:], data)
+	return append(b, a...)
+}

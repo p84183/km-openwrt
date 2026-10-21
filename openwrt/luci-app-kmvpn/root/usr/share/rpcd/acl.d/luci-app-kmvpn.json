@@ -1,0 +1,19 @@
+{
+	"luci-app-kmvpn": {
+		"description": "Grant access to KM VPN configuration",
+		"read": {
+			"file": {
+				"/var/run/kmvpn/lines.json": [ "read" ],
+				"/var/run/kmvpn/status.json": [ "read" ]
+			},
+			"uci": [ "kmvpn" ]
+		},
+		"write": {
+			"file": {
+				"/usr/bin/kmvpn lines": [ "exec" ],
+				"/usr/bin/kmvpn lines *": [ "exec" ]
+			},
+			"uci": [ "kmvpn" ]
+		}
+	}
+}

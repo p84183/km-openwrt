@@ -1,0 +1,8 @@
+#!/bin/sh
+[ -n "${IPKG_INSTROOT}" ] && exit 0
+if [ -f /etc/uci-defaults/90-kmvpn ]; then
+	( . /etc/uci-defaults/90-kmvpn ) && rm -f /etc/uci-defaults/90-kmvpn
+fi
+/etc/init.d/kmvpn enable
+/etc/init.d/kmvpn restart
+exit 0

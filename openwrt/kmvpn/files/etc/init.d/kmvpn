@@ -1,0 +1,68 @@
+#!/bin/sh /etc/rc.common
+
+START=95
+STOP=10
+USE_PROCD=1
+
+PROG=/usr/bin/kmvpn
+CONF=/var/etc/kmvpn.json
+
+gen_config() {
+	. /usr/share/libubox/jshn.sh
+	local account password token line_id server_id mode protocol client_type lang app_version api_url mtu
+
+	config_get account main account
+	config_get password main password
+	config_get token main token
+	config_get line_id main line_id 0
+	config_get server_id main server_id 0
+	config_get mode main mode global
+	config_get protocol main protocol auto
+	config_get client_type main client_type 2
+	config_get lang main lang zh_tw
+	config_get app_version main app_version 1.9
+	config_get api_url main api_url
+	config_get mtu main mtu 1400
+
+	json_init
+	json_add_int account "${account:-0}"
+	json_add_string password "$password"
+	json_add_string token "$token"
+	json_add_int line_id "$line_id"
+	json_add_int server_id "$server_id"
+	json_add_string mode "$mode"
+	json_add_string protocol "$protocol"
+	json_add_int client_type "$client_type"
+	json_add_string lang "$lang"
+	json_add_string app_version "$app_version"
+	json_add_string api_url "$api_url"
+	json_add_string device_id "$(cat /sys/class/net/br-lan/address 2>/dev/null)"
+	json_add_string device kmvpn0
+	json_add_int mtu "$mtu"
+	json_add_string cn_route_file /usr/share/kmvpn/cn_ip.txt
+	json_add_string hook /usr/share/kmvpn/hook.sh
+	json_add_string state_dir /var/run/kmvpn
+
+	mkdir -p /var/etc
+	umask 077
+	json_dump > "$CONF"
+}
+
+start_service() {
+	config_load kmvpn
+	local enabled
+	config_get_bool enabled main enabled 0
+	gen_config
+	[ "$enabled" = 1 ] || return 0
+
+	procd_open_instance
+	procd_set_param command "$PROG" run -c "$CONF"
+	procd_set_param respawn 3600 5 0
+	procd_set_param stdout 1
+	procd_set_param stderr 1
+	procd_close_instance
+}
+
+service_triggers() {
+	procd_add_reload_trigger kmvpn
+}

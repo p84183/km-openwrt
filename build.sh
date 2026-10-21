@@ -1,0 +1,52 @@
+#!/bin/sh
+# Cross-compile kmvpn for common OpenWrt CPUs and build .ipk files into dist/.
+#   ./build.sh                 all targets
+#   ./build.sh mipsel aarch64  only these
+set -e
+cd "$(dirname "$0")"
+
+VERSION=${VERSION:-$(git describe --tags --always --dirty 2>/dev/null | sed 's/^v//')}
+VERSION=${VERSION:-0.0.0}
+case "$VERSION" in [0-9]*) ;; *) VERSION="0.0.0-$VERSION" ;; esac
+export SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct 2>/dev/null || date +%s)}
+
+# label  GOARCH  extra env                OpenWrt package archs it fits
+TARGETS="
+mipsel   mipsle  GOMIPS=softfloat         mipsel_24kc,mipsel_74kc,mipsel_mips32 (MT7621/MT7628...)
+mips     mips    GOMIPS=softfloat         mips_24kc,mips_mips32 (ath79/QCA9558...)
+armv7    arm     GOARM=7                  arm_cortex-a7/a9/a15/a53 32-bit (IPQ40xx, MT7623, Pi2...)
+armv5    arm     GOARM=5                  arm_arm926ej-s,arm_xscale,armv5/v6 舊機
+aarch64  arm64   -                        aarch64_cortex-a53/a72/generic (MT7981/MT7986, IPQ807x, Pi3/4...)
+x86_64   amd64   -                        x86_64
+i386     386     GO386=softfloat          i386_pentium4,i386_pentium-mmx
+"
+
+want="$*"
+mkdir -p dist/bin
+rm -f dist/*.ipk
+go build -o dist/mkipk ./tools/mkipk
+
+echo "$TARGETS" | while read -r label goarch extra fits; do
+	[ -n "$label" ] || continue
+	if [ -n "$want" ] && ! echo " $want " | grep -q " $label "; then continue; fi
+	bin=dist/bin/kmvpn-$label
+	echo ">> $label ($goarch $extra)"
+	env CGO_ENABLED=0 GOOS=linux GOARCH=$goarch $( [ "$extra" = - ] || echo "$extra" ) \
+		go build -trimpath -ldflags "-s -w -X main.version=$VERSION" -o "$bin" ./cmd/kmvpn
+	dist/mkipk -name kmvpn -version "$VERSION" -arch all \
+		-depends "libc, kmod-tun, ca-bundle" \
+		-desc "KM VPN client for OpenWrt ($label: $fits)" \
+		-conffiles /etc/config/kmvpn \
+		-postinst openwrt/kmvpn/control/postinst -prerm openwrt/kmvpn/control/prerm \
+		-out "dist/kmvpn_${VERSION}_${label}.ipk" \
+		"$bin:/usr/bin/kmvpn" openwrt/kmvpn/files:/
+done
+
+dist/mkipk -name luci-app-kmvpn -version "$VERSION" -arch all -section luci \
+	-depends "kmvpn, luci-base" \
+	-desc "LuCI page for KM VPN" \
+	-postinst openwrt/luci-app-kmvpn/control/postinst \
+	-out "dist/luci-app-kmvpn_${VERSION}_all.ipk" \
+	openwrt/luci-app-kmvpn/htdocs:/www openwrt/luci-app-kmvpn/root:/
+
+ls -l dist/*.ipk
