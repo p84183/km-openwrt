@@ -24,6 +24,11 @@
 - `Architecture: all`，用檔名區分 CPU（`kmvpn_<版本>_<mipsel|mips|armv7|armv5|aarch64|x86_64|i386>.ipk`），安裝時要自己挑對的檔案。
 - LuCI 頁面是獨立的 `luci-app-kmvpn_<版本>_all.ipk`。
 
+### D3b. 同時提供 ipk 與 apk（2026-10-21）
+
+- OpenWrt 25.12 已是正式版且改用 apk（apk-tools v3），24.10 以前仍是 ipk，GL.iNet 原廠韌體目前也是 ipk。
+- 兩種都產生：ipk 用自製的 `tools/mkipk`（Mac 上就能建），apk 需要 apk-tools v3 的 `mkpkg`，macOS 沒有，所以在 GitHub Actions 用 OpenWrt SDK 內附的 apk 產生。
+
 ### D4. 路由器的行為對齊 App
 
 - 預設以 Android（ClientType=2）身分登入，可在 LuCI 進階設定改。
@@ -40,10 +45,12 @@
 
 ## TODO
 
-- [ ] **實機測試**：還沒在真的 OpenWrt 上跑過。先用 ARM64 VM（QEMU + armsr/armv8 映像，Apple Silicon 可硬體加速、與 MT7981 同架構）或手邊路由器驗證：安裝、TUN 建立、netlink 路由、防火牆 NAT、LuCI 頁面。
+- [x] 虛擬機測試（2026-10-21，QEMU ARM64，OpenWrt 24.10.8 用 ipk、25.12.6 用 apk，搭配本機模擬伺服器）：安裝與相依套件、防火牆區域、UDP/TCP 登入、全域/智能路由、封包往返、斷線偵測與重連、停止後清除路由、LuCI 狀態與線路載入都正常。
+- [ ] 實體路由器測試（建議 MT7981 機型，例如 GL.iNet MT3000），以及 LAN 裝置經由 NAT 走 VPN（虛擬機只測了路由器本身的流量）。
 - [ ] 用真實帳號對正式伺服器測試登入、資料轉送、`SHOULD_CHANGE_SERVER` 換伺服器。
 - [ ] 確定目標機型；若有低階機（≤16MB flash / ≤64MB RAM）需求，評估改寫成 C，或用 UPX 壓縮 Go 執行檔。
-- [ ] OpenWrt 24.10 之後的 snapshot／25.x 改用 apk 套件格式，需要另外產生 `.apk`。
+- [x] OpenWrt 25.12（已是正式版）改用 apk：CI 用官方 SDK 裡的 `apk mkpkg` 產生 `.apk`（`scripts/mkapk.sh`），目前未簽章，安裝要加 `--allow-untrusted`。
+- [ ] apk 套件簽章，以及自建套件來源（feed）讓使用者不用 `--allow-untrusted`。
 - [ ] 智能模式的 DNS 處理（App 的 `DnsInterruptManager`：非大陸 IP 的 DNS 回應改問 8.8.8.8）。
 - [ ] 斷線重連期間 LAN 流量會走 WAN（沒有 kill switch），評估是否加選項。
 - [ ] IPv6：目前只處理 IPv4，LAN 的 IPv6 流量不會經過 VPN。

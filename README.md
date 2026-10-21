@@ -29,9 +29,22 @@ KM VPN 的 OpenWrt 路由器版本。協定、API 與連線行為移植自 km-an
 | `kmvpn_*_i386.ipk` | i386_* | 舊 x86 |
 | `luci-app-kmvpn_*_all.ipk` | 全部 | |
 
-push 到 GitHub 時 Actions 會自動建置；打 `v*` tag 會把 ipk 附在 Release 上。
+push 到 GitHub 時 Actions 會自動建置 ipk 與 apk；打 `v*` tag 會把它們附在 Release 上。本機要建 apk 時，設定 `APK=<OpenWrt SDK>/staging_dir/host/bin/apk`（只能在 Linux 上）。
 
 ## 安裝
+
+OpenWrt 25.12 以後用 `.apk`，24.10 以前（以及 GL.iNet 原廠韌體）用 `.ipk`。`.apk` 只能在 GitHub Actions 產生（見 Releases）。
+
+OpenWrt 25.12+：
+
+```bash
+scp kmvpn-*-aarch64.apk luci-app-kmvpn-*.apk root@192.168.1.1:/tmp/
+ssh root@192.168.1.1
+apk update
+apk add --allow-untrusted /tmp/kmvpn-*.apk /tmp/luci-app-kmvpn-*.apk
+```
+
+OpenWrt 24.10 以前：
 
 ```bash
 scp dist/kmvpn_*_mipsel.ipk dist/luci-app-kmvpn_*_all.ipk root@192.168.1.1:/tmp/
