@@ -30,8 +30,14 @@ type Config struct {
 	Device      string `json:"device"`
 	MTU         int    `json:"mtu"`
 	CNRouteFile string `json:"cn_route_file"`
-	Hook        string `json:"hook"`
-	StateDir    string `json:"state_dir"`
+
+	// DNS is "auto" (smart mode: split, global mode: vpn), "split", "vpn" or "none".
+	DNS        string `json:"dns"`
+	ForeignDNS string `json:"foreign_dns"` // split mode: resolver for non-mainland names
+	DNSListen  string `json:"dns_listen"`  // split mode: local forwarder address
+
+	Hook     string `json:"hook"`
+	StateDir string `json:"state_dir"`
 }
 
 func LoadConfig(path string) (*Config, error) {
@@ -59,6 +65,9 @@ func (c *Config) setDefaults() {
 	def(&c.AppVersion, "1.9")
 	def(&c.Device, "kmvpn0")
 	def(&c.CNRouteFile, "/usr/share/kmvpn/cn_ip.txt")
+	def(&c.DNS, "auto")
+	def(&c.ForeignDNS, "8.8.8.8")
+	def(&c.DNSListen, "127.0.0.1:53535")
 	def(&c.StateDir, "/var/run/kmvpn")
 	if c.ClientType == 0 {
 		c.ClientType = 2 // android; see km-ios Variables.swift for the list
@@ -78,8 +87,25 @@ func (c *Config) validate() error {
 	if c.Mode != "global" && c.Mode != "smart" {
 		return fmt.Errorf("mode 必須是 global 或 smart")
 	}
+	switch c.DNS {
+	case "auto", "split", "vpn", "none":
+	default:
+		return fmt.Errorf("dns 必須是 auto、split、vpn 或 none")
+	}
 	if c.Protocol != "auto" && c.Protocol != "udp" && c.Protocol != "tcp" {
 		return fmt.Errorf("protocol 必須是 auto、udp 或 tcp")
 	}
 	return nil
+}
+
+// DNSMode resolves "auto": split DNS only makes sense when part of the
+// traffic stays outside the tunnel.
+func (c *Config) DNSMode() string {
+	if c.DNS != "auto" {
+		return c.DNS
+	}
+	if c.Mode == "smart" {
+		return "split"
+	}
+	return "vpn"
 }

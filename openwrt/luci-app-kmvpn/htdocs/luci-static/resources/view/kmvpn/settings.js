@@ -116,7 +116,16 @@ return view.extend({
 		o.value('global', '全域（所有流量走 VPN）');
 		o.value('smart', '智能（只有中國大陸 IP 走 VPN）');
 
-		o = s.taboption('basic', form.Flag, 'use_vpn_dns', '使用 VPN 的 DNS', '連線後讓路由器的 dnsmasq 改用 VPN 伺服器提供的 DNS。');
+		o = s.taboption('basic', form.ListValue, 'dns', 'DNS',
+			'智能模式需要分流：大陸網站用 VPN 的 DNS 才會拿到大陸 IP 而走 VPN，國外網站用境外 DNS 才不會被污染。');
+		o.value('auto', '自動（智能模式分流，全域模式用 VPN 的 DNS）');
+		o.value('split', '分流');
+		o.value('vpn', '全部用 VPN 的 DNS');
+		o.value('none', '不更改路由器的 DNS');
+
+		o = s.taboption('advanced', form.Value, 'foreign_dns', '境外 DNS', 'DNS 分流時，非大陸網域改問這台 DNS（經由原本的網路）。');
+		o.datatype = 'ip4addr';
+		o.placeholder = '8.8.8.8';
 
 		o = s.taboption('advanced', form.ListValue, 'protocol', '傳輸協定');
 		o.value('auto', '自動（依伺服器設定）');

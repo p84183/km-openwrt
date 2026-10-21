@@ -1,7 +1,7 @@
 #!/bin/sh
 # Called by kmvpn with "up" or "down".
-# Env: DEVICE TUNNEL_IP DNS GATEWAY SERVER_IP MODE
-. /lib/functions.sh
+# Env: DEVICE TUNNEL_IP DNS DNS_SERVER GATEWAY SERVER_IP MODE
+# DNS_SERVER (dnsmasq syntax, may be empty) is where dnsmasq should forward to.
 
 DNSMASQ_SNIPPET=kmvpn.conf
 
@@ -11,12 +11,10 @@ dnsmasq_dirs() {
 
 case "$1" in
 up)
-	logger -t kmvpn "up: $DEVICE ip=$TUNNEL_IP dns=$DNS mode=$MODE"
-	config_load kmvpn
-	config_get_bool use_vpn_dns main use_vpn_dns 0
-	if [ "$use_vpn_dns" = 1 ] && [ -n "$DNS" ] && [ "$DNS" != "0.0.0.0" ]; then
+	logger -t kmvpn "up: $DEVICE ip=$TUNNEL_IP dns=$DNS dns_server=$DNS_SERVER mode=$MODE"
+	if [ -n "$DNS_SERVER" ]; then
 		for d in $(dnsmasq_dirs); do
-			printf 'server=%s\nno-resolv\n' "$DNS" > "$d/$DNSMASQ_SNIPPET"
+			printf 'server=%s\nno-resolv\n' "$DNS_SERVER" > "$d/$DNSMASQ_SNIPPET"
 		done
 		/etc/init.d/dnsmasq restart >/dev/null 2>&1
 	fi

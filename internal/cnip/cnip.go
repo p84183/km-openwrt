@@ -1,0 +1,63 @@
+// Package cnip holds the mainland China IPv4 list used by smart mode
+// (km-android res/raw/cn_ip.txt, RouteTableManager).
+package cnip
+
+import (
+	"bufio"
+	"encoding/binary"
+	"io"
+	"net"
+	"os"
+	"sort"
+	"strings"
+)
+
+type span struct{ lo, hi uint32 }
+
+// List is a sorted set of IPv4 networks.
+type List struct {
+	Nets  []*net.IPNet
+	spans []span
+}
+
+func Load(path string) (*List, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return Parse(f)
+}
+
+// Parse reads one CIDR per line; blank lines and # comments are skipped.
+func Parse(r io.Reader) (*List, error) {
+	l := &List{}
+	sc := bufio.NewScanner(r)
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		_, n, err := net.ParseCIDR(line)
+		if err != nil || n.IP.To4() == nil {
+			continue
+		}
+		l.Nets = append(l.Nets, n)
+		lo := binary.BigEndian.Uint32(n.IP.To4())
+		ones, _ := n.Mask.Size()
+		l.spans = append(l.spans, span{lo, lo | (1<<(32-ones) - 1)})
+	}
+	sort.Slice(l.spans, func(i, j int) bool { return l.spans[i].lo < l.spans[j].lo })
+	return l, sc.Err()
+}
+
+// Contains reports whether ip is in the list.
+func (l *List) Contains(ip net.IP) bool {
+	v4 := ip.To4()
+	if l == nil || v4 == nil {
+		return false
+	}
+	v := binary.BigEndian.Uint32(v4)
+	i := sort.Search(len(l.spans), func(i int) bool { return l.spans[i].lo > v })
+	return i > 0 && v <= l.spans[i-1].hi
+}

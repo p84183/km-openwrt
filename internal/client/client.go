@@ -3,7 +3,6 @@
 package client
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -17,6 +16,8 @@ import (
 	"time"
 
 	"github.com/p84183/km-openwrt/internal/api"
+	"github.com/p84183/km-openwrt/internal/cnip"
+	"github.com/p84183/km-openwrt/internal/dnsproxy"
 	"github.com/p84183/km-openwrt/internal/netcfg"
 	"github.com/p84183/km-openwrt/internal/proto"
 	"github.com/p84183/km-openwrt/internal/tunnel"
@@ -48,6 +49,9 @@ type Client struct {
 	speedSeq   uint32
 	rx, tx     atomic.Uint64
 	reconnects int
+
+	cn  *cnip.List      // smart mode only
+	dns *dnsproxy.Proxy // DNS "split" only
 }
 
 func New(cfg *Config) *Client {
@@ -65,6 +69,23 @@ func (c *Client) API() *api.Client { return c.api }
 func (c *Client) Run(ctx context.Context) error {
 	c.status.update(func(s *Status) { *s = Status{State: StateStarting, Since: time.Now().Unix()} })
 	defer c.status.update(func(s *Status) { s.State = StateStopped; s.Message = "" })
+
+	if c.cfg.Mode == "smart" || c.cfg.DNSMode() == "split" {
+		cn, err := cnip.Load(c.cfg.CNRouteFile)
+		if err != nil {
+			return err
+		}
+		c.cn = cn
+	}
+	if c.cfg.DNSMode() == "split" {
+		c.dns = &dnsproxy.Proxy{Listen: c.cfg.DNSListen, Foreign: net.JoinHostPort(c.cfg.ForeignDNS, "53"), CN: c.cn}
+		if err := c.dns.Start(); err != nil {
+			log.Printf("split dns disabled: %v", err)
+			c.dns = nil
+		} else {
+			defer c.dns.Close()
+		}
+	}
 
 	backoff := 2 * time.Second
 	for ctx.Err() == nil {
@@ -512,11 +533,7 @@ func (c *Client) bringUp(serverIP net.IP, li proto.LoginInfo) (*upState, error) 
 	var routes []netcfg.Route
 	add := func(n *net.IPNet) { routes = append(routes, netcfg.Route{Dst: n, Dev: tun.Name}) }
 	if c.cfg.Mode == "smart" {
-		nets, err := loadCIDRs(c.cfg.CNRouteFile)
-		if err != nil {
-			return nil, err
-		}
-		for _, n := range nets {
+		for _, n := range c.cn.Nets {
 			add(n)
 		}
 	} else {
@@ -545,10 +562,20 @@ func (c *Client) bringUp(serverIP net.IP, li proto.LoginInfo) (*upState, error) 
 	}
 	log.Printf("%s up, %s mode, %d routes (%d failed), wan=%s", tun.Name, c.cfg.Mode, len(routes), failed, wan)
 
+	// DNS_SERVER = what dnsmasq should forward to while the tunnel is up
+	dnsServer := ""
+	switch {
+	case c.dns != nil:
+		c.dns.SetVPNDNS(li.DNS.String())
+		dnsServer = strings.Replace(c.cfg.DNSListen, ":", "#", 1)
+	case c.cfg.DNSMode() == "vpn" && !li.DNS.Equal(net.IPv4zero):
+		dnsServer = li.DNS.String()
+	}
 	u.env = []string{
 		"DEVICE=" + tun.Name,
 		"TUNNEL_IP=" + li.IP.String(),
 		"DNS=" + li.DNS.String(),
+		"DNS_SERVER=" + dnsServer,
 		"GATEWAY=" + li.Gateway.String(),
 		"SERVER_IP=" + serverIP.String(),
 		"MODE=" + c.cfg.Mode,
@@ -561,6 +588,9 @@ func (c *Client) bringUp(serverIP net.IP, li proto.LoginInfo) (*upState, error) 
 func (u *upState) down() {
 	if u.env != nil {
 		u.c.runHook("down", u.env)
+	}
+	if u.c.dns != nil {
+		u.c.dns.SetVPNDNS("")
 	}
 	// routes through the device disappear with it
 	if u.tun != nil {
@@ -590,26 +620,4 @@ func (c *Client) runHook(action string, env []string) {
 
 func hostNet(ip net.IP) *net.IPNet {
 	return &net.IPNet{IP: ip.To4(), Mask: net.CIDRMask(32, 32)}
-}
-
-func loadCIDRs(path string) ([]*net.IPNet, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	var out []*net.IPNet
-	sc := bufio.NewScanner(f)
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		_, n, err := net.ParseCIDR(line)
-		if err != nil || n.IP.To4() == nil {
-			continue
-		}
-		out = append(out, n)
-	}
-	return out, sc.Err()
 }

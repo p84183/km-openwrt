@@ -1,0 +1,105 @@
+package dnsproxy
+
+import (
+	"net"
+	"strings"
+	"testing"
+
+	"golang.org/x/net/dns/dnsmessage"
+
+	"github.com/p84183/km-openwrt/internal/cnip"
+)
+
+// fakeDNS answers A queries from a table and every AAAA with ::1.
+func fakeDNS(t *testing.T, table map[string]string) string {
+	c, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { c.Close() })
+	go func() {
+		buf := make([]byte, 2048)
+		for {
+			n, from, err := c.ReadFromUDP(buf)
+			if err != nil {
+				return
+			}
+			var p dnsmessage.Parser
+			h, _ := p.Start(buf[:n])
+			q, _ := p.Question()
+			b := dnsmessage.NewBuilder(nil, dnsmessage.Header{ID: h.ID, Response: true})
+			b.EnableCompression()
+			_ = b.StartQuestions()
+			_ = b.Question(q)
+			_ = b.StartAnswers()
+			rh := dnsmessage.ResourceHeader{Name: q.Name, Class: dnsmessage.ClassINET, TTL: 60}
+			if q.Type == dnsmessage.TypeA {
+				if ip := table[q.Name.String()]; ip != "" {
+					var a [4]byte
+					copy(a[:], net.ParseIP(ip).To4())
+					_ = b.AResource(rh, dnsmessage.AResource{A: a})
+				}
+			} else if q.Type == dnsmessage.TypeAAAA {
+				_ = b.AAAAResource(rh, dnsmessage.AAAAResource{AAAA: [16]byte{15: 1}})
+			}
+			resp, _ := b.Finish()
+			c.WriteToUDP(resp, from)
+		}
+	}()
+	return c.LocalAddr().String()
+}
+
+func query(name string, typ dnsmessage.Type) []byte {
+	b := dnsmessage.NewBuilder(nil, dnsmessage.Header{ID: 7, RecursionDesired: true})
+	_ = b.StartQuestions()
+	_ = b.Question(dnsmessage.Question{Name: dnsmessage.MustNewName(name), Type: typ, Class: dnsmessage.ClassINET})
+	m, _ := b.Finish()
+	return m
+}
+
+func TestSplit(t *testing.T) {
+	cn, _ := cnip.Parse(strings.NewReader("183.2.0.0/16\n# comment\n"))
+	vpn := fakeDNS(t, map[string]string{"baidu.com.": "183.2.172.177", "google.com.": "157.240.7.20"})
+	foreign := fakeDNS(t, map[string]string{"baidu.com.": "103.235.47.188", "google.com.": "142.250.1.1"})
+
+	p := &Proxy{Foreign: foreign, CN: cn}
+	vhost, vport, _ := net.SplitHostPort(vpn)
+	p.SetVPNDNS(vhost)
+	p.vpn = net.JoinHostPort(vhost, vport) // test server is not on :53
+
+	check := func(name, want string) {
+		t.Helper()
+		got := aRecords(p.Resolve(query(name, dnsmessage.TypeA)))
+		if len(got) != 1 || got[0].String() != want {
+			t.Fatalf("%s: got %v want %s", name, got, want)
+		}
+	}
+	check("baidu.com.", "183.2.172.177") // mainland answer from the VPN DNS
+	check("google.com.", "142.250.1.1")  // poisoned answer replaced by the foreign one
+
+	// AAAA: hidden for mainland names, passed through for others
+	var parser dnsmessage.Parser
+	if h, _ := parser.Start(p.Resolve(query("baidu.com.", dnsmessage.TypeAAAA))); !h.Response {
+		t.Fatal("no response for baidu AAAA")
+	}
+	_ = parser.SkipAllQuestions()
+	if _, err := parser.AnswerHeader(); err != dnsmessage.ErrSectionDone {
+		t.Fatal("baidu AAAA should be empty")
+	}
+	if resp := p.Resolve(query("google.com.", dnsmessage.TypeAAAA)); len(resp) < 40 {
+		t.Fatal("google AAAA should be answered")
+	}
+
+	// tunnel down: everything goes to the foreign DNS
+	p.SetVPNDNS("")
+	check("baidu.com.", "103.235.47.188")
+}
+
+func TestCNList(t *testing.T) {
+	l, _ := cnip.Parse(strings.NewReader("1.0.1.0/24\n1.0.8.0/21\n223.5.5.0/24\n"))
+	for ip, want := range map[string]bool{"1.0.1.9": true, "1.0.2.1": false, "1.0.15.255": true, "223.5.5.5": true, "8.8.8.8": false, "0.0.0.1": false} {
+		if got := l.Contains(net.ParseIP(ip)); got != want {
+			t.Errorf("%s: got %v", ip, got)
+		}
+	}
+}

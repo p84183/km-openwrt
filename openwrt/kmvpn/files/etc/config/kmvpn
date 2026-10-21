@@ -13,8 +13,10 @@ config kmvpn 'main'
 	option mode 'global'
 	# auto = 依伺服器的 ProtocolPriority；也可以強制 udp 或 tcp
 	option protocol 'auto'
-	# 讓 LAN 裝置改用 VPN 伺服器提供的 DNS
-	option use_vpn_dns '0'
+	# DNS：auto = 智能模式自動分流（大陸網域用 VPN 的 DNS、其他用境外 DNS），全域模式用 VPN 的 DNS
+	#      split / vpn / none（none = 不更改路由器的 DNS）
+	option dns 'auto'
+	option foreign_dns '8.8.8.8'
 	# 進階
 	option client_type '2'
 	option lang 'zh_tw'

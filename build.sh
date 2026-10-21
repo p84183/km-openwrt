@@ -55,4 +55,4 @@ dist/mkipk -name luci-app-kmvpn -version "$VERSION" -arch all -section luci \
 
 [ -z "$APK" ] || scripts/mkapk.sh "$APK_VERSION" luci
 
-ls -l dist/*.ipk dist/*.apk 2>/dev/null
+ls -l dist/*.ipk dist/*.apk 2>/dev/null || true
