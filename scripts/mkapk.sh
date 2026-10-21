@@ -1,0 +1,42 @@
+#!/bin/sh
+# Build OpenWrt 25.12+ .apk packages (apk-tools v3) from the same files as
+# the ipk. Needs an apk binary with "mkpkg", e.g. the one in the OpenWrt SDK:
+#   APK=<sdk>/staging_dir/host/bin/apk scripts/mkapk.sh <version> <label> <kmvpn-binary>
+#   APK=... scripts/mkapk.sh <version> luci
+set -e
+: "${APK:?set APK to an apk-tools v3 binary}"
+ver=$1 label=$2 bin=$3
+root=$(cd "$(dirname "$0")/.." && pwd)
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+meta() {
+	set -- --info "version:$ver" --info "arch:noarch" --info "license:Proprietary" \
+		--info "origin:km-openwrt" --info "url:https://github.com/p84183/km-openwrt" \
+		--info "maintainer:km-openwrt" "$@"
+	"$APK" mkpkg "$@"
+}
+
+if [ "$label" = luci ]; then
+	mkdir -p "$work/files"
+	cp -R "$root/openwrt/luci-app-kmvpn/htdocs" "$work/files/www"
+	cp -R "$root/openwrt/luci-app-kmvpn/root/." "$work/files/"
+	meta --info "name:luci-app-kmvpn" --info "description:LuCI page for KM VPN" \
+		--info "depends:kmvpn luci-base" \
+		--script "post-install:$root/openwrt/luci-app-kmvpn/control/postinst" \
+		--script "post-upgrade:$root/openwrt/luci-app-kmvpn/control/postinst" \
+		--files "$work/files" --output "$root/dist/luci-app-kmvpn-$ver.apk"
+	exit 0
+fi
+
+mkdir -p "$work/files/usr/bin" "$work/files/lib/apk/packages"
+cp -R "$root/openwrt/kmvpn/files/." "$work/files/"
+cp "$bin" "$work/files/usr/bin/kmvpn"
+chmod 755 "$work/files/usr/bin/kmvpn"
+echo /etc/config/kmvpn > "$work/files/lib/apk/packages/kmvpn.conffiles"
+meta --info "name:kmvpn" --info "description:KM VPN client for OpenWrt ($label)" \
+	--info "depends:kmod-tun ca-bundle" \
+	--script "post-install:$root/openwrt/kmvpn/control/postinst" \
+	--script "post-upgrade:$root/openwrt/kmvpn/control/postinst" \
+	--script "pre-deinstall:$root/openwrt/kmvpn/control/prerm" \
+	--files "$work/files" --output "$root/dist/kmvpn-$ver-$label.apk"

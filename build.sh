@@ -21,9 +21,12 @@ x86_64   amd64   -                        x86_64
 i386     386     GO386=softfloat          i386_pentium4,i386_pentium-mmx
 "
 
+# apk (OpenWrt 25.12+) needs "<x.y.z>[_pN]-r0" versions
+APK_VERSION=$(echo "$VERSION" | sed -E 's/^([0-9.]+)-([0-9]+)-g[0-9a-f]+.*/\1_p\2/; s/^([0-9.]+)(_p[0-9]+)?.*/\1\2/')-r0
+
 want="$*"
 mkdir -p dist/bin
-rm -f dist/*.ipk
+rm -f dist/*.ipk dist/*.apk
 go build -o dist/mkipk ./tools/mkipk
 
 echo "$TARGETS" | while read -r label goarch extra fits; do
@@ -33,6 +36,7 @@ echo "$TARGETS" | while read -r label goarch extra fits; do
 	echo ">> $label ($goarch $extra)"
 	env CGO_ENABLED=0 GOOS=linux GOARCH=$goarch $( [ "$extra" = - ] || echo "$extra" ) \
 		go build -trimpath -ldflags "-s -w -X main.version=$VERSION" -o "$bin" ./cmd/kmvpn
+	[ -z "$APK" ] || scripts/mkapk.sh "$APK_VERSION" "$label" "$bin"
 	dist/mkipk -name kmvpn -version "$VERSION" -arch all \
 		-depends "libc, kmod-tun, ca-bundle" \
 		-desc "KM VPN client for OpenWrt ($label: $fits)" \
@@ -49,4 +53,6 @@ dist/mkipk -name luci-app-kmvpn -version "$VERSION" -arch all -section luci \
 	-out "dist/luci-app-kmvpn_${VERSION}_all.ipk" \
 	openwrt/luci-app-kmvpn/htdocs:/www openwrt/luci-app-kmvpn/root:/
 
-ls -l dist/*.ipk
+[ -z "$APK" ] || scripts/mkapk.sh "$APK_VERSION" luci
+
+ls -l dist/*.ipk dist/*.apk 2>/dev/null

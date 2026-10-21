@@ -9,6 +9,10 @@ on:
 permissions:
   contents: write
 
+env:
+  # only its host "apk" (apk-tools v3, with mkpkg) is used, to build .apk packages
+  OPENWRT_SDK: https://downloads.openwrt.org/releases/25.12.6/targets/x86/64/openwrt-sdk-25.12.6-x86-64_gcc-14.3.0_musl.Linux-x86_64.tar.zst
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -20,12 +24,22 @@ jobs:
         with:
           go-version-file: go.mod
       - run: go vet ./... && go test ./...
+      - name: Fetch apk-tools from the OpenWrt SDK
+        run: |
+          mkdir -p "$RUNNER_TEMP/sdk"
+          curl -fsSL "$OPENWRT_SDK" | tar --zstd -x -C "$RUNNER_TEMP/sdk" --strip-components=1 --wildcards '*/staging_dir/host/*'
+          echo "APK=$RUNNER_TEMP/sdk/staging_dir/host/bin/apk" >> "$GITHUB_ENV"
+          "$RUNNER_TEMP/sdk/staging_dir/host/bin/apk" --version
       - run: ./build.sh
       - uses: actions/upload-artifact@v4
         with:
-          name: ipk
-          path: dist/*.ipk
+          name: packages
+          path: |
+            dist/*.ipk
+            dist/*.apk
       - if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/*.ipk
+          files: |
+            dist/*.ipk
+            dist/*.apk
