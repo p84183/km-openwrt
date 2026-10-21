@@ -67,7 +67,7 @@ scripts/vm.sh ssh 25 'kmvpn status; ping -c 3 8.8.8.8'
 
 1. 在 LuCI 的 KM VPN 頁面：
    - 帳號、密碼：填 App「我的」頁面上的帳號，以及在 App 設定的登入密碼
-   - 進階設定 → API 網址：**清空**（改用 App 相同的正式網域）
+   - 進階設定 → API 網址：改回 `https://kmvpn.net`（或清空，效果相同）
 2. Save & Apply，按「載入線路」選一條線路，再 Save & Apply。
 3. 確認：
 

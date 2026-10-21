@@ -143,8 +143,11 @@ return view.extend({
 		o.value('zh_tw', '繁體中文');
 		o.value('en', 'English');
 
-		o = s.taboption('advanced', form.Value, 'api_url', 'API 網址', '留空則自動使用 App 相同的網域清單；填寫後只會使用這個網址。');
+		o = s.taboption('advanced', form.Value, 'api_url', 'API 網址', '留空 = https://kmvpn.net');
 		o.placeholder = 'https://kmvpn.net';
+
+		o = s.taboption('advanced', form.Flag, 'domain_fallback', '備援網域',
+			'API 網址連不上時，改試 App 的每月備援網域（*.xyz）與 kmvpn.net。');
 
 		o = s.taboption('advanced', form.Value, 'app_version', '回報版本');
 		o.placeholder = '1.9';

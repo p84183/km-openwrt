@@ -21,5 +21,8 @@ config kmvpn 'main'
 	option client_type '2'
 	option lang 'zh_tw'
 	option app_version '1.9'
-	option api_url ''
+	# API 網址（預設 https://kmvpn.net）
+	option api_url 'https://kmvpn.net'
+	# 連不上 API 網址時，改試 App 的每月備援網域（*.xyz）與 kmvpn.net
+	option domain_fallback '0'
 	option mtu '1400'

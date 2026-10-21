@@ -37,6 +37,12 @@
 - 大陸 IP 清單用 `scripts/gen-cn-ip.sh` 從 APNIC 公開資料產生，不直接複製 App 內的檔案。
 - LAN 流量透過防火牆區域 `kmvpn`（綁定 `kmvpn0`、masquerade、MSS clamping）轉出。
 
+### D4b. API 網域（2026-10-21）
+
+- 預設只用 `https://kmvpn.net`，LuCI 可改成其他網址。
+- 「備援網域」開關（預設關）：開啟後連不上時，依 App 的方式改試每月產生的 `*.xyz` 網域，最後再試 kmvpn.net。
+- 2026-10 實測：當月兩個 `.xyz` 網域都查不到 DNS 記錄，只有 kmvpn.net 有回應。
+
 ### D5. 程式碼放在 GitHub private repo
 
 - `p84183/km-openwrt`：private。

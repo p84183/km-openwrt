@@ -9,7 +9,7 @@ CONF=/var/etc/kmvpn.json
 
 gen_config() {
 	. /usr/share/libubox/jshn.sh
-	local account password token line_id server_id mode protocol client_type lang app_version api_url mtu dns foreign_dns
+	local account password token line_id server_id mode protocol client_type lang app_version api_url domain_fallback mtu dns foreign_dns
 
 	config_get account main account
 	config_get password main password
@@ -21,7 +21,8 @@ gen_config() {
 	config_get client_type main client_type 2
 	config_get lang main lang zh_tw
 	config_get app_version main app_version 1.9
-	config_get api_url main api_url
+	config_get api_url main api_url https://kmvpn.net
+	config_get_bool domain_fallback main domain_fallback 0
 	config_get mtu main mtu 1400
 	config_get dns main dns auto
 	config_get foreign_dns main foreign_dns 8.8.8.8
@@ -38,6 +39,7 @@ gen_config() {
 	json_add_string lang "$lang"
 	json_add_string app_version "$app_version"
 	json_add_string api_url "$api_url"
+	json_add_boolean domain_fallback "$domain_fallback"
 	json_add_string device_id "$(cat /sys/class/net/br-lan/address 2>/dev/null)"
 	json_add_string device kmvpn0
 	json_add_int mtu "$mtu"

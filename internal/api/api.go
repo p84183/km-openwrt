@@ -21,8 +21,11 @@ import (
 const BaseDomain = "https://kmvpn.net"
 
 type Client struct {
-	// APIURL, when set, is tried before the generated domains.
-	APIURL     string
+	// APIURL is the API host (default kmvpn.net).
+	APIURL string
+	// Fallback also tries the monthly md5 domains and kmvpn.net when APIURL
+	// fails (Md5DomainManager / ApiServerValidator in the apps).
+	Fallback   bool
 	ClientType int
 	Lang       string
 	Version    string
@@ -31,9 +34,14 @@ type Client struct {
 	current string
 }
 
-func New(apiURL string, clientType int, lang, version string) *Client {
+func New(apiURL string, fallback bool, clientType int, lang, version string) *Client {
+	apiURL = strings.TrimRight(apiURL, "/")
+	if apiURL == "" {
+		apiURL = BaseDomain
+	}
 	return &Client{
-		APIURL:     strings.TrimRight(apiURL, "/"),
+		APIURL:     apiURL,
+		Fallback:   fallback,
 		ClientType: clientType,
 		Lang:       lang,
 		Version:    version,
@@ -133,11 +141,11 @@ func (a Available) Usable() bool {
 	return a.Code == StatPremium || a.Code == StatDataRunOut || a.Code == StatTimeRunOut
 }
 
-// Domains returns the API hosts to try: only the configured one when set,
-// otherwise the monthly md5 domains, then kmvpn.net
+// Domains returns the API hosts to try: APIURL alone, or with Fallback the
+// last host that worked, APIURL, the monthly md5 domains, then kmvpn.net
 // (Md5DomainManager.generateMd5Domain).
 func (c *Client) Domains(now time.Time) []string {
-	if c.APIURL != "" {
+	if !c.Fallback {
 		return []string{c.APIURL}
 	}
 	var out []string
@@ -152,6 +160,7 @@ func (c *Client) Domains(now time.Time) []string {
 	if c.current != "" {
 		add(c.current)
 	}
+	add(c.APIURL)
 	now = now.UTC()
 	for week := 1; week <= 2; week++ {
 		add(GenerateDomain(MonthlyKey(now.Year(), int(now.Month()), week)))

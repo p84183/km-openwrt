@@ -57,7 +57,7 @@ type Client struct {
 func New(cfg *Config) *Client {
 	return &Client{
 		cfg:    cfg,
-		api:    api.New(cfg.APIURL, cfg.ClientType, cfg.Lang, cfg.AppVersion),
+		api:    api.New(cfg.APIURL, cfg.DomainFallback, cfg.ClientType, cfg.Lang, cfg.AppVersion),
 		status: newStatusWriter(cfg.StateDir),
 		token:  cfg.Token,
 	}

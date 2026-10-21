@@ -25,7 +25,9 @@ type Config struct {
 	Lang       string `json:"lang"`
 	AppVersion string `json:"app_version"`
 	APIURL     string `json:"api_url"`
-	DeviceID   string `json:"device_id"`
+	// DomainFallback also tries the generated backup domains when APIURL fails.
+	DomainFallback bool   `json:"domain_fallback"`
+	DeviceID       string `json:"device_id"`
 
 	Device      string `json:"device"`
 	MTU         int    `json:"mtu"`

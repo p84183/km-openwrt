@@ -21,15 +21,19 @@ func TestGenerateDomain(t *testing.T) {
 }
 
 func TestDomainsOrder(t *testing.T) {
-	c := New("https://example.com/", 2, "zh_tw", "1.9")
-	ds := c.Domains(time.Date(2026, 10, 21, 0, 0, 0, 0, time.UTC))
-	if len(ds) != 1 || ds[0] != "https://example.com" {
-		t.Fatalf("override domains=%v", ds)
-	}
-	c = New("", 2, "zh_tw", "1.9")
-	ds = c.Domains(time.Date(2026, 10, 21, 0, 0, 0, 0, time.UTC))
-	if len(ds) != 3 || ds[2] != BaseDomain {
+	now := time.Date(2026, 10, 21, 0, 0, 0, 0, time.UTC)
+	if ds := New("", false, 2, "zh_tw", "1.9").Domains(now); len(ds) != 1 || ds[0] != BaseDomain {
 		t.Fatalf("default domains=%v", ds)
+	}
+	if ds := New("https://example.com/", false, 2, "zh_tw", "1.9").Domains(now); len(ds) != 1 || ds[0] != "https://example.com" {
+		t.Fatalf("custom domains=%v", ds)
+	}
+	ds := New("https://example.com/", true, 2, "zh_tw", "1.9").Domains(now)
+	if len(ds) != 4 || ds[0] != "https://example.com" || ds[3] != BaseDomain {
+		t.Fatalf("fallback domains=%v", ds)
+	}
+	if ds := New("", true, 2, "zh_tw", "1.9").Domains(now); len(ds) != 3 || ds[0] != BaseDomain || ds[2] == BaseDomain {
+		t.Fatalf("default fallback domains=%v", ds)
 	}
 }
 
@@ -44,7 +48,7 @@ func TestCheckAvailable(t *testing.T) {
 			"Servers":[{"LineServerId":9,"ServerIP":"5.6.7.8","UdpPort":1000,"TcpPort":1001,"ProtocolPriority":"udp, tcp"}]}}`)
 	}))
 	defer srv.Close()
-	c := New(srv.URL, 2, "zh_tw", "1.9")
+	c := New(srv.URL, false, 2, "zh_tw", "1.9")
 	a, err := c.CheckAvailable(context.Background(), 123, "tk", 1, 0, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -62,7 +66,7 @@ func TestAPIErrorStops(t *testing.T) {
 		fmt.Fprint(w, `{"Status":0,"Msg":"密碼錯誤","Data":null}`)
 	}))
 	defer srv.Close()
-	c := New(srv.URL, 2, "zh_tw", "1.9")
+	c := New(srv.URL, false, 2, "zh_tw", "1.9")
 	_, err := c.Login(context.Background(), 1, "x")
 	if ae, ok := err.(*APIError); !ok || ae.Msg != "密碼錯誤" {
 		t.Fatalf("err=%v", err)
