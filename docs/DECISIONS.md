@@ -46,12 +46,13 @@
 ## TODO
 
 - [x] 虛擬機測試（步驟見 TESTING.md）（2026-10-21，QEMU ARM64，OpenWrt 24.10.8 用 ipk、25.12.6 用 apk，搭配本機模擬伺服器）：安裝與相依套件、防火牆區域、UDP/TCP 登入、全域/智能路由、封包往返、斷線偵測與重連、停止後清除路由、LuCI 狀態與線路載入都正常。
+- [x] 真實帳號測試（2026-10-21，虛擬機連正式伺服器）：API 登入、自動選線路、UDP 與 TCP 都連得上；全域模式對外 IP 變成深圳阿里雲，大陸網站正常，國外網站（Google 等）連不上（伺服器端看來只放行大陸流量）。
+- [ ] **智能模式的 DNS（優先）**：用本地 DNS 時，百度等網站會解析到海外節點而不走 VPN；開「使用 VPN 的 DNS」後大陸網站正確走 VPN，但國外網域會被污染（google.com 解析成錯誤 IP）而打不開。需要像 App 的 `DnsInterruptManager` 一樣分流：大陸結果走 VPN DNS，其餘改問境外 DNS（或用 dnsmasq + 網域清單）。
 - [ ] 實體路由器測試（建議 MT7981 機型，例如 GL.iNet MT3000），以及 LAN 裝置經由 NAT 走 VPN（虛擬機只測了路由器本身的流量）。
 - [ ] 用真實帳號對正式伺服器測試登入、資料轉送、`SHOULD_CHANGE_SERVER` 換伺服器。
 - [ ] 確定目標機型；若有低階機（≤16MB flash / ≤64MB RAM）需求，評估改寫成 C，或用 UPX 壓縮 Go 執行檔。
 - [x] OpenWrt 25.12（已是正式版）改用 apk：CI 用官方 SDK 裡的 `apk mkpkg` 產生 `.apk`（`scripts/mkapk.sh`），目前未簽章，安裝要加 `--allow-untrusted`。
 - [ ] apk 套件簽章，以及自建套件來源（feed）讓使用者不用 `--allow-untrusted`。
-- [ ] 智能模式的 DNS 處理（App 的 `DnsInterruptManager`：非大陸 IP 的 DNS 回應改問 8.8.8.8）。
 - [ ] 斷線重連期間 LAN 流量會走 WAN（沒有 kill switch），評估是否加選項。
 - [ ] IPv6：目前只處理 IPv4，LAN 的 IPv6 流量不會經過 VPN。
 - [ ] 加上 OpenWrt SDK 用的 `Makefile`（golang-package.mk），讓套件可以進正式 feed、對應精確的 Architecture。
