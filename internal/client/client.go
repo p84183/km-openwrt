@@ -44,6 +44,7 @@ type Client struct {
 
 	token      string
 	identity   int
+	wasUp      bool // a session came up since the last cycle
 	speedSeq   uint32
 	rx, tx     atomic.Uint64
 	reconnects int
@@ -70,6 +71,10 @@ func (c *Client) Run(ctx context.Context) error {
 		err := c.cycle(ctx)
 		if ctx.Err() != nil {
 			break
+		}
+		if c.wasUp {
+			c.wasUp = false
+			backoff = 2 * time.Second
 		}
 		var fe *fatalError
 		switch {
@@ -292,6 +297,7 @@ func (c *Client) session(ctx context.Context, cand candidate, memberIP string, t
 	}
 	defer up.down()
 	res.connected = true
+	c.wasUp = true
 
 	name := cand.server.ServerName
 	if name == "" {

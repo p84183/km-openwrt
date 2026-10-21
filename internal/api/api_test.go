@@ -23,8 +23,13 @@ func TestGenerateDomain(t *testing.T) {
 func TestDomainsOrder(t *testing.T) {
 	c := New("https://example.com/", 2, "zh_tw", "1.9")
 	ds := c.Domains(time.Date(2026, 10, 21, 0, 0, 0, 0, time.UTC))
-	if len(ds) != 4 || ds[0] != "https://example.com" || ds[3] != BaseDomain {
-		t.Fatalf("domains=%v", ds)
+	if len(ds) != 1 || ds[0] != "https://example.com" {
+		t.Fatalf("override domains=%v", ds)
+	}
+	c = New("", 2, "zh_tw", "1.9")
+	ds = c.Domains(time.Date(2026, 10, 21, 0, 0, 0, 0, time.UTC))
+	if len(ds) != 3 || ds[2] != BaseDomain {
+		t.Fatalf("default domains=%v", ds)
 	}
 }
 

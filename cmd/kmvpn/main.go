@@ -41,6 +41,7 @@ func main() {
 	cfgPath := fs.String("c", defaultConfig, "config file")
 	_ = fs.Parse(os.Args[2:])
 	log.SetFlags(0)
+	log.SetOutput(os.Stdout) // procd logs stdout as daemon.info, stderr as daemon.err
 
 	switch cmd {
 	case "run":

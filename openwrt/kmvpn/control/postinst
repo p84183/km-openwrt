@@ -4,5 +4,5 @@ if [ -f /etc/uci-defaults/90-kmvpn ]; then
 	( . /etc/uci-defaults/90-kmvpn ) && rm -f /etc/uci-defaults/90-kmvpn
 fi
 /etc/init.d/kmvpn enable
-/etc/init.d/kmvpn restart
+/etc/init.d/kmvpn restart >/dev/null 2>&1
 exit 0

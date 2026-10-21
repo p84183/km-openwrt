@@ -1,5 +1,5 @@
 #!/bin/sh
 [ -n "${IPKG_INSTROOT}" ] && exit 0
-/etc/init.d/kmvpn stop
+/etc/init.d/kmvpn stop >/dev/null 2>&1
 /etc/init.d/kmvpn disable
 exit 0

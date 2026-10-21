@@ -133,9 +133,13 @@ func (a Available) Usable() bool {
 	return a.Code == StatPremium || a.Code == StatDataRunOut || a.Code == StatTimeRunOut
 }
 
-// Domains returns the API hosts to try, in order: the configured one, then
-// the monthly md5 domains, then kmvpn.net (Md5DomainManager.generateMd5Domain).
+// Domains returns the API hosts to try: only the configured one when set,
+// otherwise the monthly md5 domains, then kmvpn.net
+// (Md5DomainManager.generateMd5Domain).
 func (c *Client) Domains(now time.Time) []string {
+	if c.APIURL != "" {
+		return []string{c.APIURL}
+	}
 	var out []string
 	add := func(d string) {
 		for _, x := range out {
@@ -147,9 +151,6 @@ func (c *Client) Domains(now time.Time) []string {
 	}
 	if c.current != "" {
 		add(c.current)
-	}
-	if c.APIURL != "" {
-		add(c.APIURL)
 	}
 	now = now.UTC()
 	for week := 1; week <= 2; week++ {
@@ -219,7 +220,12 @@ func (c *Client) callOne(ctx context.Context, domain, path string, params url.Va
 	}
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
-		return err
+		// url.Error repeats the full URL, which may carry the password or token
+		var ue *url.Error
+		if errors.As(err, &ue) {
+			err = ue.Err
+		}
+		return fmt.Errorf("%s%s: %w", domain, path, err)
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
