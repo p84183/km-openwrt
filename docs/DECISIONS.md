@@ -40,7 +40,7 @@
 
 ## TODO
 
-- [ ] **實機測試**：還沒在真的 OpenWrt 上跑過。先用 x86_64 VM（QEMU）或手邊路由器驗證：安裝、TUN 建立、netlink 路由、防火牆 NAT、LuCI 頁面。
+- [ ] **實機測試**：還沒在真的 OpenWrt 上跑過。先用 ARM64 VM（QEMU + armsr/armv8 映像，Apple Silicon 可硬體加速、與 MT7981 同架構）或手邊路由器驗證：安裝、TUN 建立、netlink 路由、防火牆 NAT、LuCI 頁面。
 - [ ] 用真實帳號對正式伺服器測試登入、資料轉送、`SHOULD_CHANGE_SERVER` 換伺服器。
 - [ ] 確定目標機型；若有低階機（≤16MB flash / ≤64MB RAM）需求，評估改寫成 C，或用 UPX 壓縮 Go 執行檔。
 - [ ] OpenWrt 24.10 之後的 snapshot／25.x 改用 apk 套件格式，需要另外產生 `.apk`。
