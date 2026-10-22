@@ -44,6 +44,10 @@ func TestCandidatesOrder(t *testing.T) {
 	if got = c.candidates(av); len(got) != 1 || got[0].server.ServerIP != "b" {
 		t.Fatalf("server filter: %+v", got)
 	}
+	c.cfg.ServerID = 99 // not on this line
+	if got = c.candidates(av); len(got) != 3 {
+		t.Fatalf("stale server filter: %+v", got)
+	}
 }
 
 var loginOK = []byte{1, 10, 8, 0, 5, 1, 1, 1, 1, 10, 8, 0, 1}

@@ -159,6 +159,16 @@ func (c *Client) lineID(ctx context.Context) (int, error) {
 	if len(lines) == 0 {
 		return 0, fatal("API 沒有回傳任何線路")
 	}
+	// a server picked without a line: use the line it belongs to
+	if c.cfg.ServerID != 0 {
+		for _, l := range lines {
+			for _, s := range l.Servers {
+				if s.LineServerID == c.cfg.ServerID {
+					return l.LineID, nil
+				}
+			}
+		}
+	}
 	return lines[0].LineID, nil
 }
 
@@ -174,6 +184,11 @@ func (c *Client) candidates(av api.Available) []candidate {
 		if c.cfg.ServerID == 0 || s.LineServerID == c.cfg.ServerID {
 			servers = append(servers, s)
 		}
+	}
+	if len(servers) == 0 && c.cfg.ServerID != 0 {
+		// the chosen server is not on this line (stale setting): use the line's servers
+		log.Printf("server %d is not on this line, using all of its servers", c.cfg.ServerID)
+		servers = av.Servers
 	}
 	protos := func(s api.Server) []string {
 		if c.cfg.Protocol != "auto" {

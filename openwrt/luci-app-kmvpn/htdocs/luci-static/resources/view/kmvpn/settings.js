@@ -5,6 +5,7 @@
 'require ui';
 'require poll';
 'require dom';
+'require uci';
 
 var stateText = {
 	starting: '啟動中',
@@ -92,14 +93,45 @@ return view.extend({
 			o.value(String(l.LineId), l.LineName || l.LineNameEN || ('#' + l.LineId));
 		});
 
-		o = s.taboption('basic', form.ListValue, 'server_id', '伺服器');
-		o.value('0', '自動');
+		// One server dropdown per line, all stored in server_id; only the one
+		// matching the selected line is shown, so the list follows the line.
+		var serverOption = function(name, lineId, entries) {
+			var so = s.taboption('basic', form.ListValue, name, '伺服器');
+			so.ucioption = 'server_id';
+			so.depends('line_id', lineId);
+			so.value('0', '自動');
+			entries.forEach(function(e) { so.value(e[0], e[1]); });
+			// a server from another line falls back to "auto"
+			so.cfgvalue = function(section_id) {
+				var v = String(uci.get('kmvpn', section_id, 'server_id') || '0');
+				return entries.some(function(e) { return e[0] == v; }) ? v : '0';
+			};
+			// the hidden dropdowns must not delete the shared option
+			so.remove = function() {};
+			// compare with what is stored, not with cfgvalue(): after switching
+			// lines "auto" is shown but the old server is still stored
+			so.parse = function(section_id) {
+				if (!this.isActive(section_id))
+					return Promise.resolve();
+				var v = this.formvalue(section_id);
+				if (v != null && v != String(uci.get('kmvpn', section_id, 'server_id') || '0'))
+					uci.set('kmvpn', section_id, 'server_id', v);
+				return Promise.resolve();
+			};
+		};
+		var serverName = function(srv, i) { return srv.ServerName || srv.ServerNameEN || ('線路 ' + (i + 1)); };
+		var all = [];
 		lines.forEach(function(l) {
+			var entries = [];
 			(l.Servers || []).forEach(function(srv, i) {
-				if (srv.LineServerId)
-					o.value(String(srv.LineServerId), '%s - %s'.format(l.LineName || l.LineId, srv.ServerName || ('線路 ' + (i + 1))));
+				if (!srv.LineServerId)
+					return;
+				entries.push([ String(srv.LineServerId), serverName(srv, i) ]);
+				all.push([ String(srv.LineServerId), '%s - %s'.format(l.LineName || l.LineId, serverName(srv, i)) ]);
 			});
+			serverOption('_server_' + l.LineId, String(l.LineId), entries);
 		});
+		serverOption('_server_auto', '0', all);
 
 		o = s.taboption('basic', form.Button, '_lines', '線路清單');
 		o.inputtitle = '載入線路';
