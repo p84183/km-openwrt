@@ -5,7 +5,8 @@
 ### D1. 實作語言：先用 Go（2026-10-21）
 
 - 協定是自訂的明文封包加上 HTTPS/JSON API（見 [PROTOCOL.md](PROTOCOL.md)），不需要特殊函式庫，任何語言都寫得出來，差別在體積與建置成本。
-- 實測 `-ldflags "-s -w"` 的執行檔約 5.5–6MB，ipk 約 2.1–2.4MB（gzip），RAM 約 10–15MB。
+- 實測 `-ldflags "-s -w"` 的執行檔約 5.5–6MB，ipk 約 2.1–2.4MB（gzip），RAM 約 10–15MB（Go 1.22）。
+  2026-11-04 升到 Go 1.27.3（1.22 已停止維護）後，執行檔約 6.5–7.9MB，ipk 約 2.8–3.0MB。
 - Go 只要一台電腦就能交叉編譯 mips/mipsel/arm/arm64/x86，不需要 OpenWrt SDK，開發與測試最快。
 - 替代方案：
   - **C**：執行檔約 50–100KB、RAM 1MB 以下，但每個架構都要用對應版本的 OpenWrt SDK 編譯，HTTPS/JSON 要接 uclient/json-c，程式量較大。

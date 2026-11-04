@@ -9,7 +9,7 @@ KM VPN 的 OpenWrt 路由器版本。協定、API 與連線行為移植自 km-an
 
 ## 建置
 
-需要 Go 1.22 以上，不需要 OpenWrt SDK。
+需要 Go 1.26 以上；go.mod 指定 toolchain go1.27.3，本機的 Go（1.21 以後）會自動下載這個版本，不需要 OpenWrt SDK。
 
 ```bash
 ./build.sh            # 全部架構
