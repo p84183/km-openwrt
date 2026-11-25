@@ -116,7 +116,14 @@ install)
 		list="$list /tmp/$name"
 	done
 	if [ "$v" = 25 ]; then
-		vssh "apk update >/dev/null && apk add --allow-untrusted $list"
+		# signed build (dist/km-openwrt.pem next to the packages): trust our key
+		# like a real router would; otherwise fall back to --allow-untrusted
+		key=$(dirname "$1")/km-openwrt.pem untrusted=--allow-untrusted
+		if [ -f "$key" ]; then
+			vssh "mkdir -p /etc/apk/keys && cat > /etc/apk/keys/km-openwrt.pem" < "$key"
+			untrusted=
+		fi
+		vssh "apk update >/dev/null && apk add $untrusted $list"
 	else
 		vssh "opkg update >/dev/null && opkg install --force-reinstall $list"
 	fi

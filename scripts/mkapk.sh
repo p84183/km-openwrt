@@ -3,6 +3,9 @@
 # the ipk. Needs an apk binary with "mkpkg", e.g. the one in the OpenWrt SDK:
 #   APK=<sdk>/staging_dir/host/bin/apk scripts/mkapk.sh <version> <label> <kmvpn-binary>
 #   APK=... scripts/mkapk.sh <version> luci
+# Set APK_SIGN_KEY to an ECDSA (prime256v1) private key in PEM format to sign
+# the packages (see scripts/genkey.sh); without it they are unsigned and the
+# router needs "apk add --allow-untrusted".
 set -e
 : "${APK:?set APK to an apk-tools v3 binary}"
 ver=$1 label=$2 bin=$3
@@ -14,6 +17,7 @@ meta() {
 	set -- --info "version:$ver" --info "arch:noarch" --info "license:Proprietary" \
 		--info "origin:km-openwrt" --info "url:https://github.com/p84183/km-openwrt" \
 		--info "maintainer:km-openwrt" "$@"
+	[ -z "$APK_SIGN_KEY" ] || set -- --sign "$APK_SIGN_KEY" "$@"
 	"$APK" mkpkg "$@"
 }
 

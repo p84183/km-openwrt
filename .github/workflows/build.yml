@@ -30,16 +30,38 @@ jobs:
           curl -fsSL "$OPENWRT_SDK" | tar --zstd -x -C "$RUNNER_TEMP/sdk" --strip-components=1 --wildcards '*/staging_dir/host/*'
           echo "APK=$RUNNER_TEMP/sdk/staging_dir/host/bin/apk" >> "$GITHUB_ENV"
           "$RUNNER_TEMP/sdk/staging_dir/host/bin/apk" --version
+      - name: Load the apk signing key
+        env:
+          APK_SIGN_KEY_PEM: ${{ secrets.APK_SIGN_KEY }}
+        run: |
+          if [ -z "$APK_SIGN_KEY_PEM" ]; then
+            echo "::warning::secret APK_SIGN_KEY is not set: .apk packages will be unsigned (see scripts/genkey.sh)"
+            case "$GITHUB_REF" in refs/tags/v*) echo "::error::refusing to release unsigned .apk packages"; exit 1 ;; esac
+            exit 0
+          fi
+          umask 077
+          printf '%s\n' "$APK_SIGN_KEY_PEM" > "$RUNNER_TEMP/apk-sign.key"
+          echo "APK_SIGN_KEY=$RUNNER_TEMP/apk-sign.key" >> "$GITHUB_ENV"
       - run: ./build.sh
+      - name: Check the .apk signatures
+        if: env.APK_SIGN_KEY != ''
+        run: |
+          mkdir -p "$RUNNER_TEMP/keys"
+          cp dist/km-openwrt.pem "$RUNNER_TEMP/keys/"
+          for f in dist/*.apk; do "$APK" --keys-dir "$RUNNER_TEMP/keys" verify "$f"; done
+      - if: always()
+        run: rm -f "$RUNNER_TEMP/apk-sign.key"
       - uses: actions/upload-artifact@v4
         with:
           name: packages
           path: |
             dist/*.ipk
             dist/*.apk
+            dist/km-openwrt.pem
       - if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           files: |
             dist/*.ipk
             dist/*.apk
+            dist/km-openwrt.pem

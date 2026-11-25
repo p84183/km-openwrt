@@ -17,8 +17,10 @@ brew install qemu go gh
 git clone https://github.com/p84183/km-openwrt.git ~/git/km-openwrt   # 已經有就略過
 cd ~/git/km-openwrt
 # 下載已建好的套件（ARM64 版 + LuCI 頁面）到 dist/
-gh release download --clobber -D dist -p '*aarch64*' -p 'luci-app-kmvpn*'
+gh release download --clobber -D dist -p '*aarch64*' -p 'luci-app-kmvpn*' -p 'km-openwrt.pem'
 ```
+
+`km-openwrt.pem` 是 `.apk` 套件的簽章公鑰，OpenWrt 25.12 要靠它確認套件是我們發佈的（見 C 的第 3 步）。
 
 ## A. 虛擬機 + 模擬伺服器
 
@@ -30,7 +32,7 @@ cd ~/git/km-openwrt
 # 1. 開機（第一次會下載約 15MB 的 OpenWrt，約 1 分鐘）
 scripts/vm.sh start 25
 
-# 2. 安裝套件
+# 2. 安裝套件（dist/ 裡有 km-openwrt.pem 時會先把它裝進虛擬機，等於一併測簽章）
 scripts/vm.sh install 25 dist/kmvpn-*-aarch64.apk dist/luci-app-kmvpn-*.apk
 #    24 版用：scripts/vm.sh install 24 dist/kmvpn_*_aarch64.ipk dist/luci-app-kmvpn_*_all.ipk
 
@@ -94,10 +96,16 @@ scripts/vm.sh ssh 25 'wget -qO- https://api.ipify.org; echo'
 3. **安裝**（電腦上，把 IP 換成你的路由器）：
 
    ```bash
-   scp -O dist/kmvpn-*-aarch64.apk dist/luci-app-kmvpn-*.apk root@192.168.1.1:/tmp/
-   ssh root@192.168.1.1 'apk update && apk add --allow-untrusted /tmp/kmvpn-*.apk /tmp/luci-app-kmvpn-*.apk'
+   scp -O dist/km-openwrt.pem dist/kmvpn-*-aarch64.apk dist/luci-app-kmvpn-*.apk root@192.168.1.1:/tmp/
+   # 第一次：信任我們的簽章公鑰（之後就不用了）
+   ssh root@192.168.1.1 'cp /tmp/km-openwrt.pem /etc/apk/keys/'
+   ssh root@192.168.1.1 'apk update && apk add /tmp/kmvpn-*.apk /tmp/luci-app-kmvpn-*.apk'
    # .ipk 版：ssh root@192.168.1.1 'opkg update && opkg install /tmp/*.ipk'
    ```
+
+   為什麼要公鑰：OpenWrt 25.12 的 apk 只安裝「用 `/etc/apk/keys/` 裡的金鑰簽過」的套件，預設只有 OpenWrt 官方的金鑰。不先放我們的公鑰，就會出現 `ERROR: ...: UNTRUSTED signature`（從 LuCI 的 System → Software 上傳也一樣）。公鑰放好以後，用 LuCI 上傳 `.apk` 安裝也可以。
+
+   比較舊、沒簽章的 build 只能用 `apk add --allow-untrusted ...` 安裝。這個參數會略過簽章檢查，apk 就無法發現檔案被調包，只適合自己下載、自己傳進路由器的測試情境。
 
 4. **設定**：同 B 的步驟 1–2。
 5. **驗證**：用連在這台路由器 Wi-Fi 的手機打開 <https://api.ipify.org>，應該看到 VPN 伺服器的 IP；智能模式下則是只有大陸網站走 VPN。也試試看 App 平常會用到的影音網站。
@@ -127,4 +135,5 @@ scripts/vm.sh reset 25       # 整台丟掉，下次 start 是全新的 OpenWrt
 - **LuCI 顯示「No password set」**：測試用虛擬機可以忽略；實體路由器請到 System → Administration 設定密碼。
 - **狀態一直是「重新連線中」**：看 `logread -e kmvpn`。`connection refused` 代表模擬伺服器沒開；`登入逾時` 代表伺服器沒回應（防火牆或伺服器 IP、port 不對）。
 - **狀態是「已停止（錯誤）」**：帳號問題（不存在、到期、裝置數上限），訊息欄會寫原因；修正後在 LuCI 按 Save & Apply 或執行 `/etc/init.d/kmvpn restart`。
+- **安裝時 `UNTRUSTED signature`**：路由器還沒有我們的公鑰，照 C 的第 3 步把 `km-openwrt.pem` 放進 `/etc/apk/keys/`。如果已經放了還是出現，代表套件是用別把金鑰簽的（或沒簽章），請確認公鑰和套件來自同一個 Release。
 - **`scripts/vm.sh start` 卡住**：執行 `scripts/vm.sh reset 25` 再重來。
