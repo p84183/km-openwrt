@@ -52,6 +52,8 @@ OpenWrt 25.12+：
 
 `.apk` 套件由 CI 用本專案的金鑰簽章。路由器預設只信任 OpenWrt 官方金鑰，所以第一次要先把我們的公鑰 `km-openwrt.pem`（跟套件一起放在 Release 裡）裝進 `/etc/apk/keys/`，否則安裝會出現 `UNTRUSTED signature`。公鑰只要裝一次，之後升級（包括從 LuCI 的 System → Software 上傳安裝）都不用再處理。
 
+不想用 SSH 的話，可以在 LuCI 安裝官方的 `luci-app-filemanager`，用它把公鑰上傳到 `/etc/apk/keys/`（步驟見 docs/TESTING.md 的 C 段）。
+
 `kmvpn` 套件本身也帶著這把公鑰（安裝到 `/etc/apk/keys/km-openwrt.pem`），所以第一次也可以不先複製公鑰，直接用 `apk add --allow-untrusted` 安裝；裝完之後路由器就信任我們的金鑰了。
 
 ```bash
