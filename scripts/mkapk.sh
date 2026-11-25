@@ -37,6 +37,10 @@ mkdir -p "$work/files/usr/bin" "$work/files/lib/apk/packages"
 cp -R "$root/openwrt/kmvpn/files/." "$work/files/"
 cp "$bin" "$work/files/usr/bin/kmvpn"
 chmod 755 "$work/files/usr/bin/kmvpn"
+if [ -n "$APK_SIGN_KEY" ] && [ -f "$root/dist/km-openwrt.pem" ]; then
+	mkdir -p "$work/files/etc/apk/keys"
+	cp "$root/dist/km-openwrt.pem" "$work/files/etc/apk/keys/km-openwrt.pem"
+fi
 echo /etc/config/kmvpn > "$work/files/lib/apk/packages/kmvpn.conffiles"
 meta --info "name:kmvpn" --info "description:KM VPN client for OpenWrt ($label)" \
 	--info "depends:kmod-tun ca-bundle" \

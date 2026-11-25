@@ -103,7 +103,7 @@ scripts/vm.sh ssh 25 'wget -qO- https://api.ipify.org; echo'
    # .ipk 版：ssh root@192.168.1.1 'opkg update && opkg install /tmp/*.ipk'
    ```
 
-   為什麼要公鑰：OpenWrt 25.12 的 apk 只安裝「用 `/etc/apk/keys/` 裡的金鑰簽過」的套件，預設只有 OpenWrt 官方的金鑰。不先放我們的公鑰，就會出現 `ERROR: ...: UNTRUSTED signature`（從 LuCI 的 System → Software 上傳也一樣）。公鑰放好以後，用 LuCI 上傳 `.apk` 安裝也可以。
+   為什麼要公鑰：OpenWrt 25.12 的 apk 只安裝「用 `/etc/apk/keys/` 裡的金鑰簽過」的套件，預設只有 OpenWrt 官方的金鑰。不先放我們的公鑰，就會出現 `ERROR: ...: UNTRUSTED signature`（從 LuCI 的 System → Software 上傳也一樣）。公鑰放好以後，用 LuCI 上傳 `.apk` 安裝也可以。另一種做法是第一次直接 `apk add --allow-untrusted`：kmvpn 套件裡已經附了這把公鑰，裝完路由器就會信任它，之後的升級一樣可以用 LuCI 上傳。
 
    比較舊、沒簽章的 build 只能用 `apk add --allow-untrusted ...` 安裝。這個參數會略過簽章檢查，apk 就無法發現檔案被調包，只適合自己下載、自己傳進路由器的測試情境。
 

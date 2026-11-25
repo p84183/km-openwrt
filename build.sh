@@ -29,6 +29,13 @@ mkdir -p dist/bin
 rm -f dist/*.ipk dist/*.apk dist/km-openwrt.pem
 go build -o dist/mkipk ./tools/mkipk
 
+# public half of the signing key: published next to the packages and shipped
+# inside the kmvpn .apk (/etc/apk/keys/), so after the first install routers
+# trust later upgrades, e.g. uploaded through LuCI
+if [ -n "$APK" ] && [ -n "$APK_SIGN_KEY" ]; then
+	openssl ec -in "$APK_SIGN_KEY" -pubout -out dist/km-openwrt.pem 2>/dev/null
+fi
+
 echo "$TARGETS" | while read -r label goarch extra fits; do
 	[ -n "$label" ] || continue
 	if [ -n "$want" ] && ! echo " $want " | grep -q " $label "; then continue; fi
@@ -54,10 +61,5 @@ dist/mkipk -name luci-app-kmvpn -version "$VERSION" -arch all -section luci \
 	openwrt/luci-app-kmvpn/htdocs:/www openwrt/luci-app-kmvpn/root:/
 
 [ -z "$APK" ] || scripts/mkapk.sh "$APK_VERSION" luci
-
-# public half of the signing key; routers install it into /etc/apk/keys/
-if [ -n "$APK" ] && [ -n "$APK_SIGN_KEY" ]; then
-	openssl ec -in "$APK_SIGN_KEY" -pubout -out dist/km-openwrt.pem 2>/dev/null
-fi
 
 ls -l dist/*.ipk dist/*.apk dist/*.pem 2>/dev/null || true
