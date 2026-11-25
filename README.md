@@ -9,7 +9,7 @@ KM VPN 的 OpenWrt 路由器版本。協定、API 與連線行為移植自 km-an
 
 ## 建置
 
-需要 Go 1.22 以上，不需要 OpenWrt SDK。
+需要 Go 1.26 以上；go.mod 指定 toolchain go1.27.4，本機的 Go（1.21 以後）會自動下載這個版本，不需要 OpenWrt SDK。
 
 ```bash
 ./build.sh            # 全部架構
@@ -53,7 +53,7 @@ opkg update
 opkg install /tmp/kmvpn_*.ipk /tmp/luci-app-kmvpn_*.ipk
 ```
 
-需要的套件（opkg 會自動安裝）：`kmod-tun`、`ca-bundle`。安裝後大約多佔 6MB 空間。
+需要的套件（opkg 會自動安裝）：`kmod-tun`、`ca-bundle`。安裝後大約多佔 6.5–8MB 空間（依架構：aarch64 約 6.7MB，mips/mipsel 約 8MB）。
 
 安裝時會自動建立防火牆區域 `kmvpn`（masquerade + MSS clamping）以及 `lan → kmvpn` 的轉送規則。
 
