@@ -31,18 +31,40 @@ KM VPN 的 OpenWrt 路由器版本。協定、API 與連線行為移植自 km-an
 
 push 到 GitHub 時 Actions 會自動建置 ipk 與 apk；打 `v*` tag 會把它們附在 Release 上。本機要建 apk 時，設定 `APK=<OpenWrt SDK>/staging_dir/host/bin/apk`（只能在 Linux 上）。
 
+### apk 簽章金鑰
+
+CI 用 GitHub secret `APK_SIGN_KEY`（ECDSA prime256v1 私鑰，PEM 格式）簽 `.apk`，並把對應的公鑰輸出成 `dist/km-openwrt.pem`。沒設定 secret 時一般 build 會產生未簽章的套件並顯示警告，打 `v*` tag 則會直接失敗，避免發佈未簽章的版本。
+
+第一次設定（在自己的電腦上做，私鑰不要放進 repo）：
+
+```bash
+scripts/genkey.sh                       # 產生 ~/.km-openwrt-keys/km-openwrt.key 與 .pem
+gh secret set APK_SIGN_KEY -R p84183/km-openwrt < ~/.km-openwrt-keys/km-openwrt.key
+```
+
+私鑰請另外備份。換了金鑰，所有路由器都要重新安裝新的公鑰。本機建置時設定 `APK_SIGN_KEY=<私鑰路徑>` 也會簽章。
+
 ## 安裝
 
 OpenWrt 25.12 以後用 `.apk`，24.10 以前（以及 GL.iNet 原廠韌體）用 `.ipk`。`.apk` 只能在 GitHub Actions 產生（見 Releases）。
 
 OpenWrt 25.12+：
 
+`.apk` 套件由 CI 用本專案的金鑰簽章。路由器預設只信任 OpenWrt 官方金鑰，所以第一次要先把我們的公鑰 `km-openwrt.pem`（跟套件一起放在 Release 裡）裝進 `/etc/apk/keys/`，否則安裝會出現 `UNTRUSTED signature`。公鑰只要裝一次，之後升級（包括從 LuCI 的 System → Software 上傳安裝）都不用再處理。
+
+不想用 SSH 的話，可以在 LuCI 安裝官方的 `luci-app-filemanager`，用它把公鑰上傳到 `/etc/apk/keys/`（步驟見 docs/TESTING.md 的 C 段）。
+
+`kmvpn` 套件本身也帶著這把公鑰（安裝到 `/etc/apk/keys/km-openwrt.pem`），所以第一次也可以不先複製公鑰，直接用 `apk add --allow-untrusted` 安裝；裝完之後路由器就信任我們的金鑰了。
+
 ```bash
-scp kmvpn-*-aarch64.apk luci-app-kmvpn-*.apk root@192.168.1.1:/tmp/
+scp -O km-openwrt.pem kmvpn-*-aarch64.apk luci-app-kmvpn-*.apk root@192.168.1.1:/tmp/
 ssh root@192.168.1.1
+cp /tmp/km-openwrt.pem /etc/apk/keys/      # 只有第一次需要
 apk update
-apk add --allow-untrusted /tmp/kmvpn-*.apk /tmp/luci-app-kmvpn-*.apk
+apk add /tmp/kmvpn-*.apk /tmp/luci-app-kmvpn-*.apk
 ```
+
+沒有公鑰時（例如本機建的未簽章套件），可以用 `apk add --allow-untrusted ...` 跳過檢查，但這樣 apk 不會發現檔案被竄改，只建議測試時用。
 
 OpenWrt 24.10 以前：
 

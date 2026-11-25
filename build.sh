@@ -26,8 +26,15 @@ APK_VERSION=$(echo "$VERSION" | sed -E 's/^([0-9.]+)-([0-9]+)-g[0-9a-f]+.*/\1_p\
 
 want="$*"
 mkdir -p dist/bin
-rm -f dist/*.ipk dist/*.apk
+rm -f dist/*.ipk dist/*.apk dist/km-openwrt.pem
 go build -o dist/mkipk ./tools/mkipk
+
+# public half of the signing key: published next to the packages and shipped
+# inside the kmvpn .apk (/etc/apk/keys/), so after the first install routers
+# trust later upgrades, e.g. uploaded through LuCI
+if [ -n "$APK" ] && [ -n "$APK_SIGN_KEY" ]; then
+	openssl ec -in "$APK_SIGN_KEY" -pubout -out dist/km-openwrt.pem 2>/dev/null
+fi
 
 echo "$TARGETS" | while read -r label goarch extra fits; do
 	[ -n "$label" ] || continue
@@ -55,4 +62,4 @@ dist/mkipk -name luci-app-kmvpn -version "$VERSION" -arch all -section luci \
 
 [ -z "$APK" ] || scripts/mkapk.sh "$APK_VERSION" luci
 
-ls -l dist/*.ipk dist/*.apk 2>/dev/null || true
+ls -l dist/*.ipk dist/*.apk dist/*.pem 2>/dev/null || true
