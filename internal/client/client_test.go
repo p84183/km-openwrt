@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"io"
 	"net"
+	"strings"
 	"testing"
 	"time"
 
@@ -155,5 +156,21 @@ func TestLoginFatal(t *testing.T) {
 	_, err := testClient().login(conn, "", 3, 300*time.Millisecond)
 	if _, ok := err.(*fatalError); !ok {
 		t.Fatalf("want fatal, got %v", err)
+	}
+}
+
+func TestNTPBypassDefault(t *testing.T) {
+	f := false
+	for _, tc := range []struct {
+		v    *bool
+		want bool
+	}{{nil, true}, {&f, false}} {
+		c := &Config{NTPDirect: tc.v}
+		if got := c.NTPBypass(); got != tc.want {
+			t.Errorf("NTPDirect=%v: NTPBypass()=%v, want %v", tc.v, got, tc.want)
+		}
+	}
+	if s := ntpRuleset("wan", "kmvpn0"); !strings.Contains(s, `oifname "wan"`) || !strings.Contains(s, "udp dport 123") {
+		t.Errorf("unexpected ruleset:\n%s", s)
 	}
 }

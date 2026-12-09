@@ -112,6 +112,19 @@ scripts/vm.sh ssh 25 'wget -qO- https://api.ipify.org; echo'
 4. **設定**：同 B 的步驟 1–2。
 5. **驗證**：用連在這台路由器 Wi-Fi 的手機打開 <https://api.ipify.org>，應該看到 VPN 伺服器的 IP；智能模式下則是只有大陸網站走 VPN。也試試看 App 平常會用到的影音網站。
 
+### 確認 NTP 校時不走 VPN（預設開啟）
+
+LuCI 的 **Services → KM VPN → 基本設定**有「NTP 校時不走 VPN」，預設打勾。打勾時，路由器自己和區網裝置的校時封包（UDP 123 埠）會直接走原本的網路，不經過 VPN。VPN 連線中可以這樣確認（SSH 進路由器）：
+
+```bash
+ip rule | grep 7123                 # 有一行 "fwmark 0x10000000/0x10000000 lookup 7123"
+nft list table ip kmvpn_ntp         # 有 prerouting / output / postrouting 三段規則
+logread -e kmvpn | grep 'ntp bypass' # 有 "ntp bypass: udp/123 -> ... dev <WAN>"
+ntpd -n -q -N -p pool.ntp.org       # 立刻校時一次，看到 "ntpd: setting time" 之類的訊息就是成功
+```
+
+`ip rule` 指令是 OpenWrt 的 `ip-full` 套件才有；沒有也沒關係，看 `nft` 與 `logread` 兩項即可。取消打勾按 Save & Apply 後，上面三項都會消失，校時封包改走 VPN。停止 VPN 時也會全部清掉。
+
 ## 出問題時要給我的資訊
 
 ```bash

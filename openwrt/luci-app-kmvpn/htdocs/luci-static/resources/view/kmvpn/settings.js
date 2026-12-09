@@ -155,6 +155,11 @@ return view.extend({
 		o.value('vpn', '全部用 VPN 的 DNS');
 		o.value('none', '不更改路由器的 DNS');
 
+		o = s.taboption('basic', form.Flag, 'ntp_direct', 'NTP 校時不走 VPN',
+			'路由器本身與區網裝置的校時（NTP，UDP 123 埠）直接走原本的網路。路由器通常沒有電池時鐘，時間不對會讓 VPN 登入失敗，建議保持開啟。');
+		o.default = '1';
+		o.rmempty = false;
+
 		o = s.taboption('advanced', form.Value, 'foreign_dns', '境外 DNS', 'DNS 分流時，非大陸網域改問這台 DNS（經由原本的網路）。');
 		o.datatype = 'ip4addr';
 		o.placeholder = '8.8.8.8';
