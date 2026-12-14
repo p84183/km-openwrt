@@ -23,13 +23,23 @@ func (b *RouteBatch) Close() error                                    { return n
 func (b *RouteBatch) Add(r Route) error                               { return errUnsupported }
 func (b *RouteBatch) Del(r Route) error                               { return errUnsupported }
 
+func (b *RouteBatch) AddRule(r Rule) error { return errUnsupported }
+func (b *RouteBatch) DelRule(r Rule) error { return errUnsupported }
+
 type RouteBatch struct{}
+
+type Rule struct {
+	Mark, Mask uint32
+	Table      uint32
+	Priority   uint32
+}
 
 type Route struct {
 	Dst     *net.IPNet
 	Gateway net.IP
 	Dev     string
 	Metric  int
+	Table   uint32
 }
 
 func (r Route) String() string { return r.Dst.String() + " dev " + r.Dev }

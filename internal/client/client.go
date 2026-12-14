@@ -507,6 +507,7 @@ type upState struct {
 	c         *Client
 	tun       *netcfg.Tun
 	hostRoute *netcfg.Route
+	ntpBypass bool
 	env       []string
 }
 
@@ -577,6 +578,15 @@ func (c *Client) bringUp(serverIP net.IP, li proto.LoginInfo) (*upState, error) 
 	}
 	log.Printf("%s up, %s mode, %d routes (%d failed), wan=%s", tun.Name, c.cfg.Mode, len(routes), failed, wan)
 
+	if c.cfg.NTPBypass() {
+		// not fatal: the tunnel works without it
+		if err := ntpBypassUp(rb, wan, tun.Name); err != nil {
+			log.Printf("ntp bypass disabled: %v", err)
+		} else {
+			u.ntpBypass = true
+		}
+	}
+
 	// DNS_SERVER = what dnsmasq should forward to while the tunnel is up
 	dnsServer := ""
 	switch {
@@ -606,6 +616,9 @@ func (u *upState) down() {
 	}
 	if u.c.dns != nil {
 		u.c.dns.SetVPNDNS("")
+	}
+	if u.ntpBypass {
+		ntpBypassDown()
 	}
 	// routes through the device disappear with it
 	if u.tun != nil {

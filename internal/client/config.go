@@ -38,6 +38,10 @@ type Config struct {
 	ForeignDNS string `json:"foreign_dns"` // split mode: resolver for non-mainland names
 	DNSListen  string `json:"dns_listen"`  // split mode: local forwarder address
 
+	// NTPDirect sends NTP (UDP 123) of the router and LAN clients through
+	// the WAN instead of the tunnel; nil (not set) = true.
+	NTPDirect *bool `json:"ntp_direct"`
+
 	Hook     string `json:"hook"`
 	StateDir string `json:"state_dir"`
 }
@@ -99,6 +103,9 @@ func (c *Config) validate() error {
 	}
 	return nil
 }
+
+// NTPBypass reports whether NTP should skip the tunnel (default on).
+func (c *Config) NTPBypass() bool { return c.NTPDirect == nil || *c.NTPDirect }
 
 // DNSMode resolves "auto": split DNS only makes sense when part of the
 // traffic stays outside the tunnel.

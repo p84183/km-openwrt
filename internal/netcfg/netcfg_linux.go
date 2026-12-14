@@ -95,6 +95,7 @@ type Route struct {
 	Gateway net.IP
 	Dev     string
 	Metric  int
+	Table   uint32 // 0 = main
 }
 
 func (r Route) String() string {
@@ -102,7 +103,11 @@ func (r Route) String() string {
 	if r.Gateway != nil {
 		s += " via " + r.Gateway.String()
 	}
-	return s + " dev " + r.Dev
+	s += " dev " + r.Dev
+	if r.Table != 0 {
+		s += fmt.Sprintf(" table %d", r.Table)
+	}
+	return s
 }
 
 // DefaultRoute returns the current IPv4 default route, ignoring the device
@@ -181,16 +186,20 @@ func (b *RouteBatch) Add(r Route) error {
 
 func (b *RouteBatch) Del(r Route) error {
 	err := b.do(unix.RTM_DELROUTE, 0, r)
-	if err == unix.ESRCH {
+	if err == unix.ESRCH || err == unix.ENOENT {
 		return nil
 	}
 	return err
 }
 
 func (b *RouteBatch) do(typ uint16, flags uint16, r Route) error {
-	ifi, err := net.InterfaceByName(r.Dev)
-	if err != nil {
-		return fmt.Errorf("interface %s: %w", r.Dev, err)
+	var ifIndex int
+	if r.Dev != "" { // optional for deletes
+		ifi, err := net.InterfaceByName(r.Dev)
+		if err != nil {
+			return fmt.Errorf("interface %s: %w", r.Dev, err)
+		}
+		ifIndex = ifi.Index
 	}
 	ones, _ := r.Dst.Mask.Size()
 
@@ -198,6 +207,10 @@ func (b *RouteBatch) do(typ uint16, flags uint16, r Route) error {
 		Family:  unix.AF_INET,
 		Dst_len: uint8(ones),
 		Table:   unix.RT_TABLE_MAIN,
+	}
+	if r.Table != 0 {
+		// tables above 255 only fit in RTA_TABLE
+		rtm.Table = unix.RT_TABLE_UNSPEC
 	}
 	if typ == unix.RTM_NEWROUTE {
 		rtm.Type = unix.RTN_UNICAST
@@ -215,17 +228,29 @@ func (b *RouteBatch) do(typ uint16, flags uint16, r Route) error {
 	if r.Gateway != nil {
 		attrs = appendAttr(attrs, unix.RTA_GATEWAY, r.Gateway.To4())
 	}
-	oif := make([]byte, 4)
-	binary.NativeEndian.PutUint32(oif, uint32(ifi.Index))
-	attrs = appendAttr(attrs, unix.RTA_OIF, oif)
+	if ifIndex != 0 {
+		oif := make([]byte, 4)
+		binary.NativeEndian.PutUint32(oif, uint32(ifIndex))
+		attrs = appendAttr(attrs, unix.RTA_OIF, oif)
+	}
 	if r.Metric > 0 {
 		m := make([]byte, 4)
 		binary.NativeEndian.PutUint32(m, uint32(r.Metric))
 		attrs = appendAttr(attrs, unix.RTA_PRIORITY, m)
 	}
+	if r.Table != 0 {
+		t := make([]byte, 4)
+		binary.NativeEndian.PutUint32(t, r.Table)
+		attrs = appendAttr(attrs, unix.RTA_TABLE, t)
+	}
 
-	b.seq++
 	body := (*[unix.SizeofRtMsg]byte)(unsafe.Pointer(&rtm))[:]
+	return b.send(typ, flags, body, attrs)
+}
+
+// send sends one netlink request and waits for its ACK.
+func (b *RouteBatch) send(typ uint16, flags uint16, body, attrs []byte) error {
+	b.seq++
 	msgLen := unix.SizeofNlMsghdr + len(body) + len(attrs)
 	msg := make([]byte, msgLen)
 	hdr := (*unix.NlMsghdr)(unsafe.Pointer(&msg[0]))

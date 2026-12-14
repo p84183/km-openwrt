@@ -38,6 +38,13 @@
 - 大陸 IP 清單用 `scripts/gen-cn-ip.sh` 從 APNIC 公開資料產生，不直接複製 App 內的檔案。
 - LAN 流量透過防火牆區域 `kmvpn`（綁定 `kmvpn0`、masquerade、MSS clamping）轉出。
 
+### D4c. NTP 不走 VPN（2026-12-09，預設開啟）
+
+- 路由器多半沒有電池時鐘，開機時時間不對，VPN 登入的 HTTPS 會失敗；而 VPN 伺服器看來只放行大陸流量，國外的 NTP 伺服器（pool.ntp.org）經過 VPN 也可能不通。所以預設讓 NTP 直接走 WAN。
+- UCI `kmvpn.main.ntp_direct`（預設 1，舊設定檔沒有這個選項也視為 1），LuCI 基本設定的「NTP 校時不走 VPN」。
+- 做法（全域、智能模式都一樣，VPN 連上時設定、斷線時清掉）：nftables 表 `ip kmvpn_ntp` 把 UDP 目的埠 123、目的地不是私有位址的封包加上 fwmark `0x10000000`（路由器自己的在 output、LAN 的在 prerouting），policy rule（priority 7123）把它們送到 table 7123，裡面只有 WAN 的預設路由；出 WAN 時 masquerade，修正路由器自己封包原本用的 VPN 來源位址。rule 與路由用 netlink 加，不需要 `ip-full`。
+- fwmark 選 `0x10000000`，避開 mwan3（0x3f00）與 pbr（0x00ff0000）。
+
 ### D4b. API 網域（2026-10-21）
 
 - 預設只用 `https://kmvpn.net`，LuCI 可改成其他網址。
