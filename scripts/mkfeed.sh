@@ -43,8 +43,15 @@ for ipk in dist/kmvpn_*.ipk; do
 	d=$out/apk/$label
 	mkdir -p "$d"
 	cp "$apk" dist/luci-app-kmvpn-*.apk "$d/"
+	# mkndx checks the packages' signatures: trust our own key for that
 	set -- --output "$d/packages.adb"
-	[ -z "$APK_SIGN_KEY" ] || set -- "$@" --sign-key "$APK_SIGN_KEY"
+	if [ -n "$APK_SIGN_KEY" ] && [ -f dist/km-openwrt.pem ]; then
+		mkdir -p dist/apk-keys
+		cp dist/km-openwrt.pem dist/apk-keys/
+		set -- "$@" --keys-dir "$PWD/dist/apk-keys" --sign-key "$APK_SIGN_KEY"
+	else
+		set -- "$@" --allow-untrusted
+	fi
 	"$APK" mkndx "$@" "$d"/*.apk
 	list "$d"
 done
