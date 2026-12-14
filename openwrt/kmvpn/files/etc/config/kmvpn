@@ -18,7 +18,7 @@ config kmvpn 'main'
 	option dns 'auto'
 	option foreign_dns '8.8.8.8'
 	# 進階
-	option client_type '2'
+	option client_type '7'
 	option lang 'zh_tw'
 	option app_version '1.9'
 	# API 網址（預設 https://kmvpn.net）
