@@ -170,6 +170,7 @@ return view.extend({
 		o.value('tcp', 'TCP');
 
 		o = s.taboption('advanced', form.ListValue, 'client_type', '用戶端類型', '登入時告訴伺服器的裝置類型，會計入同時連線裝置數。');
+		o.value('7', 'OpenWrt（建議）');
 		o.value('2', 'Android');
 		o.value('3', 'Android TV');
 		o.value('4', 'iOS');

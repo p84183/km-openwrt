@@ -21,7 +21,7 @@ config kmvpn 'main'
 	# 路由器通常沒有電池時鐘，時間錯了 VPN 登入（HTTPS）會失敗，所以預設開啟。
 	option ntp_direct '1'
 	# 進階
-	option client_type '2'
+	option client_type '7'
 	option lang 'zh_tw'
 	option app_version '1.9'
 	# API 網址（預設 https://kmvpn.net）

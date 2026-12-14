@@ -30,7 +30,7 @@
 `Code`（AccountStat）：1 不存在、2 停用、3 付費中、4 流量用完、5 流量與免費額度用完、6 時數用完、7 免費到期。
 只有 3、4、6 可以連線。
 
-`ClientType`：0 全部、1 Windows、2 Android、3 Android TV、4 iOS、5 Mac、6 Apple TV。路由器預設用 2。
+`ClientType`：0 全部、1 Windows、2 Android、3 Android TV、4 iOS、5 Mac、6 Apple TV、7 OpenWrt。路由器預設用 7。
 
 ## 3. 封包格式（全部 big-endian，**沒有加密**）
 

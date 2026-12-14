@@ -76,7 +76,7 @@ func (c *Config) setDefaults() {
 	def(&c.DNSListen, "127.0.0.1:53535")
 	def(&c.StateDir, "/var/run/kmvpn")
 	if c.ClientType == 0 {
-		c.ClientType = 2 // android; see km-ios Variables.swift for the list
+		c.ClientType = 7 // OpenWrt (server-side type for routers)
 	}
 	if c.MTU == 0 {
 		c.MTU = 1400

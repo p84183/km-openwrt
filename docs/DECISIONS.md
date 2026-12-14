@@ -32,7 +32,7 @@
 
 ### D4. 路由器的行為對齊 App
 
-- 預設以 Android（ClientType=2）身分登入，可在 LuCI 進階設定改。
+- 預設以 OpenWrt（ClientType=7，伺服器 2026-12 新增的路由器專屬類型）身分登入，可在 LuCI 進階設定改。原本預設是 Android（2）；升級時若設定仍是 2 會自動改成 7。
 - 帳號用「帳號 + 密碼」（呼叫 `/Member/Login` 換 token），或直接填 token。
 - 兩種模式：全域、智能（只有中國大陸 IP 走 VPN）。
 - 大陸 IP 清單用 `scripts/gen-cn-ip.sh` 從 APNIC 公開資料產生，不直接複製 App 內的檔案。
