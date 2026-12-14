@@ -345,13 +345,41 @@ return view.extend({
 			return readStatus().then(function(st) { renderStatus(statusNode, st, lines); });
 		}, 3);
 
-		return m.render().then(function(mapEl) {
+		// update source: its own config file, so changing it does not restart the VPN
+		var fm = new form.Map('kmvpn_feed', _('Update source'),
+			_('The router downloads new versions from here with the <code>kmvpn-upgrade</code> command (run over SSH; the VPN drops for a few seconds while installing). It can be changed at any time.'));
+		var fs_ = fm.section(form.NamedSection, 'feed', 'feed');
+		fs_.addremove = false;
+
+		o = fs_.option(form.Value, 'url', _('URL'),
+			_('Empty = the default private source (GitHub p84183/km-openwrt-feed). For a public source enter its HTTPS URL.'));
+		o.placeholder = 'https://api.github.com/repos/p84183/km-openwrt-feed/contents';
+
+		o = fs_.option(form.Value, 'token', _('Token'), _('Read-only token for a private source; leave empty for a public one.'));
+		o.password = true;
+
+		o = fs_.option(form.Button, '_check', _('Check for updates'));
+		o.inputtitle = _('Check');
+		o.inputstyle = 'apply';
+		o.onclick = function(ev) {
+			var out = document.getElementById('kmvpn-feed-check');
+			dom.content(out, E('em', {}, _('Checking… (save first to use a new URL or token)')));
+			return fs.exec('/usr/sbin/kmvpn-upgrade', [ 'check' ]).then(function(res) {
+				dom.content(out, E('pre', {}, ((res.stdout || '') + (res.stderr || '')).trim() || ('exit ' + res.code)));
+			}).catch(function(e) {
+				dom.content(out, E('pre', {}, String(e)));
+			});
+		};
+
+		return Promise.all([ m.render(), fm.render() ]).then(function(els) {
 			// like the app's home page: show the saved list at once, then
 			// fetch the newest one in the background
 			refresh().catch(function() {});
 			return E([], [
 				E('div', { 'class': 'cbi-section' }, [ E('h3', {}, _('Connection status')), statusNode ]),
-				mapEl
+				els[0],
+				els[1],
+				E('div', { 'id': 'kmvpn-feed-check' })
 			]);
 		});
 	}

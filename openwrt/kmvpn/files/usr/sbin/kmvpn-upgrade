@@ -1,0 +1,82 @@
+#!/bin/sh
+# 從自建的更新來源（feed）升級 kmvpn 和 luci-app-kmvpn。
+#   kmvpn-upgrade          有新版就下載並安裝
+#   kmvpn-upgrade check    只檢查有沒有新版
+#   kmvpn-upgrade -f       不管版本，重新下載並安裝 feed 上的版本
+# 來源網址和 token 在 /etc/config/kmvpn_feed，或 LuCI：服務 → KM VPN → 更新來源。
+# 安裝新版時 VPN 會重新啟動（中斷幾秒）。
+
+DIR=/tmp/kmvpn-feed
+
+die() { echo "kmvpn-upgrade: $*" >&2; exit 1; }
+
+# the whole script is parsed before main runs, so replacing this file
+# during the upgrade is harmless
+main() {
+	. /lib/functions.sh
+	local url token arch cur new force= check=
+	case "$1" in
+	check) check=1 ;;
+	-f) force=1 ;;
+	"") ;;
+	*) sed -n '2,7s/^# \{0,1\}//p' "$0"; exit 2 ;;
+	esac
+
+	config_load kmvpn_feed
+	config_get url feed url
+	config_get token feed token
+	export KMVPN_FEED_TOKEN="$token"
+	arch=$(cat /usr/share/kmvpn/pkgarch 2>/dev/null) || die "找不到 /usr/share/kmvpn/pkgarch，請先手動安裝一次新版套件"
+
+	cur=$(/usr/bin/kmvpn version)
+	new=$(/usr/bin/kmvpn feed version -url "$url") || exit 1
+	echo "目前版本: $cur"
+	echo "最新版本: $new"
+	if [ "$cur" = "$new" ] && [ -z "$force" ]; then
+		echo "已經是最新版。"
+		exit 0
+	fi
+	[ -z "$check" ] || exit 0
+
+	if command -v apk >/dev/null 2>&1; then
+		upgrade_apk "$url" "$arch"
+	else
+		upgrade_opkg "$url" "$arch"
+	fi
+	echo "完成，目前版本: $(/usr/bin/kmvpn version)"
+}
+
+upgrade_apk() {
+	/usr/bin/kmvpn feed sync -url "$1" -path "apk/$2" -dir "$DIR/apk" || exit 1
+	set -- "$DIR"/apk/kmvpn-*.apk
+	[ -f "$1" ] || die "feed 裡沒有 kmvpn 套件"
+	if apk info -e luci-app-kmvpn >/dev/null 2>&1; then
+		set -- "$@" "$DIR"/apk/luci-app-kmvpn-*.apk
+	fi
+	# apk checks each package's signature against /etc/apk/keys
+	apk add --upgrade "$@" || die "安裝失敗"
+}
+
+upgrade_opkg() {
+	local d="$DIR/ipk" f name want got
+	/usr/bin/kmvpn feed sync -url "$1" -path "ipk/$2" -dir "$d" || exit 1
+	# .ipk files carry no signature: check the signed index, then that every
+	# package matches the checksum in it
+	usign -V -q -m "$d/Packages" -x "$d/Packages.sig" -P /etc/opkg/keys ||
+		die "Packages 簽章驗證失敗（/etc/opkg/keys 裡沒有 km-openwrt 的公鑰？）"
+	set --
+	for f in "$d"/*.ipk; do
+		name=${f##*/}
+		want=$(awk -v n="$name" '$1 == "Filename:" { hit = ($2 == n) } hit && $1 == "SHA256sum:" { print $2; exit }' "$d/Packages")
+		got=$(sha256sum "$f" | cut -d' ' -f1)
+		[ -n "$want" ] && [ "$want" = "$got" ] || die "$name 的 checksum 跟簽章過的 Packages 不符"
+		case "$name" in
+		luci-app-kmvpn_*) opkg status luci-app-kmvpn 2>/dev/null | grep -q '^Status:.* installed' || continue ;;
+		esac
+		set -- "$@" "$f"
+	done
+	opkg install ${force:+--force-reinstall} "$@" || die "安裝失敗"
+}
+
+main "$@"
+exit

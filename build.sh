@@ -26,14 +26,24 @@ APK_VERSION=$(echo "$VERSION" | sed -E 's/^([0-9.]+)-([0-9]+)-g[0-9a-f]+.*/\1_p\
 
 want="$*"
 mkdir -p dist/bin
-rm -f dist/*.ipk dist/*.apk dist/km-openwrt.pem
+rm -f dist/*.ipk dist/*.apk dist/km-openwrt.pem dist/km-openwrt.usign.pub
 go build -o dist/mkipk ./tools/mkipk
+go build -o dist/opkgfeed ./tools/opkgfeed
+echo "$VERSION" > dist/VERSION   # = "kmvpn version"; scripts/mkfeed.sh publishes it
 
 # public half of the signing key: published next to the packages and shipped
 # inside the kmvpn .apk (/etc/apk/keys/), so after the first install routers
 # trust later upgrades, e.g. uploaded through LuCI
 if [ -n "$APK" ] && [ -n "$APK_SIGN_KEY" ]; then
 	openssl ec -in "$APK_SIGN_KEY" -pubout -out dist/km-openwrt.pem 2>/dev/null
+fi
+
+# same for opkg (OpenWrt 24.10 and older): the usign key that signs the
+# feed's Packages index, installed as /etc/opkg/keys/<fingerprint>
+opkg_key=
+if [ -n "$OPKG_SIGN_KEY" ]; then
+	fp=$(dist/opkgfeed pubkey -key "$OPKG_SIGN_KEY" -out dist/km-openwrt.usign.pub)
+	opkg_key="dist/km-openwrt.usign.pub:/etc/opkg/keys/$fp"
 fi
 
 echo "$TARGETS" | while read -r label goarch extra fits; do
@@ -43,14 +53,16 @@ echo "$TARGETS" | while read -r label goarch extra fits; do
 	echo ">> $label ($goarch $extra)"
 	env CGO_ENABLED=0 GOOS=linux GOARCH=$goarch $( [ "$extra" = - ] || echo "$extra" ) \
 		go build -trimpath -ldflags "-s -w -X main.version=$VERSION" -o "$bin" ./cmd/kmvpn
+	# which feed directory (apk/<label>, ipk/<label>) kmvpn-upgrade uses
+	echo "$label" > "dist/bin/pkgarch-$label"
 	[ -z "$APK" ] || scripts/mkapk.sh "$APK_VERSION" "$label" "$bin"
 	dist/mkipk -name kmvpn -version "$VERSION" -arch all \
 		-depends "libc, kmod-tun, ca-bundle" \
 		-desc "KM VPN client for OpenWrt ($label: $fits)" \
-		-conffiles /etc/config/kmvpn \
+		-conffiles /etc/config/kmvpn,/etc/config/kmvpn_feed \
 		-postinst openwrt/kmvpn/control/postinst -prerm openwrt/kmvpn/control/prerm \
 		-out "dist/kmvpn_${VERSION}_${label}.ipk" \
-		"$bin:/usr/bin/kmvpn" openwrt/kmvpn/files:/
+		"$bin:/usr/bin/kmvpn" "dist/bin/pkgarch-$label:/usr/share/kmvpn/pkgarch" openwrt/kmvpn/files:/ $opkg_key
 done
 
 # LuCI translations: po/<lang>/kmvpn.po -> /usr/lib/lua/luci/i18n/kmvpn.<lc>.lmo

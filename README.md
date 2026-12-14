@@ -5,7 +5,7 @@ KM VPN 的 OpenWrt 路由器版本。協定、API 與連線行為移植自 km-an
 - `kmvpn`：常駐程式（Go，靜態編譯，無額外相依）
 - `luci-app-kmvpn`：LuCI 設定頁（服務 → KM VPN）
 
-協定說明見 [docs/PROTOCOL.md](docs/PROTOCOL.md)，設計決策與待辦見 [docs/DECISIONS.md](docs/DECISIONS.md)，自己測試的步驟見 [docs/TESTING.md](docs/TESTING.md)。
+協定說明見 [docs/PROTOCOL.md](docs/PROTOCOL.md)，更新來源（feed）見 [docs/FEED.md](docs/FEED.md)，設計決策與待辦見 [docs/DECISIONS.md](docs/DECISIONS.md)，自己測試的步驟見 [docs/TESTING.md](docs/TESTING.md)。
 
 ## 建置
 
@@ -78,6 +78,10 @@ opkg install /tmp/kmvpn_*.ipk /tmp/luci-app-kmvpn_*.ipk
 需要的套件（opkg 會自動安裝）：`kmod-tun`、`ca-bundle`。安裝後大約多佔 6.5–8MB 空間（依架構：aarch64 約 6.7MB，mips/mipsel 約 8MB）。
 
 安裝時會自動建立防火牆區域 `kmvpn`（masquerade + MSS clamping）以及 `lan → kmvpn` 的轉送規則。
+
+### 之後升級
+
+裝過一次之後，可以讓路由器自己從私有的更新來源（feed）下載新版：在 LuCI「服務 → KM VPN」下方的「更新來源」填上唯讀 token，然後在路由器上執行 `kmvpn-upgrade`。來源網址隨時可以改。設定步驟見 [docs/FEED.md](docs/FEED.md)。
 
 ## 設定
 

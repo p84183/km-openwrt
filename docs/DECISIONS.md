@@ -116,6 +116,15 @@
 - `p84183/km-android`、`p84183/km-ios`：使用者希望也推到 GitHub（private），方便跨電腦。
   原始 origin 是公司 gitlab，使用者已於 2026-10-21 自行推送，兩個 repo 都是 private（另加 `github` remote，不更動 origin）。
 
+### D6. 自建更新來源（feed）放在另一個 private repo（2026-12-14）
+
+- 使用者決定 feed 維持私有：CI 在 `v*` tag 時把套件推到 private repo `p84183/km-openwrt-feed`（只放套件、每次整個覆蓋），路由器用只能讀這個 repo 的 fine-grained token 下載。
+- 不公開的原因：kmvpn 程式內含 API 位址與協定。代價是 token 有期限，到期要在路由器上換。
+- 路由器由 `kmvpn feed sync`（Go）帶 `Authorization` header 下載，再交給 apk/opkg 安裝，而不是把網址寫進 apk/opkg 的套件來源：opkg 的 uclient-fetch 只在 401 後才送帳密，GitHub 對私有 repo 回 404。
+- 來源網址和 token 放在獨立的 `/etc/config/kmvpn_feed`（LuCI 可改），隨時可以換成別的網址或公開來源；跟 VPN 設定分開，改了不會重啟 VPN。
+- opkg 的索引用 usign 簽章（`tools/opkgfeed`，Go 實作，格式與 OpenWrt 的 usign 相容，已用 usign 原始碼交叉驗證），公鑰包在 ipk 裡裝到 `/etc/opkg/keys/`。
+- 詳細步驟見 [FEED.md](FEED.md)。
+
 ### D7. IPv6：全域模式擋住，不透過 VPN 傳送（2026-12-14 決定不做，2026-12-15 改為擋住）
 
 - 協定只有 IPv4：登入成功時伺服器只給 IPv4 的地址、DNS、閘道；Android 只設 IPv4 路由，iOS 的 IPv6 設定被註解掉。要讓 IPv6 走 VPN 得先改伺服器與協定，所以不做。

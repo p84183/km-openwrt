@@ -1,0 +1,190 @@
+// Package feed downloads kmvpn's own package feed (see docs/FEED.md) into a
+// local directory, so apk/opkg can upgrade from it as a local repository.
+//
+// The feed may sit behind a token (a private GitHub repository read through
+// the contents API), which apk and opkg cannot do by themselves: opkg's
+// uclient-fetch only sends credentials after a 401, and GitHub answers 404.
+//
+// Layout under the base URL:
+//
+//	VERSION                    version of the packages in the feed
+//	<apk|ipk>/<label>/files.txt  "<sha256>  <name>" for every file of that directory
+//	<apk|ipk>/<label>/<name>   the packages and the signed index
+package feed
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+// DefaultURL is the private feed repository, read through the GitHub
+// contents API (needs a token with read access to its contents).
+const DefaultURL = "https://api.github.com/repos/p84183/km-openwrt-feed/contents"
+
+type Client struct {
+	URL   string // base URL, without trailing slash
+	Token string // optional, sent as "Authorization: Bearer"
+	HTTP  *http.Client
+}
+
+func (c *Client) open(ctx context.Context, name string) (io.ReadCloser, error) {
+	u := strings.TrimRight(c.URL, "/") + "/" + name
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return nil, err
+	}
+	// GitHub contents API: return the file itself instead of JSON; other
+	// servers ignore it
+	req.Header.Set("Accept", "application/vnd.github.raw")
+	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
+	req.Header.Set("User-Agent", "kmvpn-feed")
+	if c.Token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.Token)
+	}
+	hc := c.HTTP
+	if hc == nil {
+		hc = &http.Client{Timeout: 5 * time.Minute}
+	}
+	resp, err := hc.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		resp.Body.Close()
+		hint := ""
+		switch resp.StatusCode {
+		case http.StatusUnauthorized:
+			hint = "（token 無效或已過期）"
+		case http.StatusNotFound:
+			if c.Token == "" {
+				hint = "（私有 feed 需要設定 token）"
+			} else {
+				hint = "（網址錯誤，或 token 沒有這個 repo 的讀取權限）"
+			}
+		}
+		return nil, fmt.Errorf("%s: HTTP %d%s", name, resp.StatusCode, hint)
+	}
+	return resp.Body, nil
+}
+
+func (c *Client) get(ctx context.Context, name string, max int64) ([]byte, error) {
+	r, err := c.open(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	defer r.Close()
+	return io.ReadAll(io.LimitReader(r, max))
+}
+
+// Version returns the version of the packages in the feed.
+func (c *Client) Version(ctx context.Context) (string, error) {
+	b, err := c.get(ctx, "VERSION", 256)
+	return strings.TrimSpace(string(b)), err
+}
+
+type entry struct{ sum, name string }
+
+func parseList(b []byte) ([]entry, error) {
+	var list []entry
+	sc := bufio.NewScanner(bytes.NewReader(b))
+	for sc.Scan() {
+		f := strings.Fields(sc.Text())
+		if len(f) == 0 {
+			continue
+		}
+		if len(f) != 2 || len(f[0]) != 64 || f[1] != path.Base(f[1]) || strings.HasPrefix(f[1], ".") {
+			return nil, fmt.Errorf("files.txt: bad line %q", sc.Text())
+		}
+		list = append(list, entry{f[0], f[1]})
+	}
+	if len(list) == 0 {
+		return nil, fmt.Errorf("files.txt is empty")
+	}
+	return list, sc.Err()
+}
+
+func fileSum(name string) string {
+	f, err := os.Open(name)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return ""
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// Sync makes dir an exact copy of the feed directory sub (e.g. "apk/aarch64"):
+// files already there with the right checksum are kept, the rest are
+// downloaded and checked, files no longer listed are removed.
+func (c *Client) Sync(ctx context.Context, sub, dir string, logf func(string, ...any)) error {
+	b, err := c.get(ctx, sub+"/files.txt", 64<<10)
+	if err != nil {
+		return err
+	}
+	list, err := parseList(b)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	keep := map[string]bool{}
+	for _, e := range list {
+		keep[e.name] = true
+		dst := filepath.Join(dir, e.name)
+		if fileSum(dst) == e.sum {
+			continue
+		}
+		logf("下載 %s", e.name)
+		if err := c.download(ctx, sub+"/"+e.name, dst, e.sum); err != nil {
+			return err
+		}
+	}
+	old, _ := os.ReadDir(dir)
+	for _, f := range old {
+		if !keep[f.Name()] {
+			os.RemoveAll(filepath.Join(dir, f.Name()))
+		}
+	}
+	return nil
+}
+
+func (c *Client) download(ctx context.Context, name, dst, sum string) error {
+	r, err := c.open(ctx, name)
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+	tmp := dst + ".part"
+	f, err := os.Create(tmp)
+	if err != nil {
+		return err
+	}
+	h := sha256.New()
+	_, err = io.Copy(io.MultiWriter(f, h), r)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil && hex.EncodeToString(h.Sum(nil)) != sum {
+		err = fmt.Errorf("%s: checksum mismatch", name)
+	}
+	if err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	return os.Rename(tmp, dst)
+}

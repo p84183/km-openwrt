@@ -56,15 +56,36 @@ jobs:
             echo "::warning::GetLines failed: packaging the committed lines.json"
             git checkout -- openwrt/kmvpn/files/usr/share/kmvpn/lines.json
           fi
+      - name: Load the opkg feed signing key
+        env:
+          OPKG_SIGN_KEY_USIGN: ${{ secrets.OPKG_SIGN_KEY }}
+        run: |
+          if [ -z "$OPKG_SIGN_KEY_USIGN" ]; then
+            echo "::warning::secret OPKG_SIGN_KEY is not set: the opkg feed index will be unsigned (see docs/FEED.md)"
+            exit 0
+          fi
+          umask 077
+          printf '%s\n' "$OPKG_SIGN_KEY_USIGN" > "$RUNNER_TEMP/opkg-sign.key"
+          echo "OPKG_SIGN_KEY=$RUNNER_TEMP/opkg-sign.key" >> "$GITHUB_ENV"
       - run: ./build.sh
+      - name: Assemble the package feed
+        run: scripts/mkfeed.sh
       - name: Check the .apk signatures
         if: env.APK_SIGN_KEY != ''
         run: |
           mkdir -p "$RUNNER_TEMP/keys"
           cp dist/km-openwrt.pem "$RUNNER_TEMP/keys/"
           for f in dist/*.apk; do "$APK" --keys-dir "$RUNNER_TEMP/keys" verify "$f"; done
+      - name: Check that apk can read the feed index
+        if: env.APK_SIGN_KEY != ''
+        run: |
+          root="$RUNNER_TEMP/apkroot"
+          mkdir -p "$root"
+          "$APK" --root "$root" --initdb --arch x86_64 --keys-dir "$RUNNER_TEMP/keys" --no-cache \
+            --repository "$PWD/dist/feed/apk/x86_64/packages.adb" search -v kmvpn | tee "$RUNNER_TEMP/search.txt"
+          grep -q '^kmvpn-' "$RUNNER_TEMP/search.txt"
       - if: always()
-        run: rm -f "$RUNNER_TEMP/apk-sign.key"
+        run: rm -f "$RUNNER_TEMP/apk-sign.key" "$RUNNER_TEMP/opkg-sign.key"
       - uses: actions/upload-artifact@v7
         with:
           name: packages
@@ -73,6 +94,7 @@ jobs:
             dist/*.ipk
             dist/*.apk
             dist/km-openwrt.pem
+            dist/km-openwrt.usign.pub
       - if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v3
         with:
@@ -80,3 +102,10 @@ jobs:
             dist/*.ipk
             dist/*.apk
             dist/km-openwrt.pem
+            dist/km-openwrt.usign.pub
+      - name: Publish the package feed
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          FEED_DEPLOY_KEY: ${{ secrets.FEED_DEPLOY_KEY }}
+          FEED_REPO: ${{ vars.FEED_REPO || 'p84183/km-openwrt-feed' }}
+        run: scripts/publish-feed.sh
