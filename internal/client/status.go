@@ -33,6 +33,10 @@ type Status struct {
 	RxBytes   uint64 `json:"rx_bytes"`
 	TxBytes   uint64 `json:"tx_bytes"`
 	Reconnect int    `json:"reconnects"`
+
+	Mode        string `json:"mode,omitempty"`
+	KillSwitch  bool   `json:"kill_switch"`  // kill switch installed
+	DNSRedirect bool   `json:"dns_redirect"` // LAN DNS redirect installed
 }
 
 type statusWriter struct {

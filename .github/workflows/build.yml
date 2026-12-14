@@ -24,6 +24,11 @@ jobs:
         with:
           go-version-file: go.mod
       - run: go vet ./... && go test ./...
+      - name: Kill switch rules in a real kernel (network namespaces)
+        run: |
+          command -v nft >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq nftables; }
+          go build -o "$RUNNER_TEMP/kmvpn" ./cmd/kmvpn
+          sudo scripts/test-guard-netns.sh "$RUNNER_TEMP/kmvpn"
       - name: Fetch apk-tools from the OpenWrt SDK
         run: |
           mkdir -p "$RUNNER_TEMP/sdk"

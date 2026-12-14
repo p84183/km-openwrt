@@ -42,6 +42,14 @@ type Config struct {
 	// the WAN instead of the tunnel; nil (not set) = true.
 	NTPDirect *bool `json:"ntp_direct"`
 
+	// KillSwitch blocks LAN traffic that should use the tunnel while it is
+	// down (see guard.go); nil (not set) = true.
+	KillSwitch *bool `json:"kill_switch"`
+	// DNSRedirect sends LAN DNS queries for outside servers to the router.
+	DNSRedirect bool `json:"dns_redirect"`
+	// LANDevices are the devices of the firewall zone "lan".
+	LANDevices []string `json:"lan_devices"`
+
 	Hook     string `json:"hook"`
 	StateDir string `json:"state_dir"`
 }
@@ -56,7 +64,15 @@ func LoadConfig(path string) (*Config, error) {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	c.setDefaults()
+	// c is returned even when invalid, for "kmvpn cleanup"
 	return c, c.validate()
+}
+
+// DefaultConfig is an unvalidated config with every default filled in.
+func DefaultConfig() *Config {
+	c := &Config{Hook: "/usr/share/kmvpn/hook.sh"}
+	c.setDefaults()
+	return c
 }
 
 func (c *Config) setDefaults() {
@@ -77,6 +93,9 @@ func (c *Config) setDefaults() {
 	def(&c.StateDir, "/var/run/kmvpn")
 	if c.ClientType == 0 {
 		c.ClientType = 7 // OpenWrt (server-side type for routers)
+	}
+	if len(c.LANDevices) == 0 {
+		c.LANDevices = []string{"br-lan"}
 	}
 	if c.MTU == 0 {
 		c.MTU = 1400
@@ -106,6 +125,9 @@ func (c *Config) validate() error {
 
 // NTPBypass reports whether NTP should skip the tunnel (default on).
 func (c *Config) NTPBypass() bool { return c.NTPDirect == nil || *c.NTPDirect }
+
+// KillSwitchOn reports whether the kill switch is enabled (default on).
+func (c *Config) KillSwitchOn() bool { return c.KillSwitch == nil || *c.KillSwitch }
 
 // DNSMode resolves "auto": split DNS only makes sense when part of the
 // traffic stays outside the tunnel.

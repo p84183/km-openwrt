@@ -1,0 +1,157 @@
+package client
+
+import (
+	"encoding/json"
+	"net"
+	"os"
+	"os/exec"
+	"strings"
+	"testing"
+
+	"github.com/p84183/km-openwrt/internal/cnip"
+)
+
+func mustNets(t *testing.T, cidrs ...string) []*net.IPNet {
+	t.Helper()
+	var out []*net.IPNet
+	for _, c := range cidrs {
+		_, n, err := net.ParseCIDR(c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, n)
+	}
+	return out
+}
+
+func TestGuardRulesetGlobal(t *testing.T) {
+	r := guardRuleset(guardOptions{LAN: []string{"br-lan", "br-iot"}, Tun: "kmvpn0", KillSwitch: true, NTPDirect: true})
+	for _, want := range []string{
+		"delete table ip kmvpn_guard",
+		"type filter hook forward priority filter - 1; policy accept;",
+		`iifname != { "br-lan", "br-iot" } return`,
+		`oifname "kmvpn0" return`,
+		"ct direction reply return",
+		"ip daddr { 0.0.0.0/8, 10.0.0.0/8,",
+		"udp dport 123 return",
+		"meta l4proto tcp counter reject with tcp reset",
+		"counter reject with icmp type admin-prohibited",
+	} {
+		if !strings.Contains(r, want) {
+			t.Errorf("missing %q in:\n%s", want, r)
+		}
+	}
+	for _, bad := range []string{"@cn", "set cn", "dstnat"} {
+		if strings.Contains(r, bad) {
+			t.Errorf("global mode must not contain %q", bad)
+		}
+	}
+	if r2 := guardRuleset(guardOptions{LAN: []string{"br-lan"}, Tun: "kmvpn0", KillSwitch: true}); strings.Contains(r2, "dport 123") {
+		t.Error("ntp exception without ntp_direct")
+	}
+}
+
+func TestGuardRulesetSmart(t *testing.T) {
+	r := guardRuleset(guardOptions{LAN: []string{"br-lan"}, Tun: "kmvpn0", KillSwitch: true,
+		CN: mustNets(t, "1.0.1.0/24", "1.0.2.0/23", "223.5.5.0/24")})
+	for _, want := range []string{
+		"set cn {", "flags interval; auto-merge;", "1.0.1.0/24, 1.0.2.0/23, 223.5.5.0/24\n",
+		"ip daddr != @cn return",
+	} {
+		if !strings.Contains(r, want) {
+			t.Errorf("missing %q in:\n%s", want, r)
+		}
+	}
+	// the block must come after the cn test
+	if strings.Index(r, "@cn return") > strings.Index(r, "reject with tcp reset") {
+		t.Error("reject before the cn test")
+	}
+}
+
+func TestGuardRulesetDNSRedirectOnly(t *testing.T) {
+	r := guardRuleset(guardOptions{LAN: []string{"br-lan"}, Tun: "kmvpn0", DNSRedirect: true})
+	if strings.Contains(r, "chain forward") {
+		t.Error("kill switch rules without kill switch")
+	}
+	if !strings.Contains(r, `iifname { "br-lan" } ip daddr != {`) || !strings.Contains(r, "th dport 53 counter redirect to :53") {
+		t.Errorf("no dns redirect:\n%s", r)
+	}
+}
+
+func TestKillSwitchDefaults(t *testing.T) {
+	var c Config
+	if err := json.Unmarshal([]byte(`{"account":1,"token":"x"}`), &c); err != nil {
+		t.Fatal(err)
+	}
+	c.setDefaults()
+	if !c.KillSwitchOn() || c.DNSRedirect {
+		t.Fatalf("defaults: kill switch %v, dns redirect %v", c.KillSwitchOn(), c.DNSRedirect)
+	}
+	if len(c.LANDevices) != 1 || c.LANDevices[0] != "br-lan" {
+		t.Fatalf("lan devices %v", c.LANDevices)
+	}
+	c = Config{}
+	_ = json.Unmarshal([]byte(`{"kill_switch":false,"lan_devices":["br-lan","eth1"]}`), &c)
+	c.setDefaults()
+	if c.KillSwitchOn() || len(c.LANDevices) != 2 {
+		t.Fatalf("explicit: %v %v", c.KillSwitchOn(), c.LANDevices)
+	}
+}
+
+func TestOwner(t *testing.T) {
+	c := testClient()
+	c.cfg.StateDir = t.TempDir()
+	if !c.isOwner() {
+		t.Fatal("unclaimed should count as owner")
+	}
+	c.claimOwner()
+	if !c.isOwner() {
+		t.Fatal("not owner after claim")
+	}
+	_ = os.WriteFile(c.ownerFile(), []byte("1"), 0o644) // a newer kmvpn
+	if c.isOwner() {
+		t.Fatal("still owner after another process claimed it")
+	}
+}
+
+// TestGuardRulesetKernel loads the rulesets into a real kernel, in a
+// throwaway network namespace. Skipped where nft or user namespaces are
+// not available (the CI runner may lack them).
+func TestGuardRulesetKernel(t *testing.T) {
+	if _, err := exec.LookPath("nft"); err != nil {
+		t.Skip("nft not installed")
+	}
+	if err := exec.Command("unshare", "-rn", "nft", "list", "ruleset").Run(); err != nil {
+		t.Skip("cannot create a network namespace:", err)
+	}
+	cn, err := cnip.Load("../../openwrt/kmvpn/files/usr/share/kmvpn/cn_ip.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := map[string]guardOptions{
+		"global": {LAN: []string{"br-lan"}, Tun: "kmvpn0", KillSwitch: true, NTPDirect: true, DNSRedirect: true},
+		"smart":  {LAN: []string{"br-lan", "wlan0"}, Tun: "kmvpn0", KillSwitch: true, NTPDirect: true, CN: cn.Nets},
+		"dns":    {LAN: []string{"br-lan"}, Tun: "kmvpn0", DNSRedirect: true},
+	}
+	for name, o := range cases {
+		// load twice: the second run must replace the first (restart after a crash)
+		script := guardRuleset(o)
+		f, err := os.CreateTemp(t.TempDir(), "rules")
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.WriteString(script)
+		f.Close()
+		cmd := exec.Command("unshare", "-rn", "sh", "-c", `nft -f "$1" && nft -f "$1" && nft list table ip kmvpn_guard`, "sh", f.Name())
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("%s: %v\n%s", name, err, out)
+		}
+		if o.KillSwitch && !strings.Contains(string(out), "reject with tcp reset") {
+			t.Errorf("%s: rules not loaded:\n%s", name, out)
+		}
+		if o.CN != nil && !strings.Contains(string(out), "223.255.252.0/23") {
+			t.Errorf("%s: cn set not loaded", name)
+		}
+	}
+}

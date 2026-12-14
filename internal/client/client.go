@@ -51,7 +51,11 @@ type Client struct {
 	reconnects int
 
 	cn  *cnip.List      // smart mode only
-	dns *dnsproxy.Proxy // DNS "split" only
+	dns *dnsproxy.Proxy // DNS "split", or "vpn" with the kill switch
+
+	// dnsmasq points at the forwarder for the whole run (kill switch),
+	// not only while connected
+	dnsPinned bool
 }
 
 func New(cfg *Config) *Client {
@@ -68,7 +72,9 @@ func (c *Client) API() *api.Client { return c.api }
 // Run keeps the VPN up until ctx is cancelled.
 func (c *Client) Run(ctx context.Context) error {
 	c.status.update(func(s *Status) { *s = Status{State: StateStarting, Since: time.Now().Unix()} })
-	defer c.status.update(func(s *Status) { s.State = StateStopped; s.Message = "" })
+	defer c.status.update(func(s *Status) {
+		s.State, s.Message, s.KillSwitch, s.DNSRedirect = StateStopped, "", false, false
+	})
 
 	if c.cfg.Mode == "smart" || c.cfg.DNSMode() == "split" {
 		cn, err := cnip.Load(c.cfg.CNRouteFile)
@@ -77,14 +83,48 @@ func (c *Client) Run(ctx context.Context) error {
 		}
 		c.cn = cn
 	}
-	if c.cfg.DNSMode() == "split" {
-		c.dns = &dnsproxy.Proxy{Listen: c.cfg.DNSListen, Foreign: net.JoinHostPort(c.cfg.ForeignDNS, "53"), CN: c.cn}
+	killSwitch := c.cfg.KillSwitchOn()
+	// With the kill switch, DNS "vpn" also goes through the forwarder, so
+	// dnsmasq can keep pointing at it while the tunnel reconnects instead
+	// of falling back to the ISP's DNS.
+	if dm := c.cfg.DNSMode(); dm == "split" || (killSwitch && dm == "vpn") {
+		c.dns = &dnsproxy.Proxy{Listen: c.cfg.DNSListen, Foreign: net.JoinHostPort(c.cfg.ForeignDNS, "53"), CN: c.cn, VPNOnly: dm == "vpn"}
 		if err := c.dns.Start(); err != nil {
-			log.Printf("split dns disabled: %v", err)
+			log.Printf("dns forwarder disabled: %v", err)
 			c.dns = nil
 		} else {
 			defer c.dns.Close()
 		}
+	}
+
+	// kill switch / DNS redirect: installed for the whole run, so the LAN
+	// is also covered before the first connection and while reconnecting
+	c.claimOwner()
+	g := c.guardOptions()
+	if g.KillSwitch || g.DNSRedirect {
+		if err := guardUp(g); err != nil {
+			log.Printf("kill switch / dns redirect NOT active: %v", err)
+			g.KillSwitch, g.DNSRedirect = false, false
+		}
+		defer func() {
+			if c.isOwner() {
+				guardDown()
+			}
+		}()
+	}
+	c.status.update(func(s *Status) {
+		s.Mode, s.KillSwitch, s.DNSRedirect = c.cfg.Mode, g.KillSwitch, g.DNSRedirect
+	})
+	if killSwitch && c.dns != nil {
+		// dnsmasq -> forwarder from now until kmvpn stops; while the tunnel
+		// is down the forwarder answers from the foreign DNS
+		c.dnsPinned = true
+		c.setDNS(c.dnsListenServer())
+		defer func() {
+			if c.isOwner() {
+				c.setDNS("")
+			}
+		}()
 	}
 
 	backoff := 2 * time.Second
@@ -508,6 +548,7 @@ type upState struct {
 	tun       *netcfg.Tun
 	hostRoute *netcfg.Route
 	ntpBypass bool
+	dnsSet    bool
 	env       []string
 }
 
@@ -592,7 +633,7 @@ func (c *Client) bringUp(serverIP net.IP, li proto.LoginInfo) (*upState, error) 
 	switch {
 	case c.dns != nil:
 		c.dns.SetVPNDNS(li.DNS.String())
-		dnsServer = strings.Replace(c.cfg.DNSListen, ":", "#", 1)
+		dnsServer = c.dnsListenServer()
 	case c.cfg.DNSMode() == "vpn" && !li.DNS.Equal(net.IPv4zero):
 		dnsServer = li.DNS.String()
 	}
@@ -606,6 +647,10 @@ func (c *Client) bringUp(serverIP net.IP, li proto.LoginInfo) (*upState, error) 
 		"MODE=" + c.cfg.Mode,
 	}
 	c.runHook("up", u.env)
+	if !c.dnsPinned && dnsServer != "" {
+		c.setDNS(dnsServer)
+		u.dnsSet = true
+	}
 	ok = true
 	return u, nil
 }
@@ -614,10 +659,13 @@ func (u *upState) down() {
 	if u.env != nil {
 		u.c.runHook("down", u.env)
 	}
+	if u.dnsSet {
+		u.c.setDNS("") // back to the ISP's DNS (no kill switch)
+	}
 	if u.c.dns != nil {
 		u.c.dns.SetVPNDNS("")
 	}
-	if u.ntpBypass {
+	if u.ntpBypass && u.c.isOwner() {
 		ntpBypassDown()
 	}
 	// routes through the device disappear with it
@@ -630,6 +678,16 @@ func (u *upState) down() {
 			rb.Close()
 		}
 	}
+}
+
+// dnsListenServer is the forwarder's address in dnsmasq syntax.
+func (c *Client) dnsListenServer() string {
+	return strings.Replace(c.cfg.DNSListen, ":", "#", 1)
+}
+
+// setDNS makes dnsmasq forward to server ("" = back to the normal upstream).
+func (c *Client) setDNS(server string) {
+	c.runHook("dns", []string{"DNS_SERVER=" + server})
 }
 
 func (c *Client) runHook(action string, env []string) {

@@ -45,6 +45,21 @@
 - 做法（全域、智能模式都一樣，VPN 連上時設定、斷線時清掉）：nftables 表 `ip kmvpn_ntp` 把 UDP 目的埠 123、目的地不是私有位址的封包加上 fwmark `0x10000000`（路由器自己的在 output、LAN 的在 prerouting），policy rule（priority 7123）把它們送到 table 7123，裡面只有 WAN 的預設路由；出 WAN 時 masquerade，修正路由器自己封包原本用的 VPN 來源位址。rule 與路由用 netlink 加，不需要 `ip-full`。
 - fwmark 選 `0x10000000`，避開 mwan3（0x3f00）與 pbr（0x00ff0000）。
 
+### D4d. Kill switch 與 DNS 防漏（2026-12-14，kill switch 預設開啟）
+
+- UCI `kmvpn.main.kill_switch`（預設 1，舊設定檔沒有也視為 1），LuCI 基本設定「Kill switch（斷線時擋住流量）」。
+- 範圍：kmvpn 執行期間（從啟動、第一次連線前、重新連線中、到帳號錯誤等待重試）都生效，停止服務才解除。只擋「區網轉送出去」的流量（nftables forward hook），路由器自己的連線（API 登入、NTP、通道本身）不擋，否則會連不回去。
+  - 全域模式：區網 → 非私有位址、且出口不是 `kmvpn0` 的封包一律 reject。
+  - 智能模式：只擋目的地在大陸 IP 清單（nft interval set，約 8800 筆）的封包；其他流量本來就設計成直連。
+  - 例外：私有／本地位址、回覆方向的封包（WAN 的 port forward 不受影響）、NTP（`ntp_direct` 開啟時）。
+  - TCP 用 reset、其他用 ICMP admin-prohibited 拒絕，讓 App 立刻知道連不上，而不是等逾時。
+- 做法：nftables 表 `ip kmvpn_guard`（priority filter - 1），kmvpn 啟動時建立、結束時刪除。表格內容在整個執行期間不變（通道名稱固定），所以重新連線不用動防火牆，也不會有空窗。區網裝置用 `fw4 -q zone lan` 取得（找不到時用 `br-lan`）。fw4 reload 只重建自己的 `inet fw4` 表，不影響這張表。
+- DNS 漏洞 1（斷線時改回 ISP DNS）：開 kill switch 時，dnsmasq 從 kmvpn 啟動到停止都轉給 kmvpn 內建的 DNS 轉發（127.0.0.1:53535），斷線期間轉發器改問境外 DNS（`foreign_dns`，預設 8.8.8.8），不會用 ISP 的 DNS。DNS 模式 `vpn`（全域模式的預設）在開 kill switch 時也改走這個轉發器（連線中全部問 VPN 的 DNS）。路由器自己查 API 網域也靠這個，所以不能在斷線時直接讓 DNS 失敗。
+- DNS 漏洞 2（裝置自己指定 DNS）：UCI `dns_redirect`（預設 0），開啟後同一張表加一條 dstnat 規則，把區網送往非私有位址的 53 埠（TCP/UDP）轉給路由器。預設關閉，因為會改變使用者裝置的行為；DoH/DoT 無法攔截。
+- 停止服務時 `/etc/init.d/kmvpn` 的 `service_stopped` 會執行 `kmvpn cleanup`，就算 kmvpn 被強制結束也會清掉；`/etc/init.d/kmvpn restart` 時新舊程序可能重疊，用 `/var/run/kmvpn/owner.pid` 確保舊程序不會刪掉新程序的規則。
+- 為什麼預設開啟：這是 VPN 產品使用者預期的行為；代價是帳號到期等錯誤時，全域模式下整個區網會沒網路，直到使用者在 LuCI 停用 VPN。LuCI 狀態列會顯示「封鎖中」。
+- 不包含 IPv6（使用者 2026-12-14 決定不做 IPv6）。
+
 ### D4b. API 網域（2026-10-21）
 
 - 預設只用 `https://kmvpn.net`，LuCI 可改成其他網址。
@@ -67,7 +82,7 @@
 - [ ] 確定目標機型；若有低階機（≤16MB flash / ≤64MB RAM）需求，評估改寫成 C，或用 UPX 壓縮 Go 執行檔。
 - [x] OpenWrt 25.12（已是正式版）改用 apk：CI 用官方 SDK 裡的 `apk mkpkg` 產生 `.apk`（`scripts/mkapk.sh`），目前未簽章，安裝要加 `--allow-untrusted`。
 - [ ] apk 套件簽章，以及自建套件來源（feed）讓使用者不用 `--allow-untrusted`。
-- [ ] 斷線重連期間 LAN 流量會走 WAN（沒有 kill switch），評估是否加選項。
+- [x] 斷線重連期間 LAN 流量會走 WAN：加上 kill switch（見 D4d，2026-12-14）。實際流量驗證待虛擬機與實體路由器測試（TESTING.md）。
 - [ ] IPv6：目前只處理 IPv4，LAN 的 IPv6 流量不會經過 VPN。
 - [ ] 加上 OpenWrt SDK 用的 `Makefile`（golang-package.mk），讓套件可以進正式 feed、對應精確的 Architecture。
 - [ ] 大陸 IP 清單改成可線上更新（App 有 `RouteTableManager.processRemoteWebData`）。

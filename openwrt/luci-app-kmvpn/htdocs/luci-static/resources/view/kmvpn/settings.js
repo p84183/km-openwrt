@@ -45,6 +45,15 @@ function renderStatus(node, st) {
 		if (st.since) rows.push(['連線時間', new Date(st.since * 1000).toLocaleString()]);
 	}
 	if (st.reconnects) rows.push(['重新連線次數', st.reconnects]);
+	if (st.kill_switch) {
+		if (st.state == 'connected')
+			rows.push(['Kill switch', '待命（VPN 斷線時會擋住區網流量）']);
+		else
+			rows.push(['Kill switch', E('strong', { 'style': 'color:#c60' },
+				st.mode == 'smart' ? '封鎖中：區網裝置暫時連不上大陸網站，VPN 連上後自動恢復'
+					: '封鎖中：區網裝置暫時無法上網，VPN 連上後自動恢復')]);
+	}
+	if (st.dns_redirect) rows.push(['強制區網 DNS', '啟用中']);
 
 	dom.content(node, E('table', { 'class': 'table' }, rows.map(function(r) {
 		return E('tr', { 'class': 'tr' }, [
@@ -160,7 +169,17 @@ return view.extend({
 		o.default = '1';
 		o.rmempty = false;
 
-		o = s.taboption('advanced', form.Value, 'foreign_dns', '境外 DNS', 'DNS 分流時，非大陸網域改問這台 DNS（經由原本的網路）。');
+		o = s.taboption('basic', form.Flag, 'kill_switch', 'Kill switch（斷線時擋住流量）',
+			'VPN 斷線、重新連線，或帳號出錯時，區網裝置該走 VPN 的流量會被擋下，不會偷偷改走原本的網路（全域模式：所有對外流量；智能模式：只有大陸網站）。DNS 也不會在斷線時改回電信業者的 DNS。路由器自己的連線（登入 VPN、校時）不受影響。取消上方「啟用」就會解除。');
+		o.default = '1';
+		o.rmempty = false;
+
+		o = s.taboption('basic', form.Flag, 'dns_redirect', '強制區網 DNS',
+			'有些手機、電視盒會自己指定 DNS（例如 8.8.8.8），就不會照 VPN 的 DNS 分流。開啟後，區網裝置送往外部的 DNS 查詢（53 埠）一律改由路由器回答。加密 DNS（DoH、DoT）無法攔截。');
+		o.default = '0';
+		o.rmempty = false;
+
+		o = s.taboption('advanced', form.Value, 'foreign_dns', '境外 DNS', 'DNS 分流時，非大陸網域改問這台 DNS（經由原本的網路）。開啟 kill switch 時，VPN 斷線期間所有 DNS 查詢都改問這台，不會用電信業者的 DNS。');
 		o.datatype = 'ip4addr';
 		o.placeholder = '8.8.8.8';
 

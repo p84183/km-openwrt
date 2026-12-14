@@ -27,6 +27,9 @@ type Proxy struct {
 	Listen  string // e.g. 127.0.0.1:53535
 	Foreign string // e.g. 8.8.8.8:53, reached through the WAN
 	CN      *cnip.List
+	// VPNOnly forwards every query to the VPN's DNS while connected (DNS
+	// mode "vpn" with the kill switch); CN is not used.
+	VPNOnly bool
 
 	mu      sync.Mutex
 	vpn     string // the VPN's DNS, e.g. 223.5.5.5:53; empty while disconnected
@@ -111,7 +114,16 @@ func (p *Proxy) Resolve(query []byte) []byte {
 	}
 	vpn := p.vpnAddr()
 	if vpn == "" {
+		// disconnected: never the ISP's DNS, and the VPN's DNS is not
+		// reachable without the tunnel
 		resp, _ := exchange(p.Foreign, query)
+		return resp
+	}
+	if p.VPNOnly {
+		resp, err := exchange(vpn, query)
+		if err != nil {
+			log.Printf("dns %s: vpn: %v", q.Name, err)
+		}
 		return resp
 	}
 

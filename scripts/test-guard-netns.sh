@@ -1,0 +1,154 @@
+#!/bin/sh
+# Check the kill switch / DNS redirect rules in a real Linux kernel, with
+# network namespaces standing in for a LAN device, the router, the WAN and
+# the VPN server. Needs root, iproute2, nftables, ping and python3.
+#
+#   go build -o /tmp/kmvpn ./cmd/kmvpn && sudo scripts/test-guard-netns.sh /tmp/kmvpn
+#
+#   km-lan (10.9.0.2) --br-lan-- km-rt --wan--    km-wan (8.8.8.8, 1.0.1.1)
+#                                      --kmvpn0-- km-vpn (8.8.8.8, 1.0.1.1)
+#
+# 1.0.1.1 is in the mainland China list, 8.8.8.8 is not. "Tunnel up" puts
+# the same routes on kmvpn0 that kmvpn does (global: 0/1 + 128/1, smart: the
+# China networks); "tunnel down" removes them, like a lost connection.
+set -u
+KMVPN=${1:?usage: $0 <kmvpn binary built for this machine>}
+KMVPN=$(cd "$(dirname "$KMVPN")" && pwd)/$(basename "$KMVPN")
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+WORK=""
+fail=0
+pids=""
+
+cleanup() {
+	for p in $pids; do kill "$p" 2>/dev/null; done
+	for n in km-lan km-rt km-wan km-vpn; do ip netns del $n 2>/dev/null; done
+	[ -z "$WORK" ] || rm -rf "$WORK"
+}
+trap cleanup EXIT
+cleanup 2>/dev/null # leftovers of an interrupted run
+WORK=$(mktemp -d)
+
+nsx() { ns=$1; shift; ip netns exec "$ns" "$@"; }
+
+for n in km-lan km-rt km-wan km-vpn; do ip netns add $n; nsx $n ip link set lo up; done
+ip link add eth0 netns km-lan type veth peer name br-lan netns km-rt
+ip link add wan netns km-rt type veth peer name wan netns km-wan
+nsx km-lan ip addr add 10.9.0.2/24 dev eth0
+nsx km-lan ip link set eth0 up
+nsx km-lan ip route add default via 10.9.0.1
+nsx km-rt ip addr add 10.9.0.1/24 dev br-lan
+nsx km-rt ip addr add 172.31.0.1/24 dev wan
+nsx km-rt ip link set br-lan up
+nsx km-rt ip link set wan up
+nsx km-rt ip route add default via 172.31.0.2
+nsx km-rt sysctl -qw net.ipv4.ip_forward=1
+nsx km-wan ip addr add 172.31.0.2/24 dev wan
+nsx km-wan ip link set wan up
+nsx km-wan ip route add 10.9.0.0/24 via 172.31.0.1
+for n in km-wan km-vpn; do
+	nsx $n ip addr add 8.8.8.8/32 dev lo
+	nsx $n ip addr add 1.0.1.1/32 dev lo
+done
+
+# UDP servers that answer with their own name
+cat > "$WORK/udp.py" <<'EOF'
+import socket, sys
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+s.bind((sys.argv[1], int(sys.argv[2])))
+while True:
+    d, a = s.recvfrom(512)
+    s.sendto(sys.argv[3].encode(), a)
+EOF
+cat > "$WORK/ask.py" <<'EOF'
+import socket, sys
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+s.settimeout(1)
+try:
+    s.sendto(b"?", (sys.argv[1], int(sys.argv[2])))
+    print(s.recv(512).decode())
+except socket.timeout:
+    print("timeout")
+except OSError as e:
+    print("blocked")
+EOF
+for p in 53 123; do
+	nsx km-wan python3 "$WORK/udp.py" 0.0.0.0 $p wan & pids="$pids $!"
+	nsx km-vpn python3 "$WORK/udp.py" 0.0.0.0 $p vpn & pids="$pids $!"
+done
+nsx km-rt python3 "$WORK/udp.py" 10.9.0.1 53 router & pids="$pids $!"
+sleep 1
+
+tunnel_up() { # $1 = global|smart
+	ip link add kmvpn0 netns km-rt type veth peer name kmvpn0 netns km-vpn
+	nsx km-rt ip addr add 10.8.0.2/24 dev kmvpn0
+	nsx km-rt ip link set kmvpn0 up
+	nsx km-vpn ip addr add 10.8.0.1/24 dev kmvpn0
+	nsx km-vpn ip link set kmvpn0 up
+	nsx km-vpn ip route add 10.9.0.0/24 via 10.8.0.2
+	if [ "$1" = global ]; then
+		nsx km-rt ip route add 0.0.0.0/1 dev kmvpn0
+		nsx km-rt ip route add 128.0.0.0/1 dev kmvpn0
+	else
+		nsx km-rt ip route add 1.0.1.0/24 dev kmvpn0
+	fi
+}
+tunnel_down() { nsx km-rt ip link del kmvpn0 2>/dev/null; }
+
+load() { # mode kill_switch dns_redirect
+	cat > "$WORK/cfg.json" <<EOF
+{"account":1,"token":"t","mode":"$1","kill_switch":$2,"dns_redirect":$3,"ntp_direct":true,
+ "lan_devices":["br-lan"],"cn_route_file":"$ROOT/openwrt/kmvpn/files/usr/share/kmvpn/cn_ip.txt"}
+EOF
+	nsx km-rt nft delete table ip kmvpn_guard 2>/dev/null
+	"$KMVPN" rules -c "$WORK/cfg.json" > "$WORK/rules.nft" || { echo "kmvpn rules failed"; exit 1; }
+	[ -s "$WORK/rules.nft" ] && nsx km-rt nft -f "$WORK/rules.nft"
+	echo "== mode=$1 kill_switch=$2 dns_redirect=$3"
+}
+
+expect_ping() { # ns target ok|blocked what
+	if nsx "$1" ping -c1 -W1 "$2" >/dev/null 2>&1; then got=ok; else got=blocked; fi
+	if [ "$got" = "$3" ]; then echo "  pass: $4 -> $got"; else echo "  FAIL: $4 -> $got (want $3)"; fail=1; fi
+}
+expect_udp() { # target port answer what
+	got=$(nsx km-lan python3 "$WORK/ask.py" "$1" "$2")
+	if [ "$got" = "$3" ]; then echo "  pass: $4 -> $got"; else echo "  FAIL: $4 -> $got (want $3)"; fail=1; fi
+}
+
+load global true false
+expect_ping km-lan 8.8.8.8 blocked "斷線：區網 -> 國外 IP"
+expect_ping km-lan 1.0.1.1 blocked "斷線：區網 -> 大陸 IP"
+expect_ping km-lan 172.31.0.2 ok "斷線：區網 -> WAN 端私有位址（數據機等）"
+expect_udp 8.8.8.8 123 wan "斷線：區網 NTP 直接走 WAN"
+expect_ping km-rt 8.8.8.8 ok "斷線：路由器自己的連線"
+tunnel_up global
+expect_ping km-lan 8.8.8.8 ok "連線：區網 -> 國外 IP（走 VPN）"
+expect_ping km-lan 1.0.1.1 ok "連線：區網 -> 大陸 IP（走 VPN）"
+expect_udp 1.0.1.1 53 vpn "連線：區網 UDP 走 VPN"
+tunnel_down
+expect_ping km-lan 1.0.1.1 blocked "再次斷線：區網 -> 大陸 IP"
+
+load smart true false
+expect_ping km-lan 8.8.8.8 ok "斷線：區網 -> 國外 IP（智能模式本來就直連）"
+expect_ping km-lan 1.0.1.1 blocked "斷線：區網 -> 大陸 IP"
+tunnel_up smart
+expect_ping km-lan 1.0.1.1 ok "連線：區網 -> 大陸 IP（走 VPN）"
+expect_udp 1.0.1.1 53 vpn "連線：大陸 IP 的 UDP 走 VPN"
+expect_udp 8.8.8.8 53 wan "連線：國外 IP 的 UDP 直連"
+tunnel_down
+
+load global false false
+expect_ping km-lan 1.0.1.1 ok "kill switch 關閉：斷線時流量改走 WAN（舊行為）"
+
+load global false true
+expect_udp 8.8.8.8 53 router "強制區網 DNS：問 8.8.8.8 改由路由器回答"
+expect_ping km-lan 8.8.8.8 ok "強制區網 DNS：其他流量不受影響"
+
+load global true true
+expect_udp 8.8.8.8 53 router "kill switch + 強制 DNS：斷線時 DNS 仍由路由器回答"
+expect_udp 1.0.1.1 123 wan "kill switch + 強制 DNS：NTP 仍可用"
+
+load global false false
+nsx km-rt nft list table ip kmvpn_guard >/dev/null 2>&1 && { echo "  FAIL: table left behind"; fail=1; }
+
+[ $fail = 0 ] && echo "ALL PASSED" || echo "SOME TESTS FAILED"
+exit $fail

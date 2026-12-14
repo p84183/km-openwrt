@@ -103,3 +103,26 @@ func TestCNList(t *testing.T) {
 		}
 	}
 }
+
+// DNS "vpn" with the kill switch: everything goes to the VPN's DNS while
+// connected, to the foreign DNS (never the ISP's) while disconnected.
+func TestVPNOnly(t *testing.T) {
+	vpn := fakeDNS(t, map[string]string{"google.com.": "10.0.0.1"})
+	foreign := fakeDNS(t, map[string]string{"google.com.": "142.250.1.1"})
+	p := &Proxy{Foreign: foreign, VPNOnly: true}
+	vhost, vport, _ := net.SplitHostPort(vpn)
+	p.SetVPNDNS(vhost)
+	p.vpn = net.JoinHostPort(vhost, vport)
+
+	if got := aRecords(p.Resolve(query("google.com.", dnsmessage.TypeA))); len(got) != 1 || got[0].String() != "10.0.0.1" {
+		t.Fatalf("connected: got %v, want the VPN's answer", got)
+	}
+	// AAAA is passed to the VPN's DNS too (no CN list in this mode)
+	if resp := p.Resolve(query("google.com.", dnsmessage.TypeAAAA)); len(resp) < 40 {
+		t.Fatal("AAAA should be answered by the VPN's DNS")
+	}
+	p.SetVPNDNS("")
+	if got := aRecords(p.Resolve(query("google.com.", dnsmessage.TypeA))); len(got) != 1 || got[0].String() != "142.250.1.1" {
+		t.Fatalf("disconnected: got %v, want the foreign answer", got)
+	}
+}

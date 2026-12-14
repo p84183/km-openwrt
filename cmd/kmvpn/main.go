@@ -27,6 +27,8 @@ func usage() {
   kmvpn run    [-c config.json]   啟動 VPN（由 /etc/init.d/kmvpn 呼叫）
   kmvpn lines  [-c config.json]   取得線路清單（JSON），同時寫入 <state_dir>/lines.json
   kmvpn status [-c config.json]   顯示目前狀態（JSON）
+  kmvpn rules  [-c config.json]   顯示 kill switch／強制區網 DNS 的 nftables 規則（不會套用）
+  kmvpn cleanup [-c config.json]  清除 kmvpn 留下的防火牆規則與 DNS 設定（停止服務時自動執行）
   kmvpn version
 `, version)
 }
@@ -75,6 +77,25 @@ func main() {
 			return
 		}
 		fmt.Println(string(b))
+	case "rules":
+		cfg, err := client.LoadConfig(*cfgPath)
+		if cfg == nil {
+			fmt.Fprintf(os.Stderr, "設定錯誤: %v\n", err)
+			os.Exit(1)
+		}
+		r, err := client.GuardRuleset(cfg)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "%v\n", err)
+			os.Exit(1)
+		}
+		fmt.Print(r)
+	case "cleanup":
+		cfg, err := client.LoadConfig(*cfgPath)
+		if cfg == nil {
+			log.Printf("cleanup: %v (using defaults)", err)
+			cfg = client.DefaultConfig()
+		}
+		client.Cleanup(cfg)
 	case "version":
 		fmt.Println(version)
 	default:
