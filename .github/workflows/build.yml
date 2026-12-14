@@ -17,10 +17,10 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
       - run: go vet ./... && go test ./...
@@ -51,7 +51,7 @@ jobs:
           for f in dist/*.apk; do "$APK" --keys-dir "$RUNNER_TEMP/keys" verify "$f"; done
       - if: always()
         run: rm -f "$RUNNER_TEMP/apk-sign.key"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: packages
           retention-days: 3
@@ -60,7 +60,7 @@ jobs:
             dist/*.apk
             dist/km-openwrt.pem
       - if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           files: |
             dist/*.ipk
