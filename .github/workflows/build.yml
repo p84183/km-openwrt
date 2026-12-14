@@ -79,11 +79,11 @@ jobs:
       - name: Check that apk can read the feed index
         if: env.APK_SIGN_KEY != ''
         run: |
-          root="$RUNNER_TEMP/apkroot"
-          mkdir -p "$root"
-          "$APK" --root "$root" --initdb --arch x86_64 --keys-dir "$RUNNER_TEMP/keys" --no-cache \
-            --repository "$PWD/dist/feed/apk/x86_64/packages.adb" search -v kmvpn | tee "$RUNNER_TEMP/search.txt"
-          grep -q '^kmvpn-' "$RUNNER_TEMP/search.txt"
+          idx=dist/feed/apk/x86_64/packages.adb
+          "$APK" --keys-dir "$RUNNER_TEMP/keys" verify "$idx"
+          "$APK" adbdump "$idx" | tee "$RUNNER_TEMP/index.txt"
+          grep -q 'name: kmvpn$' "$RUNNER_TEMP/index.txt"
+          grep -q 'name: luci-app-kmvpn$' "$RUNNER_TEMP/index.txt"
       - if: always()
         run: rm -f "$RUNNER_TEMP/apk-sign.key" "$RUNNER_TEMP/opkg-sign.key"
       - uses: actions/upload-artifact@v7
