@@ -75,7 +75,7 @@
 - 當掉期間（2026-12-15 使用者要求加開關）：UCI `block_on_crash`（預設 1）。設成 0 時，init 腳本改用 `/usr/share/kmvpn/run-unguarded.sh` 啟動 kmvpn：這個小 shell 腳本在 kmvpn 自己結束（不是被 procd 停止）時執行 `kmvpn cleanup`，解除擋住並還原 DNS，然後 procd 照常 5 秒後重啟。預設的 1 不經過這個腳本，行為不變。
 - 已知空窗：LuCI「儲存並套用」或 `/etc/init.d/kmvpn restart` 時，新舊程序交接約 1 秒沒有規則。
 - 為什麼預設開啟：這是 VPN 產品使用者預期的行為。VPN 服務本身長時間連不上時，全域模式下區網會一直沒網路，直到使用者在 LuCI 停用 VPN；LuCI 狀態列會顯示「封鎖中」。
-- 不包含 IPv6（使用者 2026-12-14 決定不做 IPv6）。
+- IPv6 由另一個開關 `block_ipv6` 處理（見 D7）。
 
 ### D4e. 大陸 IP 清單線上更新（2026-12-15，預設開啟）
 
@@ -116,10 +116,15 @@
 - `p84183/km-android`、`p84183/km-ios`：使用者希望也推到 GitHub（private），方便跨電腦。
   原始 origin 是公司 gitlab，使用者已於 2026-10-21 自行推送，兩個 repo 都是 private（另加 `github` remote，不更動 origin）。
 
-### D7. 不處理 IPv6（2026-12-14）
+### D7. IPv6：全域模式擋住，不透過 VPN 傳送（2026-12-14 決定不做，2026-12-15 改為擋住）
 
-- 使用者決定不做 IPv6：不透過 VPN 傳送 IPv6，也不額外封鎖 LAN 的 IPv6。kmvpn 只處理 IPv4。
-- 目前的行為：智能模式下，大陸網域的 AAAA 查詢回空，讓這些網站改用 IPv4 走 VPN；全域模式不處理 AAAA。
+- 協定只有 IPv4：登入成功時伺服器只給 IPv4 的地址、DNS、閘道；Android 只設 IPv4 路由，iOS 的 IPv6 設定被註解掉。要讓 IPv6 走 VPN 得先改伺服器與協定，所以不做。
+- 2026-12-14 使用者原本決定完全不處理；2026-12-15 使用者同意改成「擋掉」。
+- UCI `block_ipv6`（預設 1，只在全域模式生效）：
+  - 防火牆：獨立的 `table ip6 kmvpn_guard6`，在 forward 擋住區網裝置往外的 IPv6（TCP 回 reset、其他回 ICMPv6 admin-prohibited，裝置會立刻改用 IPv4）。區網內部位址（ULA fc00::/7、fe80::/10、多播）不擋；路由器本身的 IPv6 不擋。和 kill switch 同一個 nft 腳本一次套用，kmvpn 執行期間一直存在（連線中、重連中、帳號錯誤暫停 kill switch 時都在），停止時移除。
+  - DNS：全域模式改經過內建 DNS 轉發（即使 kill switch 關閉），AAAA 查詢一律回空（NOERROR、沒有紀錄），裝置拿不到網站的 IPv6 地址。
+- 智能模式不擋：非大陸網站本來就直連，IPv6 也照常可用；大陸網域的 AAAA 本來就在分流 DNS 回空（v0.3.0）。
+- 已知限制：智能模式下，VPN 斷線期間分流 DNS 直接問境外 DNS，大陸網域的 AAAA 會照常回傳；加密 DNS（DoH/DoT）拿到的 AAAA 也攔不到，但全域模式的防火牆仍會擋住實際連線。
 
 ## TODO
 
@@ -157,4 +162,4 @@
 
 ### 不做
 
-- IPv6（見 D7）。
+- 讓 IPv6 走 VPN（伺服器協定只有 IPv4，見 D7）。

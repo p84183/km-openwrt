@@ -141,6 +141,7 @@ function renderStatus(node, st, lines) {
 				: _('Blocking: LAN devices have no internet until the VPN is back'))]);
 	}
 	if (st.dns_redirect) rows.push([_('Force LAN DNS'), _('On')]);
+	if (st.block_ipv6) rows.push([_('Block IPv6'), _('On (LAN devices use IPv4 through the VPN)')]);
 
 	dom.content(node, E('table', { 'class': 'table' }, rows.map(function(r) {
 		return E('tr', { 'class': 'tr' }, [
@@ -284,6 +285,12 @@ return view.extend({
 			_('Some phones and TV boxes use their own DNS (e.g. 8.8.8.8) and so skip the VPN / split DNS. When on, DNS queries (port 53) from LAN devices to outside servers are answered by the router. Encrypted DNS (DoH, DoT) cannot be redirected.'));
 		o.default = '0';
 		o.rmempty = false;
+
+		o = s.taboption('basic', form.Flag, 'block_ipv6', _('Block IPv6'),
+			_('Global mode only. The VPN carries IPv4 only, so if your ISP provides IPv6, LAN devices could reach dual-stack sites over IPv6 and skip the VPN. When on, the router stops handing out IPv6 addresses of websites (AAAA records) and blocks LAN IPv6 to the internet, so devices use IPv4 through the VPN. Smart mode is not affected: IPv6 of mainland sites is already hidden there and other sites go direct as usual.'));
+		o.default = '1';
+		o.rmempty = false;
+		o.depends('mode', 'global');
 
 		o = s.taboption('advanced', form.ListValue, 'dns', _('DNS'),
 			_('Normally keep "Automatic": like the app, DNS follows the mode. Smart mode needs split DNS: mainland sites must use the VPN DNS to get mainland IPs (and go through the VPN), other sites use the foreign DNS to avoid poisoned answers.'));

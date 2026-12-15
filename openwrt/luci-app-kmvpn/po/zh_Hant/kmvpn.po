@@ -346,3 +346,12 @@ msgstr "kmvpn 意外結束（當掉）後，系統約 5 秒會自動重新啟動
 #: htdocs/luci-static/resources/view/kmvpn/settings.js
 msgid "With split DNS, non-mainland names are resolved by this server (through the normal network). With the kill switch, all DNS queries go here while the VPN is disconnected, never to the ISP DNS."
 msgstr "DNS 分流時，非大陸網域改問這台 DNS（經由原本的網路）。開啟 kill switch 時，VPN 斷線期間所有 DNS 查詢都改問這台，不會用電信業者的 DNS。"
+
+msgid "Block IPv6"
+msgstr "擋住 IPv6"
+
+msgid "On (LAN devices use IPv4 through the VPN)"
+msgstr "開啟（區網裝置改用 IPv4 走 VPN）"
+
+msgid "Global mode only. The VPN carries IPv4 only, so if your ISP provides IPv6, LAN devices could reach dual-stack sites over IPv6 and skip the VPN. When on, the router stops handing out IPv6 addresses of websites (AAAA records) and blocks LAN IPv6 to the internet, so devices use IPv4 through the VPN. Smart mode is not affected: IPv6 of mainland sites is already hidden there and other sites go direct as usual."
+msgstr "只在全域模式生效。VPN 只走 IPv4，如果網路業者有提供 IPv6，區網裝置連到同時支援 IPv6 的網站時可能改走 IPv6，繞過 VPN。開啟後，路由器不再回傳網站的 IPv6 地址（AAAA 紀錄），並擋住區網裝置往外的 IPv6，裝置會改用 IPv4 走 VPN。智能模式不受影響：大陸網站的 IPv6 本來就會被隱藏，其他網站照常直連。"

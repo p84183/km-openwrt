@@ -126,3 +126,27 @@ func TestVPNOnly(t *testing.T) {
 		t.Fatalf("disconnected: got %v, want the foreign answer", got)
 	}
 }
+
+func TestNoAAAA(t *testing.T) {
+	vpn := fakeDNS(t, map[string]string{"baidu.com.": "110.242.68.66"})
+	foreign := fakeDNS(t, map[string]string{"baidu.com.": "110.242.68.66"})
+	p := &Proxy{Foreign: foreign, VPNOnly: true, NoAAAA: true}
+	vhost, vport, _ := net.SplitHostPort(vpn)
+	p.SetVPNDNS(vhost)
+	p.vpn = net.JoinHostPort(vhost, vport)
+
+	for _, state := range []string{"connected", "disconnected"} {
+		resp := p.Resolve(query("baidu.com.", dnsmessage.TypeAAAA))
+		var m dnsmessage.Message
+		if err := m.Unpack(resp); err != nil {
+			t.Fatalf("%s: %v", state, err)
+		}
+		if m.RCode != dnsmessage.RCodeSuccess || len(m.Answers) != 0 {
+			t.Fatalf("%s: AAAA should be an empty NOERROR answer, got %v %d answers", state, m.RCode, len(m.Answers))
+		}
+		if got := aRecords(p.Resolve(query("baidu.com.", dnsmessage.TypeA))); len(got) != 1 {
+			t.Fatalf("%s: A must still be answered, got %v", state, got)
+		}
+		p.SetVPNDNS("")
+	}
+}

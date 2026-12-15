@@ -30,6 +30,9 @@ type Proxy struct {
 	// VPNOnly forwards every query to the VPN's DNS while connected (DNS
 	// mode "vpn" with the kill switch); CN is not used.
 	VPNOnly bool
+	// NoAAAA answers every AAAA query with no records (connected or not):
+	// the tunnel is IPv4 only and LAN IPv6 is blocked (global mode).
+	NoAAAA bool
 
 	mu      sync.Mutex
 	vpn     string // the VPN's DNS, e.g. 223.5.5.5:53; empty while disconnected
@@ -126,6 +129,9 @@ func (p *Proxy) Resolve(query []byte) []byte {
 	q, err := parser.Question()
 	if err != nil {
 		return nil
+	}
+	if p.NoAAAA && q.Type == dnsmessage.TypeAAAA {
+		return emptyAnswer(query)
 	}
 	vpn := p.vpnAddr()
 	if vpn == "" {
