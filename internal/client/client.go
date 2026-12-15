@@ -357,6 +357,7 @@ func (c *Client) session(ctx context.Context, cand candidate, memberIP string, t
 	c.status.update(func(s *Status) {
 		s.State, s.Message = StateConnected, ""
 		s.Server, s.ServerID, s.Protocol = name, cand.server.LineServerID, cand.protocol
+		s.ServerIP, s.ServerPort = cand.server.ServerIP, port
 		s.TunnelIP, s.DNS = li.IP.String(), li.DNS.String()
 		s.Since = time.Now().Unix()
 	})
