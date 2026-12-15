@@ -57,18 +57,55 @@
 - `p84183/km-android`、`p84183/km-ios`：使用者希望也推到 GitHub（private），方便跨電腦。
   原始 origin 是公司 gitlab，使用者已於 2026-10-21 自行推送，兩個 repo 都是 private（另加 `github` remote，不更動 origin）。
 
+### D7. 不處理 IPv6（2026-12-14）
+
+- 使用者決定不做 IPv6：不透過 VPN 傳送 IPv6，也不額外封鎖 LAN 的 IPv6。kmvpn 只處理 IPv4。
+- 目前的行為：智能模式下，大陸網域的 AAAA 查詢回空，讓這些網站改用 IPv4 走 VPN；全域模式不處理 AAAA。
+
 ## TODO
+
+最後整理：2026-12-15（對照 main 與 PR #1–#9）。最新正式版是 v0.3.3（2026-11-25）；之後合併的 NTP 直連（#4）、ClientType 7（#5）還沒有發新版。
+
+### 已完成
 
 - [x] 虛擬機測試（步驟見 TESTING.md）（2026-10-21，QEMU ARM64，OpenWrt 24.10.8 用 ipk、25.12.6 用 apk，搭配本機模擬伺服器）：安裝與相依套件、防火牆區域、UDP/TCP 登入、全域/智能路由、封包往返、斷線偵測與重連、停止後清除路由、LuCI 狀態與線路載入都正常。
 - [x] 真實帳號測試（2026-10-21，虛擬機連正式伺服器）：API 登入、自動選線路、UDP 與 TCP 都連得上；全域模式對外 IP 變成深圳阿里雲，大陸網站正常，國外網站（Google 等）連不上（伺服器端看來只放行大陸流量）。
 - [x] 智能模式的 DNS 分流（v0.3.0）：kmvpn 內建 DNS 轉發（127.0.0.1:53535），dnsmasq 連線時改轉給它；A 查詢同時問 VPN 的 DNS 與境外 DNS（預設 8.8.8.8），VPN 的答案是大陸 IP 就用它（走 VPN），否則用境外答案（走原本網路）；大陸網域的 AAAA 回空，避免 IPv6 繞過 VPN。實測百度、bilibili 走 VPN，Google、YouTube 走原本網路且都能開。
-- [ ] 實體路由器測試（建議 MT7981 機型，例如 GL.iNet MT3000），以及 LAN 裝置經由 NAT 走 VPN（虛擬機只測了路由器本身的流量）。
-- [ ] 用真實帳號對正式伺服器測試登入、資料轉送、`SHOULD_CHANGE_SERVER` 換伺服器。
-- [ ] 確定目標機型；若有低階機（≤16MB flash / ≤64MB RAM）需求，評估改寫成 C，或用 UPX 壓縮 Go 執行檔。
-- [x] OpenWrt 25.12（已是正式版）改用 apk：CI 用官方 SDK 裡的 `apk mkpkg` 產生 `.apk`（`scripts/mkapk.sh`），目前未簽章，安裝要加 `--allow-untrusted`。
-- [ ] apk 套件簽章，以及自建套件來源（feed）讓使用者不用 `--allow-untrusted`。
-- [ ] 斷線重連期間 LAN 流量會走 WAN（沒有 kill switch），評估是否加選項。
-- [ ] IPv6：目前只處理 IPv4，LAN 的 IPv6 流量不會經過 VPN。
-- [ ] 加上 OpenWrt SDK 用的 `Makefile`（golang-package.mk），讓套件可以進正式 feed、對應精確的 Architecture。
-- [ ] 大陸 IP 清單改成可線上更新（App 有 `RouteTableManager.processRemoteWebData`）。
-- [ ] LuCI：顯示線路的國旗／英文名稱，切換語言。
+- [x] OpenWrt 25.12 改用 apk：CI 用官方 SDK 裡的 `apk mkpkg` 產生 `.apk`（`scripts/mkapk.sh`）。
+- [x] apk 套件簽章（PR #2，v0.3.3 起）：路由器裝一次 `km-openwrt.pem` 後就不用 `--allow-untrusted`。
+- [x] NTP 校時不走 VPN（PR #4，見 D4c）。
+- [x] 路由器改用專屬 ClientType 7（PR #5，見 D4）。
+- [x] CI 改用 Node 24 版 Actions、artifact 只留 3 天（PR #3、#6）。
+
+### 已寫好、等合併（PR 開著，都可以直接合併）
+
+- [ ] Kill switch 與強制區網 DNS（PR #8，設計見 PR 裡的 D4d）。cloud CI 已用網路命名空間測過 19 種情況；合併後還要在虛擬機與實體路由器照 TESTING.md「確認 kill switch」實測。
+- [ ] 穩定度測試腳本（PR #7，`scripts/soak.sh`）：每天 8–10 小時、連續 3–5 天，搭配定時斷線，確認記憶體、goroutine、開啟檔案數不會一直增加。需要實體路由器。
+- [ ] 自建私有更新來源 feed 與 `kmvpn-upgrade`（PR #9，設計見 PR 裡的 D6 與 FEED.md）。合併後使用者要自己建 `p84183/km-openwrt-feed`、設定 `OPKG_SIGN_KEY`、`FEED_DEPLOY_KEY` 兩個 secret。
+- 注意：#7 和 #8 都改到 `internal/client/status.go`，三個 PR 也都改到這份文件，先合併一個後，其他的可能要解衝突。
+
+### 待辦（依建議順序）
+
+1. [ ] **發新版本**：上面的 PR 合併後打 tag（例如 v0.4.0），讓 NTP、ClientType 7、kill switch、feed 都進到正式套件。tag 要在使用者的 Mac 上推（cloud 不能推 tag）。
+2. [ ] **大陸 IP 清單線上更新**（預估 Claude 約半天到一天，之後要在路由器上測）。內建清單是 2026-10-21 產生的，之後就沒更新。
+   - App 的做法（km-android `KmApplicationModel.initIPTable` → `RouteTableManager.processRemoteWebData`）：每次啟動先抓 `https://ftp.apnic.net/apnic/stats/apnic/delegated-apnic-latest.md5`，跟上次的 md5 不同才下載 `delegated-apnic-latest`（幾 MB），取出 `apnic|CN|ipv4` 的行，換算成 CIDR 存起來；下載失敗就用 App 內建的 `cn_ip.txt`。
+   - 路由器版規劃：`kmvpn cnip update` 指令＋kmvpn 執行中每天自動檢查一次；邊下載邊解析（不把整個檔案放進記憶體）；結果至少要有幾千筆才採用；只有清單內容真的變了才寫入 `/etc/kmvpn/cn_ip.txt`（減少快閃記憶體寫入），沒有這個檔就用套件內建的 `/usr/share/kmvpn/cn_ip.txt`。
+   - 要注意的地方：(a) 全域模式下 APNIC（澳洲）走 VPN 會不通（伺服器只放行大陸流量），下載要像 NTP 一樣強制走 WAN（fwmark `0x10000000`）；(b) 更新後要同時換掉 DNS 分流用的清單、智能模式的路由、kill switch 的 nft set，不然要重啟 kmvpn（會斷線幾秒），先做「下次重新連線時套用」也可以；(c) APNIC 的筆數不是 2 的次方時，App 和 `scripts/gen-cn-ip.sh` 的換算都只取近似值，新寫法要正確拆成多個 CIDR。
+   - LuCI：狀態區顯示清單日期與筆數，加「立即更新」按鈕。
+3. [ ] **LuCI 顯示線路國旗與英文名稱**（預估約 2 小時）。API 的 `LineImage` 在 App 裡是兩個字母的國碼（例如 `tw`，App 用它挑內建國旗圖），或是 `http` 開頭的圖片網址。
+   - 國旗：國碼轉成國旗 emoji 最簡單，但 Windows 上的 Chrome／Edge 不顯示國旗 emoji（只會看到 TW 兩個字），所以改成跟 App 一樣內建小國旗圖（SVG/PNG，幾十 KB）比較可靠；`http` 網址就直接顯示圖片。
+   - 下拉選單是瀏覽器原生的 `<select>`，選項裡放不了圖片，國旗只能放在狀態區或改用自訂選單（較新的 LuCI 有 `RichListValue` 可參考）。
+   - 英文名稱：依 LuCI 介面語言顯示 `LineName` 或 `LineNameEN`（伺服器的 `ServerName`／`ServerNameEN` 也一樣）。
+4. [ ] **LuCI 切換語言**（預估約 1 天）。目前頁面文字都直接寫成中文。要改成 LuCI 標準的多語系：文字包進 `_()`，提供 `zh_Hant` 與英文的 `.po` 翻譯檔，編譯成 `.lmo`（OpenWrt 的 `po2lmo` 工具；我們不用 SDK 打包，所以要在 CI 用 SDK 編，或寫一個小工具）。語言跟著 LuCI「系統 → 語言」設定切換，不在我們的頁面另設開關。API 語言（`lang`）維持獨立設定。
+5. [ ] **把 apk 簽章私鑰移出 repo**：`key/km-openwrt.key`（2026-11-25 commit）就是 CI 用的 `APK_SIGN_KEY`，與 release 的 `km-openwrt.pem` 成對。repo 是 private，但任何能讀 repo 的人（或外洩的 token）都能簽出路由器會信任的套件；feed 上線後路由器會自動升級，風險更高。建議刪掉這個檔案並加進 `.gitignore`，私鑰另外保存（例如密碼管理器）。要徹底處理就換一把新金鑰，但每台路由器都要重裝新的 `.pem`。
+6. [ ] **實體路由器完整測試**（建議 MT7981 機型，例如 GL.iNet MT3000）：LAN 裝置經 NAT 走 VPN（虛擬機只測了路由器本身的流量）、kill switch、NTP 直連、DNS 分流。使用者的測試機每天要關機，長時間測試改成每天 8–10 小時分段做（PR #7）。
+7. [ ] **伺服器要求換線**：用真實帳號觸發 `SHOULD_CHANGE_SERVER`，確認會自動換到別的伺服器（登入、資料轉送已在 2026-10-21 測過）。
+8. [ ] **MIPS 機型實測**：目前只在 ARM64 虛擬機測過，`mips`／`mipsel` 套件只有編譯，沒在真的 MIPS 路由器跑過（記憶體用量、效能）。
+9. [ ] **自訂分流規則**：讓使用者在 LuCI 指定某些網域／IP 一定走 VPN 或一定直連（智能模式補強）。
+10. [ ] **LuCI 狀態區加強**：連線時間、上下行流量（`status.json` 已有 `since`、`rx_bytes`、`tx_bytes`、`reconnects`，只差顯示）、大陸 IP 清單版本。
+11. [ ] 確定目標機型；若有低階機（≤16MB flash / ≤64MB RAM）需求，評估改寫成 C，或用 UPX 壓縮 Go 執行檔。
+12. [ ] 加上 OpenWrt SDK 用的 `Makefile`（golang-package.mk），讓套件可以進正式 feed、對應精確的 Architecture（自建 feed 做好後優先度低）。
+
+### 不做
+
+- IPv6（見 D7）。
