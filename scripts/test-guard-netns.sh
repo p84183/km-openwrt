@@ -1,5 +1,5 @@
 #!/bin/sh
-# Check the kill switch / DNS redirect rules in a real Linux kernel, with
+# Check the kill switch / DNS redirect / IPv6 block rules in a real Linux kernel, with
 # network namespaces standing in for a LAN device, the router, the WAN and
 # the VPN server. Needs root, iproute2, nftables, ping and python3.
 #
@@ -11,6 +11,8 @@
 # 1.0.1.1 is in the mainland China list, 8.8.8.8 is not. "Tunnel up" puts
 # the same routes on kmvpn0 that kmvpn does (global: 0/1 + 128/1, smart: the
 # China networks); "tunnel down" removes them, like a lost connection.
+# IPv6: km-lan fd09::2 / 2001:db8:9::2, km-wan 2001:db8:1::2 (the tunnel
+# never carries IPv6, like the real one).
 set -u
 KMVPN=${1:?usage: $0 <kmvpn binary built for this machine>}
 KMVPN=$(cd "$(dirname "$KMVPN")" && pwd)/$(basename "$KMVPN")
@@ -46,6 +48,18 @@ nsx km-rt sysctl -qw net.ipv4.ip_forward=1
 nsx km-wan ip addr add 172.31.0.2/24 dev wan
 nsx km-wan ip link set wan up
 nsx km-wan ip route add 10.9.0.0/24 via 172.31.0.1
+# IPv6 (nodad: usable at once)
+nsx km-lan ip addr add 2001:db8:9::2/64 dev eth0 nodad
+nsx km-lan ip addr add fd09::2/64 dev eth0 nodad
+nsx km-lan ip -6 route add default via 2001:db8:9::1
+nsx km-rt ip addr add 2001:db8:9::1/64 dev br-lan nodad
+nsx km-rt ip addr add fd09::1/64 dev br-lan nodad
+nsx km-rt ip addr add 2001:db8:31::1/64 dev wan nodad
+nsx km-rt ip -6 route add default via 2001:db8:31::2
+nsx km-rt sysctl -qw net.ipv6.conf.all.forwarding=1
+nsx km-wan ip addr add 2001:db8:31::2/64 dev wan nodad
+nsx km-wan ip addr add 2001:db8:1::2/128 dev lo nodad
+nsx km-wan ip -6 route add 2001:db8:9::/64 via 2001:db8:31::1
 for n in km-wan km-vpn; do
 	nsx $n ip addr add 8.8.8.8/32 dev lo
 	nsx $n ip addr add 1.0.1.1/32 dev lo
@@ -95,15 +109,16 @@ tunnel_up() { # $1 = global|smart
 }
 tunnel_down() { nsx km-rt ip link del kmvpn0 2>/dev/null; }
 
-load() { # mode kill_switch dns_redirect
+load() { # mode kill_switch dns_redirect [block_ipv6]
 	cat > "$WORK/cfg.json" <<EOF
-{"account":1,"token":"t","mode":"$1","kill_switch":$2,"dns_redirect":$3,"ntp_direct":true,
+{"account":1,"token":"t","mode":"$1","kill_switch":$2,"dns_redirect":$3,"block_ipv6":${4:-false},"ntp_direct":true,
  "lan_devices":["br-lan"],"cn_route_file":"$ROOT/openwrt/kmvpn/files/usr/share/kmvpn/cn_ip.txt"}
 EOF
 	nsx km-rt nft delete table ip kmvpn_guard 2>/dev/null
+	nsx km-rt nft delete table ip6 kmvpn_guard6 2>/dev/null
 	"$KMVPN" rules -c "$WORK/cfg.json" > "$WORK/rules.nft" || { echo "kmvpn rules failed"; exit 1; }
 	[ -s "$WORK/rules.nft" ] && nsx km-rt nft -f "$WORK/rules.nft"
-	echo "== mode=$1 kill_switch=$2 dns_redirect=$3"
+	echo "== mode=$1 kill_switch=$2 dns_redirect=$3 block_ipv6=${4:-false}"
 }
 
 expect_ping() { # ns target ok|blocked what
@@ -148,8 +163,25 @@ load global true true
 expect_udp 8.8.8.8 53 router "kill switch + 強制 DNS：斷線時 DNS 仍由路由器回答"
 expect_udp 1.0.1.1 123 wan "kill switch + 強制 DNS：NTP 仍可用"
 
-load global false false
+load global false false false
+expect_ping km-lan 2001:db8:1::2 ok "IPv6 不擋：區網 IPv6 直接走 WAN（繞過 VPN）"
+
+load global true false true
+expect_ping km-lan 2001:db8:1::2 blocked "擋住 IPv6：區網 -> 外部 IPv6"
+expect_ping km-lan fd09::1 ok "擋住 IPv6：區網內部 IPv6（ULA）"
+expect_ping km-rt 2001:db8:1::2 ok "擋住 IPv6：路由器自己的 IPv6"
+expect_ping km-lan 8.8.8.8 blocked "擋住 IPv6 + kill switch：IPv4 仍由 kill switch 處理"
+tunnel_up global
+expect_ping km-lan 8.8.8.8 ok "擋住 IPv6，連線中：區網 IPv4 走 VPN"
+expect_ping km-lan 2001:db8:1::2 blocked "擋住 IPv6，連線中：區網 IPv6 仍被擋"
+tunnel_down
+
+load smart true false true
+expect_ping km-lan 2001:db8:1::2 ok "智能模式：block_ipv6 不生效，IPv6 照常直連"
+
+load global false false false
 nsx km-rt nft list table ip kmvpn_guard >/dev/null 2>&1 && { echo "  FAIL: table left behind"; fail=1; }
+nsx km-rt nft list table ip6 kmvpn_guard6 >/dev/null 2>&1 && { echo "  FAIL: ip6 table left behind"; fail=1; }
 
 [ $fail = 0 ] && echo "ALL PASSED" || echo "SOME TESTS FAILED"
 exit $fail

@@ -148,7 +148,7 @@ func TestGuardRulesetKernel(t *testing.T) {
 		}
 		f.WriteString(script)
 		f.Close()
-		cmd := exec.Command("unshare", "-rn", "sh", "-c", `nft -f "$1" && nft -f "$1" && nft list table ip kmvpn_guard && { nft list table ip6 kmvpn_guard6 2>/dev/null || true; }`, "sh", f.Name())
+		cmd := exec.Command("unshare", "-rn", "sh", "-c", `nft -f "$1" && nft -f "$1" && { nft list table ip kmvpn_guard 2>/dev/null; nft list table ip6 kmvpn_guard6 2>/dev/null; true; }`, "sh", f.Name())
 		out, err := cmd.CombinedOutput()
 		if err != nil {
 			t.Fatalf("%s: %v\n%s", name, err, out)
@@ -300,6 +300,9 @@ func TestGuardRulesetIPv6(t *testing.T) {
 		if !strings.Contains(r, want) {
 			t.Errorf("missing %q in:\n%s", want, r)
 		}
+	}
+	if strings.Contains(r, "table ip kmvpn_guard {") {
+		t.Errorf("ipv6 block only: no ip table expected:\n%s", r)
 	}
 	// off: the ip6 table is only deleted (so turning it off removes it)
 	r = guardRuleset(guardOptions{LAN: []string{"br-lan"}, Tun: "kmvpn0", KillSwitch: true})

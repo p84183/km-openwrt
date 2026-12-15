@@ -71,8 +71,33 @@ func nftList(items []string) string {
 func guardRuleset(o guardOptions) string {
 	var b strings.Builder
 	lan := nftList(o.LAN)
-	fmt.Fprintf(&b, "table ip %[1]s\ndelete table ip %[1]s\ntable ip %[1]s {\n", guardNftTable)
+	// always replace both tables, so a feature turned off is removed
+	fmt.Fprintf(&b, "table ip %[1]s\ndelete table ip %[1]s\n", guardNftTable)
+	if o.KillSwitch || o.DNSRedirect {
+		fmt.Fprintf(&b, "table ip %s {\n", guardNftTable)
+		guardRules4(&b, o, lan)
+		b.WriteString("}\n")
+	}
 
+	fmt.Fprintf(&b, "table ip6 %[1]s\ndelete table ip6 %[1]s\n", guard6NftTable)
+	if o.BlockIPv6 {
+		fmt.Fprintf(&b, `table ip6 %s {
+	chain forward {
+		type filter hook forward priority filter - 1; policy accept;
+		iifname != %s return
+		ct direction reply return
+		ip6 daddr { %s } return
+		meta l4proto tcp counter reject with tcp reset comment "ipv6 block"
+		counter reject with icmpv6 type admin-prohibited comment "ipv6 block"
+	}
+}
+`, guard6NftTable, lan, lanNets6)
+	}
+	return b.String()
+}
+
+// guardRules4 writes the kill switch / DNS redirect part of the ip table.
+func guardRules4(b *strings.Builder, o guardOptions, lan string) {
 	if o.KillSwitch {
 		if o.CN != nil {
 			b.WriteString("\tset cn {\n\t\ttype ipv4_addr; flags interval; auto-merge;\n")
@@ -93,7 +118,7 @@ func guardRuleset(o guardOptions) string {
 			}
 			b.WriteString("\t}\n")
 		}
-		fmt.Fprintf(&b, `	chain forward {
+		fmt.Fprintf(b, `	chain forward {
 		type filter hook forward priority filter - 1; policy accept;
 		iifname != %s return
 		oifname %q return
@@ -113,30 +138,12 @@ func guardRuleset(o guardOptions) string {
 	}
 
 	if o.DNSRedirect {
-		fmt.Fprintf(&b, `	chain dstnat {
+		fmt.Fprintf(b, `	chain dstnat {
 		type nat hook prerouting priority dstnat - 1; policy accept;
 		iifname %s ip daddr != { %s } meta l4proto { tcp, udp } th dport 53 counter redirect to :53 comment "dns redirect"
 	}
 `, lan, lanNets)
 	}
-	b.WriteString("}\n")
-
-	// always replace the ip6 table, so turning the block off removes it
-	fmt.Fprintf(&b, "table ip6 %[1]s\ndelete table ip6 %[1]s\n", guard6NftTable)
-	if o.BlockIPv6 {
-		fmt.Fprintf(&b, `table ip6 %s {
-	chain forward {
-		type filter hook forward priority filter - 1; policy accept;
-		iifname != %s return
-		ct direction reply return
-		ip6 daddr { %s } return
-		meta l4proto tcp counter reject with tcp reset comment "ipv6 block"
-		counter reject with icmpv6 type admin-prohibited comment "ipv6 block"
-	}
-}
-`, guard6NftTable, lan, lanNets6)
-	}
-	return b.String()
 }
 
 func (c *Client) guardOptions() guardOptions {
