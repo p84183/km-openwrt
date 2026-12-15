@@ -59,6 +59,19 @@
 - 停止服務時 `/etc/init.d/kmvpn` 的 `service_stopped` 會執行 `kmvpn cleanup`，就算 kmvpn 被強制結束也會清掉；`/etc/init.d/kmvpn restart` 時新舊程序可能重疊，用 `/var/run/kmvpn/owner.pid` 確保舊程序不會刪掉新程序的規則。
 - 帳號錯誤（2026-12-15 使用者決定，比照 App）：帳號到期、停用、裝置數上限、密碼錯誤等「重試也沒用」的錯誤，App 會停止 VPN 並顯示原因（Android `runCommand` → DISCONNECTING，iOS `cancelTunnelWithCheckOnDemand`）。路由器版同樣暫停 kill switch、DNS 改回原本的，LuCI 顯示原因與「Kill switch 已暫停」；但繼續每 10 分鐘自動重試（路由器旁邊通常沒有人），登入成功就重新啟用 kill switch。強制區網 DNS 不受影響。
 - 開機（2026-12-15）：kmvpn 的啟動順序從 95 提早到 21（防火牆 19、網路 20 之後），讓 kill switch 在區網裝置上線前就生效；kmvpn 自己會等 WAN 通。這時防火牆可能還不知道 lan 區域的裝置，所以退回用 `network.lan.device`，再退回 `br-lan`。
+- 尚未連上過（2026-12-15，比照 App）：App 啟動後第一次連線若 API 失敗或所有伺服器都登入失敗，只跑一輪就停止並提示「連線失敗，請試其他線路」，不會擋。路由器開機時 WAN、時間、DNS 可能還沒好，不能只試一輪，所以繼續重試（2 秒到 1 分鐘），但啟動 2 分鐘內都沒連上過就暫停 kill switch，LuCI 顯示原因；連上後重新啟用。
+- 與 App 的逐項對照（2026-12-15，依原始碼）：
+
+  | 情況 | Android | iOS | 路由器 |
+  |---|---|---|---|
+  | 連上過之後斷線（伺服器沒回應、連線錯誤） | 無限重試（`RECONNECT_TIMES`=999999、CheckAvailable `infinityRetry`）；重連時關掉 VPN 介面，流量走一般網路 | 無限重試（`UInt.max`，每 2 秒）；保留通道（reasserting），流量被擋 | 無限重試；kill switch 擋住（同 iOS） |
+  | 換伺服器、重新登入 | 短暫重連 | 短暫重連 | 短暫重連，擋住 |
+  | 帳號錯誤 | 顯示原因並停止 | 顯示原因並停止 | 暫停 kill switch、顯示原因；另外每 10 分鐘重試（路由器旁通常沒人） |
+  | 從啟動起一直沒連上 | 試一輪就停止並提示 | 試一輪就停止並提示 | 持續重試，2 分鐘後暫停 kill switch 並顯示原因 |
+  | 開機 | 不會自動連（除非系統「永久連線的 VPN」） | iOS 預設開啟「自動連線」（On Demand），開機自動連 | 自動連；kill switch 在防火牆之後就生效 |
+  | 程式當掉 | 系統重新啟動服務（`START_REDELIVER_INTENT`），期間不擋 | On Demand 重新啟動，期間不擋 | procd 約 5 秒後重啟，期間規則保留、仍然擋 |
+  | 使用者手動停止 | 停止，不擋 | 停止，不擋 | 停止，不擋 |
+
 - 已知空窗：LuCI「儲存並套用」或 `/etc/init.d/kmvpn restart` 時，新舊程序交接約 1 秒沒有規則。
 - 為什麼預設開啟：這是 VPN 產品使用者預期的行為。VPN 服務本身長時間連不上時，全域模式下區網會一直沒網路，直到使用者在 LuCI 停用 VPN；LuCI 狀態列會顯示「封鎖中」。
 - 不包含 IPv6（使用者 2026-12-14 決定不做 IPv6）。

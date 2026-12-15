@@ -31,6 +31,12 @@ const (
 	fatalRetryAfter = 10 * time.Minute
 )
 
+// Like the apps, a VPN that never came up since start gives up blocking:
+// the apps stop after one failed pass over the servers; the router keeps
+// trying (WAN, clock and DNS may not be ready right after boot) but lifts
+// the kill switch once this much time has passed without a connection.
+var firstConnectGrace = 2 * time.Minute
+
 // fatalError stops trying until fatalRetryAfter (bad account, quota, ...).
 type fatalError struct{ msg string }
 
@@ -46,6 +52,7 @@ type Client struct {
 	token      string
 	identity   int
 	wasUp      bool // a session came up since the last cycle
+	everUp     bool // a session came up since kmvpn started
 	speedSeq   uint32
 	rx, tx     atomic.Uint64
 	reconnects int
@@ -117,6 +124,7 @@ func (c *Client) Run(ctx context.Context) error {
 		}
 	}()
 
+	started := time.Now()
 	backoff := 2 * time.Second
 	for ctx.Err() == nil {
 		err := c.cycle(ctx)
@@ -142,6 +150,10 @@ func (c *Client) Run(ctx context.Context) error {
 			sleep(ctx, fatalRetryAfter)
 		default:
 			log.Printf("error: %v (retry in %s)", err, backoff)
+			if !c.everUp && time.Since(started) > firstConnectGrace && c.guard.KillSwitch {
+				log.Printf("never connected since start: kill switch paused until the first connection")
+				c.pauseKillSwitch()
+			}
 			c.status.update(func(s *Status) { s.State = StateRetrying; s.Message = err.Error() })
 			sleep(ctx, backoff)
 			if backoff < time.Minute {
@@ -368,7 +380,7 @@ func (c *Client) session(ctx context.Context, cand candidate, memberIP string, t
 	}
 	defer up.down()
 	res.connected = true
-	c.wasUp = true
+	c.wasUp, c.everUp = true, true
 
 	name := cand.server.ServerName
 	if name == "" {
@@ -743,7 +755,7 @@ func (c *Client) pauseKillSwitch() {
 			log.Printf("kill switch: %v", err)
 		} else {
 			c.guard = g
-			log.Printf("kill switch paused until the account works again")
+			log.Printf("kill switch paused until the next connection")
 		}
 	}
 	if c.dnsPinned {

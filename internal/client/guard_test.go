@@ -1,13 +1,16 @@
 package client
 
 import (
+	"context"
 	"encoding/json"
 	"net"
 	"os"
 	"os/exec"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/p84183/km-openwrt/internal/api"
 	"github.com/p84183/km-openwrt/internal/cnip"
 	"github.com/p84183/km-openwrt/internal/dnsproxy"
 )
@@ -200,4 +203,41 @@ func TestKillSwitchPauseOnAccountError(t *testing.T) {
 	if l := read(); l != "" {
 		t.Fatalf("second arm touched the firewall:\n%s", l)
 	}
+}
+
+// A VPN that never connects since start lifts the kill switch after the
+// grace period (the apps give up after one failed pass).
+func TestKillSwitchPauseWhenNeverConnected(t *testing.T) {
+	dir := t.TempDir()
+	_ = os.WriteFile(dir+"/nft", []byte("#!/bin/sh\ncat >/dev/null\n"), 0o755)
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	old := firstConnectGrace
+	firstConnectGrace = 0
+	defer func() { firstConnectGrace = old }()
+
+	c := testClient()
+	c.cfg.StateDir = dir
+	c.cfg.Hook = ""
+	c.cfg.DNS = "none"
+	c.status = newStatusWriter(dir)
+	c.api = api.New("http://127.0.0.1:1", false, 7, "zh_tw", "1.9") // nothing listens
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { _ = c.Run(ctx); close(done) }()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		b, _ := ReadStatus(dir)
+		var st Status
+		_ = json.Unmarshal(b, &st)
+		if st.KillSwitchPaused && !st.KillSwitch && st.State == StateRetrying {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("kill switch not paused: %s", b)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	cancel()
+	<-done
 }

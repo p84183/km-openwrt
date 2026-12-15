@@ -46,7 +46,7 @@ function renderStatus(node, st) {
 	}
 	if (st.reconnects) rows.push(['重新連線次數', st.reconnects]);
 	if (st.kill_switch_paused)
-		rows.push(['Kill switch', E('strong', {}, '已暫停：帳號有問題，VPN 已停止，區網暫時改走一般網路。帳號恢復後會自動重新連線並重新啟用（每 10 分鐘試一次，也可以修正後按「儲存並套用」）。')]);
+		rows.push(['Kill switch', E('strong', {}, st.state == 'error' ? '已暫停：帳號有問題（原因見上方訊息），VPN 已停止，區網暫時改走一般網路。帳號恢復後會自動連上並重新啟用（每 10 分鐘試一次，修正設定後按「儲存並套用」會馬上重試）。' : '已暫停：啟動後一直連不上 VPN（原因見上方訊息），區網暫時改走一般網路。仍會持續重試，連上後自動重新啟用。')]);
 	else if (st.kill_switch) {
 		if (st.state == 'connected')
 			rows.push(['Kill switch', '待命（VPN 斷線時會擋住區網流量）']);
