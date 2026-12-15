@@ -1,12 +1,13 @@
 # 自己測試 kmvpn
 
-分三個階段，由簡單到真實：
+分三個階段，由簡單到真實，最後再做穩定度測試：
 
 | 階段 | 需要 | 驗證什麼 |
 |---|---|---|
 | A. 虛擬機 + 模擬伺服器 | 只要這台 Mac | 安裝、設定、LuCI、連線流程 |
 | B. 虛擬機 + 真實帳號 | 一組 KM 帳號（會佔用 1 個裝置名額） | 跟正式伺服器真的連得上、真的能上網 |
 | C. 實體路由器 | 一台裝了 OpenWrt 的路由器 | 家裡的手機、電腦透過路由器走 VPN |
+| D. 穩定度測試 | A 或 C 的環境，每天 8–10 小時 | 跑久了記憶體不會一直增加、斷線上百次都能自己連回來 |
 
 以下指令都在 Mac 的「終端機」執行，`#` 開頭的是說明，不用打。
 
@@ -137,6 +138,97 @@ logread -e kmvpn | grep 'mainland list' # 啟動時用哪個檔案、更新了�
 ```
 
 全域模式也要能下載（APNIC 在澳洲，VPN 伺服器不放行）：把模式切到全域、DNS 設成「分流」再跑一次 `kmvpn cnip update`，應該一樣成功。LuCI 的基本設定在智能模式下會顯示「目前清單」與「立即更新大陸 IP 清單」按鈕。
+
+## D. 穩定度測試（長時間跑、反覆斷線）
+
+目的：確認 kmvpn 跑久了不會越吃越多記憶體（俗稱「記憶體洩漏」），斷線很多次以後也都能自己連回來。
+
+路由器每天都要關機也沒關係：每天跑 8–10 小時、連續 3–5 天就夠了。我們看的是「一天之內記憶體有沒有一直往上爬」，不需要連續開兩天。斷線也不用等它自然發生，腳本會每 5 分鐘故意弄斷一次，一天就能累積上百次。
+
+所有數據都由 Mac 透過 ssh 讀取、存在 Mac 上（`~/git/km-openwrt-soak/`），不會寫進路由器。
+
+### 需要的版本
+
+`kmvpn status` 要有 `server_ip`、`goroutines`、`heap_kb` 這幾個欄位（加入穩定度測試之後的版本才有）。舊版也能收集記憶體、CPU 和重連次數，但「故意斷線」會因為不知道伺服器 IP 而全部略過。
+
+```bash
+scripts/vm.sh ssh 25 'kmvpn status'   # 確認有 "server_ip"
+```
+
+### 每天的步驟（以虛擬機 + 模擬伺服器為例）
+
+早上開三個終端機視窗：
+
+```bash
+# 視窗 1：開虛擬機、開模擬伺服器（照 A 的步驟，LuCI 裡已經設定好就不用再設）
+cd ~/git/km-openwrt
+scripts/vm.sh start 25
+go run ./tools/mockserver
+
+# 視窗 2：每 60 秒記錄一次
+cd ~/git/km-openwrt
+caffeinate -i scripts/soak.sh collect vm25
+
+# 視窗 3：每 5 分鐘故意斷線 30 秒
+cd ~/git/km-openwrt
+caffeinate -i scripts/soak.sh disconnect vm25
+```
+
+`caffeinate -i` 是 macOS 內建的指令，讓 Mac 在腳本執行期間不要進入睡眠（螢幕可以關）。睡著了腳本就會停住，數據會出現空白。
+
+晚上要關機前：在視窗 2、3 按 `Ctrl+C`，再執行 `scripts/vm.sh stop 25`。隔天重複同樣的步驟就好，數據會自動存到當天日期的新檔案，不會蓋掉前一天的。
+
+- 實體路由器把 `vm25` 換成 `root@192.168.1.1`（ssh 埠不是 22 的話寫成 `root@192.168.1.1:2222`）。腳本不會問密碼，所以要先設定 ssh 金鑰登入：把 Mac 上 `~/.ssh/id_ed25519.pub` 的內容貼到 LuCI 的 **System → Administration → SSH-Keys**（沒有這個檔案就先執行 `ssh-keygen -t ed25519`，一路按 Enter）。
+- 想改間隔：`INTERVAL=30 scripts/soak.sh collect vm25`；斷線頻率與長度：`EVERY=600 BLOCK=60 scripts/soak.sh disconnect vm25`。
+- 建議第 1 天只跑視窗 2（不故意斷線），當作「平常狀態」的基準；第 2 天起三個視窗都開。
+
+### 故意斷線是怎麼做的
+
+腳本在路由器上加一條防火牆規則，把「送往 VPN 伺服器那個 IP 和埠」的封包丟掉 30 秒，對 kmvpn 來說就像網路突然斷了。30 秒後規則移除，腳本每秒看一次 `kmvpn status`，記錄過了幾秒才回到「已連線」。
+
+- 只擋 VPN 伺服器的那個埠，所以 ssh、LuCI 都不受影響。
+- 解除封鎖是路由器自己倒數執行的，就算 Mac 睡著或 ssh 斷掉，30 秒後一樣會解除；路由器重開機也會清掉。萬一還是想手動解除：`scripts/soak.sh unblock vm25`。
+- kmvpn 不是「已連線」狀態時，這一輪會略過（記錄為 skipped）。
+
+### 看結果
+
+```bash
+python3 scripts/soak-report.py ~/git/km-openwrt-soak/vm25
+```
+
+每天印一段摘要，例如：
+
+```
+=== 2026-12-15  (540 筆) ===
+時間 09:00 – 17:59（9.0 小時）  連不到路由器 0 次  kmvpn 沒在跑 0 次  kmvpn 重新啟動 0 次
+重新連線 107 次  CPU 平均 0.17%
+以最長一段連續執行（9.0 小時）判斷：
+  記憶體 RSS    第一小時 7,987 KB  最後一小時 7,997 KB  最高 8,200 KB  每小時變化 1.5 KB
+  ...
+斷線測試 107 次：恢復 107、失敗 0、略過 0；恢復時間 中位數 12 秒、最慢 1 成 19 秒、最久 20 秒
+結論：沒有發現明顯異常。
+```
+
+各項的意思：
+
+| 項目 | 說明 | 有問題的樣子 |
+|---|---|---|
+| 記憶體 RSS | kmvpn 實際佔用的記憶體 | 一整天穩定往上爬（每小時多 100 KB 以上，且最後一小時比第一小時多 500 KB 以上） |
+| Go heap | 程式裡還在使用的資料 | 跟 RSS 一起一直變大 |
+| goroutine | 程式裡同時在跑的工作數 | 每斷線一次就多幾個、不會減少（多 20 個以上） |
+| 開啟的檔案 | 連線、檔案的數量 | 一直增加（多 10 個以上），代表有連線沒關掉 |
+| kmvpn 重新啟動 | 程式當掉後被系統自動重開 | 不是 0 就要看記錄 |
+| 斷線恢復時間 | 斷線解除後幾秒連回來 | 有「失敗」（5 分鐘內沒連回來） |
+
+記憶體一開始幾十分鐘會先長到一個高度再持平，這是正常的；要看的是「持平以後還會不會繼續爬」。結論出現警告時，把整個 `~/git/km-openwrt-soak/vm25` 資料夾傳給我。
+
+想看圖：先 `python3 -m pip install --user matplotlib`，再加 `--plot`，每天會在同一個資料夾產生一張 PNG（灰色直線是故意斷線的時間點）。
+
+### CSV 欄位
+
+`<日期>.csv`（每分鐘一列）：`time`、`pid`（kmvpn 的行程編號，改變代表重新啟動）、`rss_kb`、`cpu_sec`（累計 CPU 秒數）、`fds`、`threads`、`goroutines`、`heap_kb`、`state`（`unreachable` 代表 ssh 連不上路由器）、`reconnects`、`rx_bytes`、`tx_bytes`、`mem_avail_kb`（整台路由器剩餘記憶體）、`load1`、`uptime_sec`。
+
+`<日期>-events.csv`（每次斷線一列）：`time`、`server_ip`、`server_port`、`protocol`、`block_sec`、`recover_sec`、`result`（`ok` / `fail:...` / `skipped:...`）。
 
 ## 出問題時要給我的資訊
 

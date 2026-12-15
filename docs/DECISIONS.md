@@ -90,14 +90,14 @@
 - [x] NTP 校時不走 VPN（PR #4，見 D4c）。
 - [x] 路由器改用專屬 ClientType 7（PR #5，見 D4）。
 - [x] CI 改用 Node 24 版 Actions、artifact 只留 3 天（PR #3、#6）。
+- [x] 穩定度測試腳本（PR #7，`scripts/soak.sh`、`scripts/soak-report.py`，步驟見 TESTING.md「D. 穩定度測試」）。實際跑測要等實體路由器（見下方「實體路由器完整測試」）。
 - [x] 大陸 IP 清單線上更新（見 D4e）。待在虛擬機與實體路由器照 TESTING.md「確認大陸 IP 清單線上更新」實測。
 
 ### 已寫好、等合併（PR 開著，都可以直接合併）
 
 - [ ] Kill switch 與強制區網 DNS（PR #8，設計見 PR 裡的 D4d）。cloud CI 已用網路命名空間測過 19 種情況；合併後還要在虛擬機與實體路由器照 TESTING.md「確認 kill switch」實測。
-- [ ] 穩定度測試腳本（PR #7，`scripts/soak.sh`）：每天 8–10 小時、連續 3–5 天，搭配定時斷線，確認記憶體、goroutine、開啟檔案數不會一直增加。需要實體路由器。
 - [ ] 自建私有更新來源 feed 與 `kmvpn-upgrade`（PR #9，設計見 PR 裡的 D6 與 FEED.md）。合併後使用者要自己建 `p84183/km-openwrt-feed`、設定 `OPKG_SIGN_KEY`、`FEED_DEPLOY_KEY` 兩個 secret。
-- 注意：#7 和 #8 都改到 `internal/client/status.go`，三個 PR 也都改到這份文件，先合併一個後，其他的可能要解衝突。
+- 注意：#8、#9 也改到這份文件，合併後可能要解衝突（我會處理）。
 
 ### 待辦（依建議順序）
 
@@ -107,7 +107,7 @@
    - 下拉選單是瀏覽器原生的 `<select>`，選項裡放不了圖片，國旗只能放在狀態區或改用自訂選單（較新的 LuCI 有 `RichListValue` 可參考）。
    - 英文名稱：依 LuCI 介面語言顯示 `LineName` 或 `LineNameEN`（伺服器的 `ServerName`／`ServerNameEN` 也一樣）。
 3. [ ] **LuCI 切換語言**（預估約 1 天）。目前頁面文字都直接寫成中文。要改成 LuCI 標準的多語系：文字包進 `_()`，提供 `zh_Hant` 與英文的 `.po` 翻譯檔，編譯成 `.lmo`（OpenWrt 的 `po2lmo` 工具；我們不用 SDK 打包，所以要在 CI 用 SDK 編，或寫一個小工具）。語言跟著 LuCI「系統 → 語言」設定切換，不在我們的頁面另設開關。API 語言（`lang`）維持獨立設定。
-4. [ ] **實體路由器完整測試**（建議 MT7981 機型，例如 GL.iNet MT3000）：LAN 裝置經 NAT 走 VPN（虛擬機只測了路由器本身的流量）、kill switch、NTP 直連、DNS 分流。使用者的測試機每天要關機，長時間測試改成每天 8–10 小時分段做（PR #7）。
+4. [ ] **實體路由器完整測試**（建議 MT7981 機型，例如 GL.iNet MT3000）：LAN 裝置經 NAT 走 VPN（虛擬機只測了路由器本身的流量）、kill switch、NTP 直連、DNS 分流。使用者的測試機每天要關機，長時間測試改成每天 8–10 小時分段做（`scripts/soak.sh`，每天 8–10 小時、連續 3–5 天）。
 5. [ ] **伺服器要求換線**：用真實帳號觸發 `SHOULD_CHANGE_SERVER`，確認會自動換到別的伺服器（登入、資料轉送已在 2026-10-21 測過）。
 6. [ ] **MIPS 機型實測**：目前只在 ARM64 虛擬機測過，`mips`／`mipsel` 套件只有編譯，沒在真的 MIPS 路由器跑過（記憶體用量、效能）。
 7. [ ] **自訂分流規則**：讓使用者在 LuCI 指定某些網域／IP 一定走 VPN 或一定直連（智能模式補強）。
