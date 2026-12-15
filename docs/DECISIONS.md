@@ -69,9 +69,10 @@
   | 帳號錯誤 | 顯示原因並停止 | 顯示原因並停止 | 暫停 kill switch、顯示原因；另外每 10 分鐘重試（路由器旁通常沒人） |
   | 從啟動起一直沒連上 | 試一輪就停止並提示 | 試一輪就停止並提示 | 手動啟動：第一次失敗就暫停 kill switch 並顯示原因；開機：寬限 2 分鐘；都繼續背景重試 |
   | 開機 | 不會自動連（除非系統「永久連線的 VPN」） | iOS 預設開啟「自動連線」（On Demand），開機自動連 | 自動連；kill switch 在防火牆之後就生效 |
-  | 程式當掉 | 系統重新啟動服務（`START_REDELIVER_INTENT`），期間不擋 | On Demand 重新啟動，期間不擋 | procd 5 秒後重啟（init 腳本 `respawn 3600 5 0`：等 5 秒、不限次數），期間規則保留、仍然擋 |
+  | 程式當掉 | 系統重新啟動服務（`START_REDELIVER_INTENT`），期間不擋 | On Demand 重新啟動，期間不擋 | procd 5 秒後重啟（init 腳本 `respawn 3600 5 0`：等 5 秒、不限次數）；預設期間仍擋，進階設定「程式當掉時繼續擋住」（UCI `block_on_crash`）取消後比照 App 不擋 |
   | 使用者手動停止 | 停止，不擋 | 停止，不擋 | 停止，不擋 |
 
+- 當掉期間（2026-12-15 使用者要求加開關）：UCI `block_on_crash`（預設 1）。設成 0 時，init 腳本改用 `/usr/share/kmvpn/run-unguarded.sh` 啟動 kmvpn：這個小 shell 腳本在 kmvpn 自己結束（不是被 procd 停止）時執行 `kmvpn cleanup`，解除擋住並還原 DNS，然後 procd 照常 5 秒後重啟。預設的 1 不經過這個腳本，行為不變。
 - 已知空窗：LuCI「儲存並套用」或 `/etc/init.d/kmvpn restart` 時，新舊程序交接約 1 秒沒有規則。
 - 為什麼預設開啟：這是 VPN 產品使用者預期的行為。VPN 服務本身長時間連不上時，全域模式下區網會一直沒網路，直到使用者在 LuCI 停用 VPN；LuCI 狀態列會顯示「封鎖中」。
 - 不包含 IPv6（使用者 2026-12-14 決定不做 IPv6）。

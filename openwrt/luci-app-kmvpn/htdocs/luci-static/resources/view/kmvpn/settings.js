@@ -181,6 +181,12 @@ return view.extend({
 		o.default = '0';
 		o.rmempty = false;
 
+		o = s.taboption('advanced', form.Flag, 'block_on_crash', '程式當掉時繼續擋住',
+			'kmvpn 意外結束（當掉）後，系統約 5 秒會自動重新啟動它。打勾：這段期間 kill switch 繼續擋住流量。取消：比照手機 App，這段期間暫時不擋，流量改走一般網路。只在 Kill switch 開啟時有作用。');
+		o.default = '1';
+		o.rmempty = false;
+		o.depends('kill_switch', '1');
+
 		o = s.taboption('advanced', form.Value, 'foreign_dns', '境外 DNS', 'DNS 分流時，非大陸網域改問這台 DNS（經由原本的網路）。開啟 kill switch 時，VPN 斷線期間所有 DNS 查詢都改問這台，不會用電信業者的 DNS。');
 		o.datatype = 'ip4addr';
 		o.placeholder = '8.8.8.8';
