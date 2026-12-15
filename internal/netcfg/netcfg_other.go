@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net"
 	"os"
+	"syscall"
 )
 
 var errUnsupported = errors.New("netcfg: only supported on linux")
@@ -43,3 +44,5 @@ type Route struct {
 }
 
 func (r Route) String() string { return r.Dst.String() + " dev " + r.Dev }
+
+func BindWAN(exclude string) func(network, address string, c syscall.RawConn) error { return nil }

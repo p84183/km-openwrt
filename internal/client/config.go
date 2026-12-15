@@ -3,7 +3,14 @@ package client
 import (
 	"encoding/json"
 	"fmt"
+	"net"
+	"net/http"
 	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/p84183/km-openwrt/internal/cnip"
+	"github.com/p84183/km-openwrt/internal/netcfg"
 )
 
 // Config is written by /etc/init.d/kmvpn from UCI (/etc/config/kmvpn).
@@ -31,7 +38,13 @@ type Config struct {
 
 	Device      string `json:"device"`
 	MTU         int    `json:"mtu"`
-	CNRouteFile string `json:"cn_route_file"`
+	CNRouteFile string `json:"cn_route_file"` // list shipped with the package
+
+	// Online update of the mainland China list (like the app): CNUpdate
+	// nil = on; the downloaded list goes to CNUpdateFile (flash).
+	CNUpdate     *bool  `json:"cn_update"`
+	CNUpdateURL  string `json:"cn_update_url"`
+	CNUpdateFile string `json:"cn_update_file"`
 
 	// DNS is "auto" (smart mode: split, global mode: vpn), "split", "vpn" or "none".
 	DNS        string `json:"dns"`
@@ -44,6 +57,17 @@ type Config struct {
 
 	Hook     string `json:"hook"`
 	StateDir string `json:"state_dir"`
+}
+
+// LoadConfigLoose is LoadConfig without validation, for commands that do
+// not need an account (e.g. updating the mainland China list).
+func LoadConfigLoose(path string) *Config {
+	c := &Config{}
+	if b, err := os.ReadFile(path); err == nil {
+		_ = json.Unmarshal(b, c)
+	}
+	c.setDefaults()
+	return c
 }
 
 func LoadConfig(path string) (*Config, error) {
@@ -71,6 +95,8 @@ func (c *Config) setDefaults() {
 	def(&c.AppVersion, "1.9")
 	def(&c.Device, "kmvpn0")
 	def(&c.CNRouteFile, "/usr/share/kmvpn/cn_ip.txt")
+	def(&c.CNUpdateFile, "/etc/kmvpn/cn_ip.txt")
+	def(&c.CNUpdateURL, cnip.DefaultURL)
 	def(&c.DNS, "auto")
 	def(&c.ForeignDNS, "8.8.8.8")
 	def(&c.DNSListen, "127.0.0.1:53535")
@@ -117,4 +143,29 @@ func (c *Config) DNSMode() string {
 		return "split"
 	}
 	return "vpn"
+}
+
+// CNAutoUpdate reports whether the list is updated online (default on).
+func (c *Config) CNAutoUpdate() bool { return c.CNUpdate == nil || *c.CNUpdate }
+
+// CNList loads the mainland China list: the downloaded copy when it is
+// usable and not older than the shipped one.
+func (c *Config) CNList() (*cnip.List, string, error) {
+	return cnip.Pick(c.CNUpdateFile, c.CNRouteFile)
+}
+
+// CNUpdater downloads through the WAN even while the tunnel is up: in
+// global mode APNIC (Australia) would go into the tunnel, and the VPN
+// servers seem to pass only mainland traffic.
+func (c *Config) CNUpdater() *cnip.Updater {
+	d := &net.Dialer{Timeout: 15 * time.Second, Control: netcfg.BindWAN(c.Device)}
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.DialContext = d.DialContext
+	tr.Proxy = nil
+	return &cnip.Updater{
+		URL:       c.CNUpdateURL,
+		Dest:      c.CNUpdateFile,
+		StateFile: filepath.Join(c.StateDir, "cnip.json"),
+		Client:    &http.Client{Transport: tr},
+	}
 }

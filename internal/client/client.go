@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -50,8 +51,10 @@ type Client struct {
 	rx, tx     atomic.Uint64
 	reconnects int
 
-	cn  *cnip.List      // smart mode only
-	dns *dnsproxy.Proxy // DNS "split" only
+	cnMu sync.Mutex      // guards cn and up (online list updates)
+	cn   *cnip.List      // smart mode / split DNS only
+	up   *upState        // the tunnel that is up, nil while down
+	dns  *dnsproxy.Proxy // DNS "split" only
 }
 
 func New(cfg *Config) *Client {
@@ -71,11 +74,14 @@ func (c *Client) Run(ctx context.Context) error {
 	defer c.status.update(func(s *Status) { s.State = StateStopped; s.Message = "" })
 
 	if c.cfg.Mode == "smart" || c.cfg.DNSMode() == "split" {
-		cn, err := cnip.Load(c.cfg.CNRouteFile)
+		cn, file, err := c.cfg.CNList()
 		if err != nil {
 			return err
 		}
+		log.Printf("mainland list %s: %d networks, date %s", file, len(cn.Nets), orDash(cn.Date))
+		c.cnMu.Lock()
 		c.cn = cn
+		c.cnMu.Unlock()
 	}
 	if c.cfg.DNSMode() == "split" {
 		c.dns = &dnsproxy.Proxy{Listen: c.cfg.DNSListen, Foreign: net.JoinHostPort(c.cfg.ForeignDNS, "53"), CN: c.cn}
@@ -85,6 +91,10 @@ func (c *Client) Run(ctx context.Context) error {
 		} else {
 			defer c.dns.Close()
 		}
+	}
+
+	if c.cn != nil && c.cfg.CNAutoUpdate() {
+		go c.cnUpdateLoop(ctx)
 	}
 
 	backoff := 2 * time.Second
@@ -332,6 +342,7 @@ func (c *Client) session(ctx context.Context, cand candidate, memberIP string, t
 		return
 	}
 	defer up.down()
+	defer c.setUp(nil)
 	res.connected = true
 	c.wasUp = true
 
@@ -505,6 +516,7 @@ func (c *Client) forward(ctx context.Context, conn tunnel.Conn, tun *netcfg.Tun)
 
 type upState struct {
 	c         *Client
+	serverIP  net.IP
 	tun       *netcfg.Tun
 	hostRoute *netcfg.Route
 	ntpBypass bool
@@ -517,11 +529,16 @@ func (c *Client) bringUp(serverIP net.IP, li proto.LoginInfo) (*upState, error) 
 	if err != nil {
 		return nil, err
 	}
+	// an online list update must not slip in between adding the routes
+	// and registering c.up (see applyCN)
+	c.cnMu.Lock()
+	defer c.cnMu.Unlock()
+
 	tun, err := netcfg.OpenTun(c.cfg.Device)
 	if err != nil {
 		return nil, err
 	}
-	u := &upState{c: c, tun: tun}
+	u := &upState{c: c, tun: tun, serverIP: serverIP}
 	ok := false
 	defer func() {
 		if !ok {
@@ -607,6 +624,7 @@ func (c *Client) bringUp(serverIP net.IP, li proto.LoginInfo) (*upState, error) 
 	}
 	c.runHook("up", u.env)
 	ok = true
+	c.up = u
 	return u, nil
 }
 

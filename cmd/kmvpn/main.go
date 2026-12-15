@@ -27,6 +27,12 @@ func usage() {
   kmvpn run    [-c config.json]   啟動 VPN（由 /etc/init.d/kmvpn 呼叫）
   kmvpn lines  [-c config.json]   取得線路清單（JSON），同時寫入 <state_dir>/lines.json
   kmvpn status [-c config.json]   顯示目前狀態（JSON）
+  kmvpn cnip update [-c config.json]
+                                  立即檢查並更新大陸 IP 清單（APNIC），有變更就通知執行中的 kmvpn
+  kmvpn cnip status [-c config.json]
+                                  顯示大陸 IP 清單的來源、日期、筆數、上次檢查（JSON）
+  kmvpn cnip convert < delegated-apnic-latest > cn_ip.txt
+                                  把 APNIC 原始檔轉成 cn_ip.txt（scripts/gen-cn-ip.sh 使用）
   kmvpn version
 `, version)
 }
@@ -36,10 +42,14 @@ func main() {
 		usage()
 		os.Exit(2)
 	}
-	cmd := os.Args[1]
+	cmd, args := os.Args[1], os.Args[2:]
+	sub := ""
+	if cmd == "cnip" && len(args) > 0 {
+		sub, args = args[0], args[1:]
+	}
 	fs := flag.NewFlagSet(cmd, flag.ExitOnError)
 	cfgPath := fs.String("c", defaultConfig, "config file")
-	_ = fs.Parse(os.Args[2:])
+	_ = fs.Parse(args)
 	log.SetFlags(0)
 	log.SetOutput(os.Stdout) // procd logs stdout as daemon.info, stderr as daemon.err
 
@@ -49,7 +59,15 @@ func main() {
 		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 		defer stop()
 		log.Printf("kmvpn %s starting, account=%d mode=%s protocol=%s", version, cfg.Account, cfg.Mode, cfg.Protocol)
-		_ = client.New(cfg).Run(ctx)
+		c := client.New(cfg)
+		hup := make(chan os.Signal, 1)
+		signal.Notify(hup, syscall.SIGHUP) // `kmvpn cnip update` changed the list
+		go func() {
+			for range hup {
+				c.ReloadCN()
+			}
+		}()
+		_ = c.Run(ctx)
 		log.Printf("kmvpn stopped")
 	case "lines":
 		cfg := mustConfig(*cfgPath)
@@ -75,6 +93,8 @@ func main() {
 			return
 		}
 		fmt.Println(string(b))
+	case "cnip":
+		cnipCmd(sub, client.LoadConfigLoose(*cfgPath))
 	case "version":
 		fmt.Println(version)
 	default:

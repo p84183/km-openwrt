@@ -45,6 +45,20 @@
 - 做法（全域、智能模式都一樣，VPN 連上時設定、斷線時清掉）：nftables 表 `ip kmvpn_ntp` 把 UDP 目的埠 123、目的地不是私有位址的封包加上 fwmark `0x10000000`（路由器自己的在 output、LAN 的在 prerouting），policy rule（priority 7123）把它們送到 table 7123，裡面只有 WAN 的預設路由；出 WAN 時 masquerade，修正路由器自己封包原本用的 VPN 來源位址。rule 與路由用 netlink 加，不需要 `ip-full`。
 - fwmark 選 `0x10000000`，避開 mwan3（0x3f00）與 pbr（0x00ff0000）。
 
+### D4e. 大陸 IP 清單線上更新（2026-12-15，預設開啟）
+
+- 比照 App（km-android `KmApplicationModel.initIPTable` → `RouteTableManager.processRemoteWebData`）：先抓 `delegated-apnic-latest.md5`，跟上次不同才下載 `delegated-apnic-latest`，取出 `CN|ipv4` 的行。
+- 跟 App 不同的地方：
+  - 筆數不是 2 的次方時，正確拆成多個 CIDR（App 和舊的 `gen-cn-ip.sh` 只取一個近似的區塊）。
+  - 下載的同時比對 md5，不符就不用；少於 3000 筆也不用，避免把壞掉的清單寫進去。
+  - 只有網段真的改變才寫入 `/etc/kmvpn/cn_ip.txt`（快閃記憶體能寫的次數有限；APNIC 檔案每天都會變，但大陸的網段很少變）。上次檢查的時間與結果放在 `/var/run/kmvpn/cnip.json`（RAM，重開機會清掉，所以開機後第一次檢查一定會下載一次）。
+  - 檔案第一行記錄 APNIC 日期（`# apnic YYYYMMDD, N networks`）。啟動時比較下載的清單與套件內建的 `/usr/share/kmvpn/cn_ip.txt`，用日期比較新的那份（套件升級可能帶來更新的內建清單）；目前內建的清單沒有日期，視為最舊。
+- 時機：只有用到清單時（智能模式或 DNS 分流）才自動檢查；kmvpn 啟動 2 分鐘後檢查一次（先讓 NTP 校好時間、通道連上），之後每 24 小時；失敗 6 小時後重試。也可以 `kmvpn cnip update` 或按 LuCI 的「立即更新」。
+- 下載一定走 WAN：用 `SO_BINDTODEVICE` 把連線綁在預設路由的介面上。全域模式的 `0.0.0.0/1`、`128.0.0.0/1` 指向通道，而 VPN 伺服器看來只放行大陸流量，APNIC（澳洲）走 VPN 會不通。已用網路命名空間在 Linux 核心上確認：不綁時連線被送進通道而逾時，綁 WAN 時正常下載。
+- 套用不用重新連線：kmvpn 換掉 DNS 分流用的清單，智能模式的路由只加減差異。`kmvpn cnip update`（LuCI 按鈕）在另一個程序執行，更新後經由 procd（`ubus call service signal`）送 SIGHUP 通知執行中的 kmvpn 重新讀檔。
+- UCI：`kmvpn.main.cn_update`（預設 1）、`cn_update_url`（預設 APNIC，可換成鏡像站）。
+- PR #8 的 kill switch 合併後，它的 nft 大陸 IP set 也要在更新時一起換掉（目前 kill switch 的表在整個執行期間不變）。
+
 ### D4b. API 網域（2026-10-21）
 
 - 預設只用 `https://kmvpn.net`，LuCI 可改成其他網址。
@@ -76,6 +90,7 @@
 - [x] NTP 校時不走 VPN（PR #4，見 D4c）。
 - [x] 路由器改用專屬 ClientType 7（PR #5，見 D4）。
 - [x] CI 改用 Node 24 版 Actions、artifact 只留 3 天（PR #3、#6）。
+- [x] 大陸 IP 清單線上更新（見 D4e）。待在虛擬機與實體路由器照 TESTING.md「確認大陸 IP 清單線上更新」實測。
 
 ### 已寫好、等合併（PR 開著，都可以直接合併）
 
@@ -87,23 +102,18 @@
 ### 待辦（依建議順序）
 
 1. [ ] 發新版本：使用者看完、合併上面的 PR 後，再決定何時打 tag（tag 要在使用者的 Mac 上推，cloud 不能推 tag）。
-2. [ ] **大陸 IP 清單線上更新**（預估 Claude 約半天到一天，之後要在路由器上測）。內建清單是 2026-10-21 產生的，之後就沒更新。
-   - App 的做法（km-android `KmApplicationModel.initIPTable` → `RouteTableManager.processRemoteWebData`）：每次啟動先抓 `https://ftp.apnic.net/apnic/stats/apnic/delegated-apnic-latest.md5`，跟上次的 md5 不同才下載 `delegated-apnic-latest`（幾 MB），取出 `apnic|CN|ipv4` 的行，換算成 CIDR 存起來；下載失敗就用 App 內建的 `cn_ip.txt`。
-   - 路由器版規劃：`kmvpn cnip update` 指令＋kmvpn 執行中每天自動檢查一次；邊下載邊解析（不把整個檔案放進記憶體）；結果至少要有幾千筆才採用；只有清單內容真的變了才寫入 `/etc/kmvpn/cn_ip.txt`（減少快閃記憶體寫入），沒有這個檔就用套件內建的 `/usr/share/kmvpn/cn_ip.txt`。
-   - 要注意的地方：(a) 全域模式下 APNIC（澳洲）走 VPN 會不通（伺服器只放行大陸流量），下載要像 NTP 一樣強制走 WAN（fwmark `0x10000000`）；(b) 更新後要同時換掉 DNS 分流用的清單、智能模式的路由、kill switch 的 nft set，不然要重啟 kmvpn（會斷線幾秒），先做「下次重新連線時套用」也可以；(c) APNIC 的筆數不是 2 的次方時，App 和 `scripts/gen-cn-ip.sh` 的換算都只取近似值，新寫法要正確拆成多個 CIDR。
-   - LuCI：狀態區顯示清單日期與筆數，加「立即更新」按鈕。
-3. [ ] **LuCI 顯示線路國旗與英文名稱**（預估約 2 小時）。API 的 `LineImage` 在 App 裡是兩個字母的國碼（例如 `tw`，App 用它挑內建國旗圖），或是 `http` 開頭的圖片網址。
+2. [ ] **LuCI 顯示線路國旗與英文名稱**（預估約 2 小時）。API 的 `LineImage` 在 App 裡是兩個字母的國碼（例如 `tw`，App 用它挑內建國旗圖），或是 `http` 開頭的圖片網址。
    - 國旗：國碼轉成國旗 emoji 最簡單，但 Windows 上的 Chrome／Edge 不顯示國旗 emoji（只會看到 TW 兩個字），所以改成跟 App 一樣內建小國旗圖（SVG/PNG，幾十 KB）比較可靠；`http` 網址就直接顯示圖片。
    - 下拉選單是瀏覽器原生的 `<select>`，選項裡放不了圖片，國旗只能放在狀態區或改用自訂選單（較新的 LuCI 有 `RichListValue` 可參考）。
    - 英文名稱：依 LuCI 介面語言顯示 `LineName` 或 `LineNameEN`（伺服器的 `ServerName`／`ServerNameEN` 也一樣）。
-4. [ ] **LuCI 切換語言**（預估約 1 天）。目前頁面文字都直接寫成中文。要改成 LuCI 標準的多語系：文字包進 `_()`，提供 `zh_Hant` 與英文的 `.po` 翻譯檔，編譯成 `.lmo`（OpenWrt 的 `po2lmo` 工具；我們不用 SDK 打包，所以要在 CI 用 SDK 編，或寫一個小工具）。語言跟著 LuCI「系統 → 語言」設定切換，不在我們的頁面另設開關。API 語言（`lang`）維持獨立設定。
-5. [ ] **實體路由器完整測試**（建議 MT7981 機型，例如 GL.iNet MT3000）：LAN 裝置經 NAT 走 VPN（虛擬機只測了路由器本身的流量）、kill switch、NTP 直連、DNS 分流。使用者的測試機每天要關機，長時間測試改成每天 8–10 小時分段做（PR #7）。
-6. [ ] **伺服器要求換線**：用真實帳號觸發 `SHOULD_CHANGE_SERVER`，確認會自動換到別的伺服器（登入、資料轉送已在 2026-10-21 測過）。
-7. [ ] **MIPS 機型實測**：目前只在 ARM64 虛擬機測過，`mips`／`mipsel` 套件只有編譯，沒在真的 MIPS 路由器跑過（記憶體用量、效能）。
-8. [ ] **自訂分流規則**：讓使用者在 LuCI 指定某些網域／IP 一定走 VPN 或一定直連（智能模式補強）。
-9. [ ] **LuCI 狀態區加強**：連線時間、上下行流量（`status.json` 已有 `since`、`rx_bytes`、`tx_bytes`、`reconnects`，只差顯示）、大陸 IP 清單版本。
-10. [ ] 確定目標機型；若有低階機（≤16MB flash / ≤64MB RAM）需求，評估改寫成 C，或用 UPX 壓縮 Go 執行檔。
-11. [ ] 加上 OpenWrt SDK 用的 `Makefile`（golang-package.mk），讓套件可以進正式 feed、對應精確的 Architecture（自建 feed 做好後優先度低）。
+3. [ ] **LuCI 切換語言**（預估約 1 天）。目前頁面文字都直接寫成中文。要改成 LuCI 標準的多語系：文字包進 `_()`，提供 `zh_Hant` 與英文的 `.po` 翻譯檔，編譯成 `.lmo`（OpenWrt 的 `po2lmo` 工具；我們不用 SDK 打包，所以要在 CI 用 SDK 編，或寫一個小工具）。語言跟著 LuCI「系統 → 語言」設定切換，不在我們的頁面另設開關。API 語言（`lang`）維持獨立設定。
+4. [ ] **實體路由器完整測試**（建議 MT7981 機型，例如 GL.iNet MT3000）：LAN 裝置經 NAT 走 VPN（虛擬機只測了路由器本身的流量）、kill switch、NTP 直連、DNS 分流。使用者的測試機每天要關機，長時間測試改成每天 8–10 小時分段做（PR #7）。
+5. [ ] **伺服器要求換線**：用真實帳號觸發 `SHOULD_CHANGE_SERVER`，確認會自動換到別的伺服器（登入、資料轉送已在 2026-10-21 測過）。
+6. [ ] **MIPS 機型實測**：目前只在 ARM64 虛擬機測過，`mips`／`mipsel` 套件只有編譯，沒在真的 MIPS 路由器跑過（記憶體用量、效能）。
+7. [ ] **自訂分流規則**：讓使用者在 LuCI 指定某些網域／IP 一定走 VPN 或一定直連（智能模式補強）。
+8. [ ] **LuCI 狀態區加強**：連線時間、上下行流量（`status.json` 已有 `since`、`rx_bytes`、`tx_bytes`、`reconnects`，只差顯示）、大陸 IP 清單版本。
+9. [ ] 確定目標機型；若有低階機（≤16MB flash / ≤64MB RAM）需求，評估改寫成 C，或用 UPX 壓縮 Go 執行檔。
+10. [ ] 加上 OpenWrt SDK 用的 `Makefile`（golang-package.mk），讓套件可以進正式 feed、對應精確的 Architecture（自建 feed 做好後優先度低）。
 
 ### 不做
 

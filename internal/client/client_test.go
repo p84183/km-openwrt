@@ -174,3 +174,18 @@ func TestNTPBypassDefault(t *testing.T) {
 		t.Errorf("unexpected ruleset:\n%s", s)
 	}
 }
+
+func TestDiffNets(t *testing.T) {
+	p := func(ss ...string) []*net.IPNet {
+		var out []*net.IPNet
+		for _, s := range ss {
+			_, n, _ := net.ParseCIDR(s)
+			out = append(out, n)
+		}
+		return out
+	}
+	add, del := diffNets(p("1.0.1.0/24", "1.0.2.0/23"), p("1.0.2.0/23", "1.0.8.0/21"))
+	if len(add) != 1 || add[0].String() != "1.0.8.0/21" || len(del) != 1 || del[0].String() != "1.0.1.0/24" {
+		t.Errorf("add %v del %v", add, del)
+	}
+}
