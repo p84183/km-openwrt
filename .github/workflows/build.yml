@@ -67,7 +67,6 @@ jobs:
           umask 077
           printf '%s\n' "$OPKG_SIGN_KEY_USIGN" > "$RUNNER_TEMP/opkg-sign.key"
           echo "OPKG_SIGN_KEY=$RUNNER_TEMP/opkg-sign.key" >> "$GITHUB_ENV"
-      - run: command -v fakeroot >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq fakeroot; } # for mkapk.sh
       - run: ./build.sh
       - name: Assemble the package feed
         run: scripts/mkfeed.sh
