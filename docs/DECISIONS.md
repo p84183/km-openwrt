@@ -29,10 +29,13 @@
 
 - OpenWrt 25.12 已是正式版且改用 apk（apk-tools v3），24.10 以前仍是 ipk，GL.iNet 原廠韌體目前也是 ipk。
 - 兩種都產生：ipk 用自製的 `tools/mkipk`（Mac 上就能建），apk 需要 apk-tools v3 的 `mkpkg`，macOS 沒有，所以在 GitHub Actions 用 OpenWrt SDK 內附的 apk 產生。
+- `.apk` 裡的檔案擁有者原本會變成 nobody（CI 用一般使用者打包），包括 `/usr/bin/kmvpn`、`hook.sh`、`/etc/apk/keys/km-openwrt.pem`；`mkapk.sh` 改成先 `chown 0:0`，CI 會檢查。
 
 ### D4. 路由器的行為對齊 App
 
 - 預設以 OpenWrt（ClientType=7，伺服器 2026-12 新增的路由器專屬類型）身分登入，可在 LuCI 進階設定改。原本預設是 Android（2）；升級時若設定仍是 2 會自動改成 7。
+- 升級時 2→7 的自動轉換只做一次（UCI `client_type_migrated`）；原本每次升級都會改掉使用者自己選的 2。
+- **實測（2026-12-15）**：UZ801（OpenWrt 25.12，aarch64）用真實帳號連正式伺服器，ClientType 7 的 API 登入和 CheckAvailable 都成功；但深圳（47.86.31.43）、香港（47.83.213.154）兩台 VPN 伺服器的 UDP、TCP LOGIN 都回「帳號或 token 錯誤」（result 2）。同一帳號改成 2（Android）立即成功。預設值暫時維持 7，伺服器端支援前不適合發新版，等使用者決定。
 - 帳號用「帳號 + 密碼」（呼叫 `/Member/Login` 換 token），或直接填 token。
 - 兩種模式：全域、智能（只有中國大陸 IP 走 VPN）。
 - 大陸 IP 清單用 `scripts/gen-cn-ip.sh` 從 APNIC 公開資料產生，不直接複製 App 內的檔案。
@@ -46,6 +49,13 @@
 - fwmark 選 `0x10000000`，避開 mwan3（0x3f00）與 pbr（0x00ff0000）。
 
 ### D4d. Kill switch 與 DNS 防漏（2026-12-14，kill switch 預設開啟）
+
+- **實測後的修正（2026-12-15）**：
+  - 每次啟動都會誤解除 kill switch：hook 重啟 dnsmasq 後、尚未開始聽 53 埠，第一次 API 登入就失敗，被當成「從沒連上」。改成重啟後等 dnsmasq 有回應（最多 10 秒）。
+  - 儲存並套用時，舊程序先解除擋住、再花約 4 秒重啟 dnsmasq，這段時間會漏。改成先還原 DNS、最後才解除擋住；procd `term_timeout` 改 20 秒；hook 加 lock。實測 reload 完全沒漏、手動 restart 剩不到 1 秒。
+  - 路由器關機／重開時，kmvpn 停止後 Wi-Fi 還會運作約 2 秒而漏出流量。改成 init 腳本的 `shutdown()` 留下 `/var/run/kmvpn/shutdown` 標記，kmvpn 會登出但不解除擋住；實測沒有漏。
+  - token 被拒時，不再拿空 token 去試其他伺服器；API 剛發的 token 也被拒就當帳號錯誤（同 App：result 2 直接停止），10 分鐘後重試。
+  - `block_on_crash=0` 時先刪 `kmvpn_guard` 表再做 cleanup，因為 cleanup 現在最後才解除擋住。
 
 - UCI `kmvpn.main.kill_switch`（預設 1，舊設定檔沒有也視為 1），LuCI 基本設定「Kill switch（斷線時擋住流量）」。
 - 範圍：kmvpn 執行期間（從啟動、第一次連線前、重新連線中、到帳號錯誤等待重試）都生效，停止服務才解除。只擋「區網轉送出去」的流量（nftables forward hook），路由器自己的連線（API 登入、NTP、通道本身）不擋，否則會連不回去。
@@ -73,12 +83,13 @@
   | 使用者手動停止 | 停止，不擋 | 停止，不擋 | 停止，不擋 |
 
 - 當掉期間（2026-12-15 使用者要求加開關）：UCI `block_on_crash`（預設 1）。設成 0 時，init 腳本改用 `/usr/share/kmvpn/run-unguarded.sh` 啟動 kmvpn：這個小 shell 腳本在 kmvpn 自己結束（不是被 procd 停止）時執行 `kmvpn cleanup`，解除擋住並還原 DNS，然後 procd 照常 5 秒後重啟。預設的 1 不經過這個腳本，行為不變。
-- 已知空窗：LuCI「儲存並套用」或 `/etc/init.d/kmvpn restart` 時，新舊程序交接約 1 秒沒有規則。
+- 已知空窗：實測 reload 完全沒漏；手動 restart 剩不到 1 秒的空窗（見 D4d 實測後的修正）。
 - 為什麼預設開啟：這是 VPN 產品使用者預期的行為。VPN 服務本身長時間連不上時，全域模式下區網會一直沒網路，直到使用者在 LuCI 停用 VPN；LuCI 狀態列會顯示「封鎖中」。
 - IPv6 由另一個開關 `block_ipv6` 處理（見 D7）。
 
 ### D4e. 大陸 IP 清單線上更新（2026-12-15，預設開啟）
 
+- APNIC 對 Go 預設的 User-Agent（`Go-http-client`）下載完整檔案時回 HTTP 429，所以改用 `kmvpn/<版本>`。實測更新成功，8796 筆、日期 20261215。
 - 比照 App（km-android `KmApplicationModel.initIPTable` → `RouteTableManager.processRemoteWebData`）：先抓 `delegated-apnic-latest.md5`，跟上次不同才下載 `delegated-apnic-latest`，取出 `CN|ipv4` 的行。
 - 跟 App 不同的地方：
   - 筆數不是 2 的次方時，正確拆成多個 CIDR（App 和舊的 `gen-cn-ip.sh` 只取一個近似的區塊）。
@@ -153,21 +164,19 @@
 - [x] 大陸 IP 清單線上更新（見 D4e）。待在虛擬機與實體路由器照 TESTING.md「確認大陸 IP 清單線上更新」實測。
 - [x] LuCI 線路選單比照 App（預設值＋快取＋背景更新）、國旗、英文名稱、中英切換，DNS 移到進階（見 D4f）。待在虛擬機與實體路由器的 LuCI 照 TESTING.md「確認 LuCI 線路選單與語言」實際看過。
 
-### 已寫好、等合併（PR 開著，都可以直接合併）
-
-- [ ] Kill switch 與強制區網 DNS（PR #8，設計見 PR 裡的 D4d）。cloud CI 已用網路命名空間測過 19 種情況；合併後還要在虛擬機與實體路由器照 TESTING.md「確認 kill switch」實測。
-- [ ] 自建私有更新來源 feed 與 `kmvpn-upgrade`（PR #9，設計見 PR 裡的 D6 與 FEED.md）。合併後使用者要自己建 `p84183/km-openwrt-feed`、設定 `OPKG_SIGN_KEY`、`FEED_DEPLOY_KEY` 兩個 secret。
-- 注意：#8、#9 也改到這份文件，合併後可能要解衝突（我會處理）。
+- [x] Kill switch 與強制區網 DNS（PR #8，見 D4d），已在 UZ801 實測（強制區網 DNS 還沒測）。
+- [x] 自建私有更新來源 feed 與 `kmvpn-upgrade`（PR #9，見 D6 與 FEED.md）。使用者還要自己建 `p84183/km-openwrt-feed`、設定 `OPKG_SIGN_KEY`、`FEED_DEPLOY_KEY` 兩個 secret。
 
 ### 待辦（依建議順序）
 
-1. [ ] 發新版本：使用者看完、合併上面的 PR 後，再決定何時打 tag（tag 要在使用者的 Mac 上推，cloud 不能推 tag）。
-2. [ ] **實體路由器完整測試**（建議 MT7981 機型，例如 GL.iNet MT3000）：LAN 裝置經 NAT 走 VPN（虛擬機只測了路由器本身的流量）、kill switch、NTP 直連、DNS 分流。使用者的測試機每天要關機，長時間測試改成每天 8–10 小時分段做（`scripts/soak.sh`，每天 8–10 小時、連續 3–5 天）。
-3. [ ] **伺服器要求換線**：用真實帳號觸發 `SHOULD_CHANGE_SERVER`，確認會自動換到別的伺服器（登入、資料轉送已在 2026-10-21 測過）。
-4. [ ] **MIPS 機型實測**：目前只在 ARM64 虛擬機測過，`mips`／`mipsel` 套件只有編譯，沒在真的 MIPS 路由器跑過（記憶體用量、效能）。
-5. [ ] **自訂分流規則**：讓使用者在 LuCI 指定某些網域／IP 一定走 VPN 或一定直連（智能模式補強）。
-6. [ ] 確定目標機型；若有低階機（≤16MB flash / ≤64MB RAM）需求，評估改寫成 C，或用 UPX 壓縮 Go 執行檔。
-7. [ ] 加上 OpenWrt SDK 用的 `Makefile`（golang-package.mk），讓套件可以進正式 feed、對應精確的 Architecture（自建 feed 做好後優先度低）。
+1. [ ] 確認 VPN 伺服器何時支援 ClientType 7，或決定預設改回 2。
+2. [ ] 發新版本：使用者看完後再決定何時打 tag（tag 要在使用者的 Mac 上推，cloud 不能推 tag）。
+3. [ ] **實體路由器完整測試**：UZ801 已測過區網 NAT、kill switch、NTP 直連、DNS 分流、IPv6 阻擋、開機與關機阻擋、清單更新；還沒測長時間穩定度（`scripts/soak.sh`，每天 8–10 小時、連續 3–5 天）、強制區網 DNS、LuCI 語言切換。也建議再測一台 MT7981 機型，例如 GL.iNet MT3000。
+4. [ ] **伺服器要求換線**：用真實帳號觸發 `SHOULD_CHANGE_SERVER`，確認會自動換到別的伺服器（登入、資料轉送已在 2026-10-21 測過）。
+5. [ ] **MIPS 機型實測**：目前只在 ARM64 虛擬機測過，`mips`／`mipsel` 套件只有編譯，沒在真的 MIPS 路由器跑過（記憶體用量、效能）。
+6. [ ] **自訂分流規則**：讓使用者在 LuCI 指定某些網域／IP 一定走 VPN 或一定直連（智能模式補強）。
+7. [ ] 確定目標機型；若有低階機（≤16MB flash / ≤64MB RAM）需求，評估改寫成 C，或用 UPX 壓縮 Go 執行檔。
+8. [ ] 加上 OpenWrt SDK 用的 `Makefile`（golang-package.mk），讓套件可以進正式 feed、對應精確的 Architecture（自建 feed 做好後優先度低）。
 
 ### 不做
 
