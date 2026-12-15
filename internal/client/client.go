@@ -4,6 +4,7 @@ package client
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -12,6 +13,7 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -85,13 +87,16 @@ type Client struct {
 	rx, tx     atomic.Uint64
 	reconnects int
 
-	cn  *cnip.List      // smart mode only
-	dns *dnsproxy.Proxy // DNS "split", or "vpn" with the kill switch
+	cnMu sync.Mutex      // guards cn and up (online list updates)
+	cn   *cnip.List      // smart mode / split DNS only
+	up   *upState        // the tunnel that is up, nil while down
+	dns  *dnsproxy.Proxy // DNS "split", or "vpn" with the kill switch
 
 	// dnsmasq points at the forwarder for the whole run (kill switch),
 	// not only while connected
 	dnsPinned bool
 
+	guardMu  sync.Mutex   // guard and dnsPinned (online list updates)
 	guard    guardOptions // what is installed now
 	wantKS   bool         // kill switch enabled in the config
 	guardSet bool
@@ -116,11 +121,14 @@ func (c *Client) Run(ctx context.Context) error {
 	})
 
 	if c.cfg.Mode == "smart" || c.cfg.DNSMode() == "split" {
-		cn, err := cnip.Load(c.cfg.CNRouteFile)
+		cn, file, err := c.cfg.CNList()
 		if err != nil {
 			return err
 		}
+		log.Printf("mainland list %s: %d networks, date %s", file, len(cn.Nets), orDash(cn.Date))
+		c.cnMu.Lock()
 		c.cn = cn
+		c.cnMu.Unlock()
 	}
 	killSwitch := c.cfg.KillSwitchOn()
 	// With the kill switch, DNS "vpn" also goes through the forwarder, so
@@ -140,10 +148,14 @@ func (c *Client) Run(ctx context.Context) error {
 	// is also covered before the first connection and while reconnecting.
 	// An account problem pauses the kill switch (see pauseKillSwitch).
 	c.claimOwner()
+	c.cnMu.Lock()
 	c.guard = c.guardOptions()
+	c.cnMu.Unlock()
 	c.wantKS = killSwitch
 	c.armKillSwitch()
 	defer func() {
+		c.guardMu.Lock()
+		defer c.guardMu.Unlock()
 		if c.isOwner() {
 			guardDown()
 			if c.dnsPinned {
@@ -151,6 +163,10 @@ func (c *Client) Run(ctx context.Context) error {
 			}
 		}
 	}()
+
+	if c.cn != nil && c.cfg.CNAutoUpdate() {
+		go c.cnUpdateLoop(ctx)
+	}
 
 	started, grace := time.Now(), firstConnectGrace()
 	backoff := 2 * time.Second
@@ -232,6 +248,9 @@ func (c *Client) lineID(ctx context.Context) (int, error) {
 	}
 	if len(lines) == 0 {
 		return 0, fatal("API 沒有回傳任何線路")
+	}
+	if b, err := json.MarshalIndent(lines, "", "  "); err == nil {
+		_ = SaveLines(c.cfg.LinesFile, append(b, '\n')) // refresh the LuCI cache too
 	}
 	// a server picked without a line: use the line it belongs to
 	if c.cfg.ServerID != 0 {
@@ -407,6 +426,7 @@ func (c *Client) session(ctx context.Context, cand candidate, memberIP string, t
 		return
 	}
 	defer up.down()
+	defer c.setUp(nil)
 	res.connected = true
 	c.wasUp, c.everUp = true, true
 
@@ -581,6 +601,7 @@ func (c *Client) forward(ctx context.Context, conn tunnel.Conn, tun *netcfg.Tun)
 
 type upState struct {
 	c         *Client
+	serverIP  net.IP
 	tun       *netcfg.Tun
 	hostRoute *netcfg.Route
 	ntpBypass bool
@@ -594,11 +615,16 @@ func (c *Client) bringUp(serverIP net.IP, li proto.LoginInfo) (*upState, error) 
 	if err != nil {
 		return nil, err
 	}
+	// an online list update must not slip in between adding the routes
+	// and registering c.up (see applyCN)
+	c.cnMu.Lock()
+	defer c.cnMu.Unlock()
+
 	tun, err := netcfg.OpenTun(c.cfg.Device)
 	if err != nil {
 		return nil, err
 	}
-	u := &upState{c: c, tun: tun}
+	u := &upState{c: c, tun: tun, serverIP: serverIP}
 	ok := false
 	defer func() {
 		if !ok {
@@ -688,6 +714,7 @@ func (c *Client) bringUp(serverIP net.IP, li proto.LoginInfo) (*upState, error) 
 		u.dnsSet = true
 	}
 	ok = true
+	c.up = u
 	return u, nil
 }
 
@@ -748,6 +775,8 @@ func hostNet(ip net.IP) *net.IPNet {
 // and pins dnsmasq to the forwarder; called at start and after each login,
 // so a kill switch paused by an account error comes back.
 func (c *Client) armKillSwitch() {
+	c.guardMu.Lock()
+	defer c.guardMu.Unlock()
 	if !c.guardSet || (c.wantKS && !c.guard.KillSwitch) {
 		g := c.guard
 		g.KillSwitch = c.wantKS
@@ -773,6 +802,8 @@ func (c *Client) armKillSwitch() {
 // pauseKillSwitch lifts the kill switch and gives the LAN its normal DNS
 // back; the DNS redirect (if enabled) stays.
 func (c *Client) pauseKillSwitch() {
+	c.guardMu.Lock()
+	defer c.guardMu.Unlock()
 	if !c.wantKS {
 		return
 	}

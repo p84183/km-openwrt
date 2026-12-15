@@ -25,6 +25,7 @@ if [ "$label" = luci ]; then
 	mkdir -p "$work/files"
 	cp -R "$root/openwrt/luci-app-kmvpn/htdocs" "$work/files/www"
 	cp -R "$root/openwrt/luci-app-kmvpn/root/." "$work/files/"
+	cp -R "$root/dist/luci-i18n/." "$work/files/"  # made by build.sh
 	meta --info "name:luci-app-kmvpn" --info "description:LuCI page for KM VPN" \
 		--info "depends:kmvpn luci-base" \
 		--script "post-install:$root/openwrt/luci-app-kmvpn/control/postinst" \

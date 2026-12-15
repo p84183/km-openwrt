@@ -302,3 +302,23 @@ func appendAttr(b []byte, typ uint16, data []byte) []byte {
 	copy(a[unix.SizeofRtAttr:], data)
 	return append(b, a...)
 }
+
+// BindWAN returns a net.Dialer Control function that binds each socket to
+// the device of the current default route (skipping exclude, our tunnel)
+// with SO_BINDTODEVICE, so the connection leaves through the WAN even in
+// global mode, where 0.0.0.0/1 and 128.0.0.0/1 point into the tunnel.
+func BindWAN(exclude string) func(network, address string, c syscall.RawConn) error {
+	return func(network, address string, c syscall.RawConn) error {
+		wan, err := DefaultRoute(exclude)
+		if err != nil {
+			return nil // no WAN default route: use normal routing
+		}
+		var serr error
+		if err := c.Control(func(fd uintptr) {
+			serr = unix.BindToDevice(int(fd), wan.Dev)
+		}); err != nil {
+			return err
+		}
+		return serr
+	}
+}

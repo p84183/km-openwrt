@@ -30,6 +30,8 @@ config kmvpn 'main'
 	# 強制區網 DNS：區網裝置自己指定的 DNS（例如手機設成 8.8.8.8）一律改由路由器回答，
 	# 讓這些裝置也照 VPN／分流 DNS 走。不影響 DoH／DoT（加密 DNS）。
 	option dns_redirect '0'
+	# 大陸 IP 清單線上更新（同 App）：每天檢查 APNIC，有變才下載，存到 /etc/kmvpn/cn_ip.txt
+	option cn_update '1'
 	# 進階
 	option client_type '7'
 	option lang 'zh_tw'

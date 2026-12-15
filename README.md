@@ -81,7 +81,7 @@ opkg install /tmp/kmvpn_*.ipk /tmp/luci-app-kmvpn_*.ipk
 
 ## 設定
 
-LuCI：**服務 → KM VPN**，填帳號、密碼，按「儲存並套用」，再按「載入線路」選線路。
+LuCI：**服務 → KM VPN**，填帳號、密碼、選線路，按「儲存並套用」。線路清單一開始就有（套件內建建置當時 API 回傳的清單），打開頁面時會在背景更新成最新的。頁面語言跟著 LuCI 的「系統 → 系統 → 語言」（繁體中文／English）。
 
 或用指令：
 
@@ -98,7 +98,9 @@ uci commit kmvpn
 
 ```bash
 kmvpn status
-kmvpn lines           # 列出線路（需先 restart 一次產生設定檔）
+kmvpn lines           # 取得最新線路清單，有變才寫入快取 /etc/kmvpn/lines.json
+kmvpn cnip status     # 大陸 IP 清單：來源、日期、筆數、上次線上檢查
+kmvpn cnip update     # 立即檢查 APNIC，清單有變就更新並套用（不會斷線）
 logread -e kmvpn
 ```
 

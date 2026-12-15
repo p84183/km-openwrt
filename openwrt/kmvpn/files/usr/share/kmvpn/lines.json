@@ -1,0 +1,36 @@
+[
+  {
+    "LineId": 1,
+    "LineName": "深圳",
+    "LineNameEN": "Shenzhen",
+    "LineImage": "CN",
+    "Servers": [
+      {
+        "LineServerId": 108,
+        "ServerName": "",
+        "ServerNameEN": "",
+        "ServerIP": "47.86.31.43",
+        "UdpPort": 35678,
+        "TcpPort": 45678,
+        "ProtocolPriority": "udp,tcp"
+      }
+    ]
+  },
+  {
+    "LineId": 2,
+    "LineName": "香港",
+    "LineNameEN": "Hong Kong",
+    "LineImage": "HK",
+    "Servers": [
+      {
+        "LineServerId": 101,
+        "ServerName": "",
+        "ServerNameEN": "",
+        "ServerIP": "47.83.213.154",
+        "UdpPort": 35678,
+        "TcpPort": 45678,
+        "ProtocolPriority": "udp,tcp"
+      }
+    ]
+  }
+]

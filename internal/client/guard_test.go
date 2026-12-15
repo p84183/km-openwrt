@@ -257,3 +257,26 @@ func TestFirstConnectGrace(t *testing.T) {
 		t.Fatalf("by hand: %s", g)
 	}
 }
+
+// An online update of the mainland list replaces the kill switch's cn set.
+func TestGuardFollowsCNUpdate(t *testing.T) {
+	dir := t.TempDir()
+	log := dir + "/log"
+	_ = os.WriteFile(dir+"/nft", []byte("#!/bin/sh\ncat >> "+log+"\n"), 0o755)
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+
+	c := testClient()
+	c.cfg.Mode = "smart"
+	c.cfg.StateDir, c.cfg.Hook = dir, ""
+	c.cn, _ = cnip.Parse(strings.NewReader("1.0.1.0/24\n"))
+	c.guard, c.wantKS = c.guardOptions(), true
+	c.armKillSwitch()
+	_ = os.Remove(log)
+
+	l, _ := cnip.Parse(strings.NewReader("1.0.1.0/24\n36.0.0.0/8\n"))
+	c.applyCN(l)
+	b, _ := os.ReadFile(log)
+	if !strings.Contains(string(b), "1.0.1.0/24, 36.0.0.0/8") {
+		t.Fatalf("cn set not replaced:\n%s", b)
+	}
+}

@@ -10,8 +10,14 @@ KMVPN=${KMVPN:-/usr/bin/kmvpn}
 pid=$!
 # procd stops the service with SIGTERM: pass it on, kmvpn cleans up itself
 trap 'kill -TERM $pid 2>/dev/null; wait $pid; exit 0' TERM INT
-wait $pid
-rc=$?
+# "kmvpn cnip update" asks procd to send SIGHUP (reload the list): pass it on
+trap 'kill -HUP $pid 2>/dev/null' HUP
+while :; do
+	wait $pid
+	rc=$?
+	# a trapped signal also ends "wait": keep waiting while kmvpn runs
+	kill -0 $pid 2>/dev/null || break
+done
 logger -t kmvpn "kmvpn exited unexpectedly (code $rc): kill switch lifted until it restarts"
 "$KMVPN" cleanup -c "$CONF" >/dev/null 2>&1
 exit $rc

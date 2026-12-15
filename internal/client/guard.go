@@ -128,7 +128,7 @@ func (c *Client) guardOptions() guardOptions {
 func GuardRuleset(cfg *Config) (string, error) {
 	c := &Client{cfg: cfg}
 	if cfg.Mode == "smart" {
-		cn, err := cnip.Load(cfg.CNRouteFile)
+		cn, _, err := cfg.CNList()
 		if err != nil {
 			return "", err
 		}
@@ -139,6 +139,23 @@ func GuardRuleset(cfg *Config) (string, error) {
 		return "", nil
 	}
 	return guardRuleset(o), nil
+}
+
+// updateGuardCN puts a new mainland list into the smart mode kill switch
+// (nft -f replaces the whole table in one transaction: no gap).
+func (c *Client) updateGuardCN(l *cnip.List) {
+	c.guardMu.Lock()
+	defer c.guardMu.Unlock()
+	if c.cfg.Mode != "smart" {
+		return
+	}
+	c.guard.CN = l.Nets // also used when the kill switch is armed again
+	if !c.guard.KillSwitch {
+		return
+	}
+	if err := guardUp(c.guard); err != nil {
+		log.Printf("kill switch: mainland list not updated: %v", err)
+	}
 }
 
 // guardUp installs the kill switch / DNS redirect table.

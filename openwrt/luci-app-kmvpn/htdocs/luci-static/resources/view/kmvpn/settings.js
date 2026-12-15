@@ -5,22 +5,101 @@
 'require ui';
 'require poll';
 'require dom';
-'require uci';
+
+// Text is English in the source and translated by LuCI (po/zh_Hant ->
+// /usr/lib/lua/luci/i18n/kmvpn.zh-tw.lmo); the page follows the LuCI
+// language (System -> System -> Language).
+
+var LINES_CACHE = '/etc/kmvpn/lines.json',          // last list from the API (survives reboots)
+    LINES_DEFAULT = '/usr/share/kmvpn/lines.json';  // built-in: the API's GetLines answer at build time
 
 var stateText = {
-	starting: '啟動中',
-	connecting: '連線中',
-	connected: '已連線',
-	retrying: '重新連線中',
-	error: '已停止（錯誤）',
-	stopped: '未執行'
+	starting: _('Starting'),
+	connecting: _('Connecting'),
+	connected: _('Connected'),
+	retrying: _('Reconnecting'),
+	error: _('Stopped (error)'),
+	stopped: _('Not running')
 };
+
+// line names: LineName is Chinese, LineNameEN English, like the app
+var zh = (document.documentElement.getAttribute('lang') || '').toLowerCase().indexOf('zh') == 0;
+
+function lineName(l) {
+	return (zh ? (l.LineName || l.LineNameEN) : (l.LineNameEN || l.LineName)) || ('#' + l.LineId);
+}
+
+// LineImage is a country code (the app's built-in flags) or an image URL
+function flagSrc(img) {
+	if (/^https?:\/\//.test(img || ''))
+		return img;
+	if (/^[a-z]{2}$/i.test(img || ''))
+		return L.resource('kmvpn/flags/' + img.toLowerCase() + '.png');
+	return null;
+}
+
+function lineLabel(l) {
+	var src = flagSrc(l.LineImage);
+	return E('span', { 'style': 'display:inline-flex;align-items:center;gap:.5em' }, [
+		src ? E('img', { 'src': src, 'width': 20, 'height': 20, 'alt': '', 'style': 'border-radius:50%',
+			'onerror': function(ev) { ev.target.style.visibility = 'hidden'; } }) : E('span', { 'style': 'display:inline-block;width:20px' }),
+		lineName(l)
+	]);
+}
+
+function parseLines(raw) {
+	try {
+		var l = JSON.parse(raw);
+		return Array.isArray(l) && l.length ? l : null;
+	} catch (e) { return null; }
+}
+
+// cache first, then the built-in list, like PreferenceUtil.getLocalLines
+function readLines() {
+	return L.resolveDefault(fs.read(LINES_CACHE), '').then(function(raw) {
+		var l = parseLines(raw);
+		return l || L.resolveDefault(fs.read(LINES_DEFAULT), '').then(function(raw) {
+			return parseLines(raw) || [];
+		});
+	});
+}
+
+// newest list from the API; kmvpn also writes the cache when it changed
+function fetchLines() {
+	return fs.exec_direct('/usr/bin/kmvpn', ['lines']).then(function(raw) {
+		var l = parseLines(raw);
+		if (!l) throw new Error(_('empty line list'));
+		return l;
+	});
+}
 
 function fmtBytes(n) {
 	var u = ['B', 'KB', 'MB', 'GB', 'TB'], i = 0;
 	n = +n || 0;
 	while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
 	return n.toFixed(i ? 1 : 0) + ' ' + u[i];
+}
+
+function fmtDate(d) {
+	return /^\d{8}$/.test(d || '') ? '%s-%s-%s'.format(d.substr(0, 4), d.substr(4, 2), d.substr(6, 2)) : _('unknown date');
+}
+
+// one line about the mainland China list (kmvpn cnip status)
+function cnipText(c) {
+	if (!c || !c.count) return _('list not readable');
+	var t = _('%s, %d networks (%s)').format(fmtDate(c.date), c.count, c.downloaded ? _('updated online') : _('built-in'));
+	if (c.checked) t += _(', last checked %s').format(new Date(c.checked * 1000).toLocaleString());
+	if (c.error) t += _(', last check failed: %s').format(c.error);
+	return t;
+}
+
+function cnipDesc(c) {
+	return _('Fetches the latest mainland China IP list from APNIC, like the app: checked daily while KM VPN runs, downloaded and saved on the router only when it changed.') +
+		'<br />' + _('Current list: %s').format(cnipText(c));
+}
+
+function readCnip() {
+	return L.resolveDefault(fs.exec_direct('/usr/bin/kmvpn', ['cnip', 'status'], 'json'), null);
 }
 
 function readStatus() {
@@ -30,32 +109,38 @@ function readStatus() {
 	});
 }
 
-function renderStatus(node, st) {
+function renderStatus(node, st, lines) {
 	var color = st.state == 'connected' ? 'green' : (st.state == 'error' ? 'red' : 'inherit');
 	var rows = [
-		['狀態', E('strong', { 'style': 'color:' + color }, stateText[st.state] || st.state)]
+		[_('Status'), E('strong', { 'style': 'color:' + color }, stateText[st.state] || st.state)]
 	];
-	if (st.message) rows.push(['訊息', st.message]);
-	if (st.account_state) rows.push(['帳號狀態', st.account_state]);
-	if (st.state == 'connected') {
-		rows.push(['伺服器', '%s（%s）'.format(st.server || '-', (st.protocol || '').toUpperCase())]);
-		rows.push(['VPN IP', st.tunnel_ip || '-']);
-		rows.push(['DNS', st.dns || '-']);
-		rows.push(['流量', '↓ %s / ↑ %s'.format(fmtBytes(st.rx_bytes), fmtBytes(st.tx_bytes))]);
-		if (st.since) rows.push(['連線時間', new Date(st.since * 1000).toLocaleString()]);
+	if (st.message) rows.push([_('Message'), st.message]);
+	if (st.account_state) rows.push([_('Account'), st.account_state]);
+	if (st.line_id) {
+		var line = lines.filter(function(l) { return l.LineId == st.line_id; })[0];
+		rows.push([_('Line'), line ? lineLabel(line) : '#' + st.line_id]);
 	}
-	if (st.reconnects) rows.push(['重新連線次數', st.reconnects]);
+	if (st.state == 'connected') {
+		rows.push([_('Server'), '%s (%s)'.format(st.server || '-', (st.protocol || '').toUpperCase())]);
+		rows.push([_('VPN IP'), st.tunnel_ip || '-']);
+		rows.push([_('DNS'), st.dns || '-']);
+		rows.push([_('Traffic'), '↓ %s / ↑ %s'.format(fmtBytes(st.rx_bytes), fmtBytes(st.tx_bytes))]);
+		if (st.since) rows.push([_('Connected since'), new Date(st.since * 1000).toLocaleString()]);
+	}
+	if (st.reconnects) rows.push([_('Reconnects'), st.reconnects]);
 	if (st.kill_switch_paused)
-		rows.push(['Kill switch', E('strong', {}, st.state == 'error' ? '已暫停：帳號有問題（原因見上方訊息），VPN 已停止，區網暫時改走一般網路。帳號恢復後會自動連上並重新啟用（每 10 分鐘試一次，修正設定後按「儲存並套用」會馬上重試）。' : '已暫停：啟動後一直連不上 VPN（原因見上方訊息），區網暫時改走一般網路。仍會持續重試，連上後自動重新啟用。')]);
+		rows.push([_('Kill switch'), E('strong', {}, st.state == 'error'
+			? _('Paused: account problem (see the message above). The VPN is stopped and LAN devices use the normal network for now. It reconnects and turns the kill switch back on by itself once the account works (tried every 10 minutes; Save & Apply after fixing the settings retries at once).')
+			: _('Paused: the VPN has not connected since it started (see the message above). LAN devices use the normal network for now. It keeps retrying and turns the kill switch back on once connected.'))]);
 	else if (st.kill_switch) {
 		if (st.state == 'connected')
-			rows.push(['Kill switch', '待命（VPN 斷線時會擋住區網流量）']);
+			rows.push([_('Kill switch'), _('Standing by (blocks LAN traffic if the VPN drops)')]);
 		else
-			rows.push(['Kill switch', E('strong', { 'style': 'color:#c60' },
-				st.mode == 'smart' ? '封鎖中：區網裝置暫時連不上大陸網站，VPN 連上後自動恢復'
-					: '封鎖中：區網裝置暫時無法上網，VPN 連上後自動恢復')]);
+			rows.push([_('Kill switch'), E('strong', { 'style': 'color:#c60' }, st.mode == 'smart'
+				? _('Blocking: LAN devices cannot reach mainland sites until the VPN is back')
+				: _('Blocking: LAN devices have no internet until the VPN is back'))]);
 	}
-	if (st.dns_redirect) rows.push(['強制區網 DNS', '啟用中']);
+	if (st.dns_redirect) rows.push([_('Force LAN DNS'), _('On')]);
 
 	dom.content(node, E('table', { 'class': 'table' }, rows.map(function(r) {
 		return E('tr', { 'class': 'tr' }, [
@@ -65,171 +150,200 @@ function renderStatus(node, st) {
 	})));
 }
 
+// One dropdown for the line, with flags, like the app's line picker.
+var LineValue = form.ListValue.extend({
+	__name__: 'CBI.KmvpnLineValue',
+
+	lines: [],
+
+	renderWidget: function(section_id, option_index, cfgvalue) {
+		var value = String(cfgvalue != null ? cfgvalue : '0'),
+		    choices = { '0': E('span', {}, _('Automatic (first line)')) },
+		    order = ['0'];
+		this.lines.forEach(function(l) {
+			choices[String(l.LineId)] = lineLabel(l);
+			order.push(String(l.LineId));
+		});
+		if (!(value in choices)) { // a stored line the list no longer has
+			choices[value] = E('span', {}, '#' + value);
+			order.push(value);
+		}
+		var widget = new ui.Dropdown(value, choices, {
+			id: this.cbid(section_id),
+			sort: order,
+			optional: false
+		});
+		return widget.render();
+	},
+
+	// swap in a newer list without reloading the page (keeps the choice)
+	setLines: function(section_id, lines) {
+		if (JSON.stringify(lines) == JSON.stringify(this.lines))
+			return;
+		this.lines = lines;
+		var old = document.getElementById(this.cbid(section_id));
+		if (!old)
+			return;
+		var cur = this.formvalue(section_id),
+		    node = this.renderWidget(section_id, 0, cur);
+		node.addEventListener('widget-change', L.bind(this.map.checkDepends, this.map));
+		old.parentNode.replaceChild(node, old);
+	}
+});
+
 return view.extend({
 	load: function() {
 		return Promise.all([
-			L.resolveDefault(fs.read('/var/run/kmvpn/lines.json'), '[]'),
-			readStatus()
+			readLines(),
+			readStatus(),
+			readCnip()
 		]);
 	},
 
 	render: function(data) {
-		var lines = [];
-		try { lines = JSON.parse(data[0]) || []; } catch (e) {}
+		var lines = data[0], m, s, o, lineOpt;
 
-		var m, s, o;
-		m = new form.Map('kmvpn', 'KM VPN', '讓整台路由器（以及連到它的裝置）使用 KM VPN 連線。');
+		m = new form.Map('kmvpn', _('KM VPN'), _('Lets the whole router (and every device connected to it) use KM VPN.'));
 
 		s = m.section(form.NamedSection, 'main', 'kmvpn');
-		s.tab('basic', '基本設定');
-		s.tab('advanced', '進階設定');
+		s.tab('basic', _('Basic settings'));
+		s.tab('advanced', _('Advanced settings'));
 
-		o = s.taboption('basic', form.Flag, 'enabled', '啟用');
+		o = s.taboption('basic', form.Flag, 'enabled', _('Enable'));
 		o.rmempty = false;
 
-		o = s.taboption('basic', form.Value, 'account', '帳號', 'App「我的」頁面上的數字帳號。');
+		o = s.taboption('basic', form.Value, 'account', _('Account'), _('The numeric account on the "Me" page of the app.'));
 		o.datatype = 'uinteger';
 		o.rmempty = false;
 
-		o = s.taboption('basic', form.Value, 'password', '密碼', '在 App 設定的登入密碼。若填了 token 可以留空。');
+		o = s.taboption('basic', form.Value, 'password', _('Password'), _('The login password set in the app. Can be left empty when a token is set.'));
 		o.password = true;
 
-		o = s.taboption('basic', form.Value, 'token', 'Token', '可選。直接使用 App 的 token，就不需要密碼。');
+		o = s.taboption('basic', form.Value, 'token', _('Token'), _('Optional. Use the token from the app instead of the password.'));
 		o.password = true;
 
-		o = s.taboption('basic', form.ListValue, 'line_id', '線路',
-			lines.length ? null : '尚未載入線路清單。請先填好帳號密碼、按「儲存並套用」，再按下方「載入線路」。');
-		o.value('0', '自動（第一條線路）');
-		lines.forEach(function(l) {
-			o.value(String(l.LineId), l.LineName || l.LineNameEN || ('#' + l.LineId));
-		});
+		lineOpt = o = s.taboption('basic', LineValue, 'line_id', _('Line'));
+		o.lines = lines;
 
-		// One server dropdown per line, all stored in server_id; only the one
-		// matching the selected line is shown, so the list follows the line.
-		var serverOption = function(name, lineId, entries) {
-			var so = s.taboption('basic', form.ListValue, name, '伺服器');
-			so.ucioption = 'server_id';
-			so.depends('line_id', lineId);
-			so.value('0', '自動');
-			entries.forEach(function(e) { so.value(e[0], e[1]); });
-			// a server from another line falls back to "auto"
-			so.cfgvalue = function(section_id) {
-				var v = String(uci.get('kmvpn', section_id, 'server_id') || '0');
-				return entries.some(function(e) { return e[0] == v; }) ? v : '0';
-			};
-			// the hidden dropdowns must not delete the shared option
-			so.remove = function() {};
-			// compare with what is stored, not with cfgvalue(): after switching
-			// lines "auto" is shown but the old server is still stored
-			so.parse = function(section_id) {
-				if (!this.isActive(section_id))
-					return Promise.resolve();
-				var v = this.formvalue(section_id);
-				if (v != null && v != String(uci.get('kmvpn', section_id, 'server_id') || '0'))
-					uci.set('kmvpn', section_id, 'server_id', v);
-				return Promise.resolve();
-			};
-		};
-		var serverName = function(srv, i) { return srv.ServerName || srv.ServerNameEN || ('線路 ' + (i + 1)); };
-		var all = [];
-		lines.forEach(function(l) {
-			var entries = [];
-			(l.Servers || []).forEach(function(srv, i) {
-				if (!srv.LineServerId)
-					return;
-				entries.push([ String(srv.LineServerId), serverName(srv, i) ]);
-				all.push([ String(srv.LineServerId), '%s - %s'.format(l.LineName || l.LineId, serverName(srv, i)) ]);
+		var refresh = function() {
+			return fetchLines().then(function(l) {
+				lineOpt.setLines('main', l);
+				lines = l;
 			});
-			serverOption('_server_' + l.LineId, String(l.LineId), entries);
-		});
-		serverOption('_server_auto', '0', all);
+		};
 
-		o = s.taboption('basic', form.Button, '_lines', '線路清單');
-		o.inputtitle = '載入線路';
+		o = s.taboption('basic', form.Button, '_lines', _('Line list'));
+		o.inputtitle = _('Reload lines');
 		o.inputstyle = 'action';
 		o.onclick = function() {
-			return fs.exec_direct('/usr/bin/kmvpn', ['lines']).then(function() {
-				window.location.reload();
-			}).catch(function(e) {
-				ui.addNotification(null, E('p', '載入線路失敗：' + (e.message || e)), 'danger');
+			return refresh().catch(function(e) {
+				ui.addNotification(null, E('p', _('Loading lines failed: %s').format(e.message || e)), 'danger');
 			});
 		};
 
-		o = s.taboption('basic', form.ListValue, 'mode', '模式');
-		o.value('global', '全域（所有流量走 VPN）');
-		o.value('smart', '智能（只有中國大陸 IP 走 VPN）');
+		o = s.taboption('basic', form.ListValue, 'mode', _('Mode'));
+		o.value('global', _('Global (all traffic through the VPN)'));
+		o.value('smart', _('Smart (only mainland China IPs through the VPN)'));
 
-		o = s.taboption('basic', form.ListValue, 'dns', 'DNS',
-			'智能模式需要分流：大陸網站用 VPN 的 DNS 才會拿到大陸 IP 而走 VPN，國外網站用境外 DNS 才不會被污染。');
-		o.value('auto', '自動（智能模式分流，全域模式用 VPN 的 DNS）');
-		o.value('split', '分流');
-		o.value('vpn', '全部用 VPN 的 DNS');
-		o.value('none', '不更改路由器的 DNS');
+		o = s.taboption('basic', form.Flag, 'cn_update', _('Update mainland China IP list'), cnipDesc(data[2]));
+		o.default = '1';
+		o.rmempty = false;
+		o.depends('mode', 'smart');
 
-		o = s.taboption('basic', form.Flag, 'ntp_direct', 'NTP 校時不走 VPN',
-			'路由器本身與區網裝置的校時（NTP，UDP 123 埠）直接走原本的網路。路由器通常沒有電池時鐘，時間不對會讓 VPN 登入失敗，建議保持開啟。');
+		o = s.taboption('basic', form.Button, '_cnip', ' ');
+		o.inputtitle = _('Update mainland China IP list now');
+		o.inputstyle = 'action';
+		o.depends('mode', 'smart');
+		o.onclick = function() {
+			return fs.exec('/usr/bin/kmvpn', ['cnip', 'update']).then(function(r) {
+				if (r.code != 0)
+					throw new Error((r.stderr || r.stdout || '').trim());
+				return readCnip().then(function(c) {
+					ui.addNotification(null, E('p', c && c.changed
+						? _('Mainland China IP list updated: %s').format(cnipText(c))
+						: _('Mainland China IP list unchanged: %s').format(cnipText(c))), 'info');
+					var el = document.querySelector('[data-name="cn_update"] .cbi-value-description');
+					if (el) el.innerHTML = cnipDesc(c);
+				});
+			}).catch(function(e) {
+				ui.addNotification(null, E('p', _('Updating the mainland China IP list failed: %s').format(e.message || e)), 'danger');
+			});
+		};
+
+		o = s.taboption('basic', form.Flag, 'ntp_direct', _('NTP outside the VPN'),
+			_('Time sync (NTP, UDP port 123) of the router and LAN devices goes through the normal network. Routers usually have no battery clock and a wrong time makes the VPN login fail, so keep this on.'));
 		o.default = '1';
 		o.rmempty = false;
 
-		o = s.taboption('basic', form.Flag, 'kill_switch', 'Kill switch（斷線時擋住流量）',
-			'VPN 斷線、重新連線，或帳號出錯時，區網裝置該走 VPN 的流量會被擋下，不會偷偷改走原本的網路（全域模式：所有對外流量；智能模式：只有大陸網站）。DNS 也不會在斷線時改回電信業者的 DNS。路由器自己的連線（登入 VPN、校時）不受影響。取消上方「啟用」就會解除。');
+		o = s.taboption('basic', form.Flag, 'kill_switch', _('Kill switch (block when disconnected)'),
+			_('While the VPN is disconnected or reconnecting, LAN traffic that should use the VPN is blocked instead of silently going through the normal network (global mode: all traffic; smart mode: mainland sites only). DNS does not fall back to the ISP DNS either. The router\'s own connections (VPN login, time sync) are not affected. Like the app, account problems and a VPN that never connects lift the block. Unticking "Enable" above also lifts it.'));
 		o.default = '1';
 		o.rmempty = false;
 
-		o = s.taboption('basic', form.Flag, 'dns_redirect', '強制區網 DNS',
-			'有些手機、電視盒會自己指定 DNS（例如 8.8.8.8），就不會照 VPN 的 DNS 分流。開啟後，區網裝置送往外部的 DNS 查詢（53 埠）一律改由路由器回答。加密 DNS（DoH、DoT）無法攔截。');
+		o = s.taboption('basic', form.Flag, 'dns_redirect', _('Force LAN DNS'),
+			_('Some phones and TV boxes use their own DNS (e.g. 8.8.8.8) and so skip the VPN / split DNS. When on, DNS queries (port 53) from LAN devices to outside servers are answered by the router. Encrypted DNS (DoH, DoT) cannot be redirected.'));
 		o.default = '0';
 		o.rmempty = false;
 
-		o = s.taboption('advanced', form.Flag, 'block_on_crash', '程式當掉時繼續擋住',
-			'kmvpn 意外結束（當掉）後，系統約 5 秒會自動重新啟動它。打勾：這段期間 kill switch 繼續擋住流量。取消：比照手機 App，這段期間暫時不擋，流量改走一般網路。只在 Kill switch 開啟時有作用。');
+		o = s.taboption('advanced', form.ListValue, 'dns', _('DNS'),
+			_('Normally keep "Automatic": like the app, DNS follows the mode. Smart mode needs split DNS: mainland sites must use the VPN DNS to get mainland IPs (and go through the VPN), other sites use the foreign DNS to avoid poisoned answers.'));
+		o.value('auto', _('Automatic (split in smart mode, VPN DNS in global mode)'));
+		o.value('split', _('Split'));
+		o.value('vpn', _('Always the VPN DNS'));
+		o.value('none', _('Do not change the router DNS'));
+
+		o = s.taboption('advanced', form.Flag, 'block_on_crash', _('Keep blocking if kmvpn crashes'),
+			_('If kmvpn exits unexpectedly, the system restarts it after about 5 seconds. Ticked: the kill switch keeps blocking meanwhile. Unticked: like the app, nothing is blocked meanwhile and traffic uses the normal network. Only matters with the kill switch on.'));
 		o.default = '1';
 		o.rmempty = false;
 		o.depends('kill_switch', '1');
 
-		o = s.taboption('advanced', form.Value, 'foreign_dns', '境外 DNS', 'DNS 分流時，非大陸網域改問這台 DNS（經由原本的網路）。開啟 kill switch 時，VPN 斷線期間所有 DNS 查詢都改問這台，不會用電信業者的 DNS。');
+		o = s.taboption('advanced', form.Value, 'foreign_dns', _('Foreign DNS'), _('With split DNS, non-mainland names are resolved by this server (through the normal network). With the kill switch, all DNS queries go here while the VPN is disconnected, never to the ISP DNS.'));
 		o.datatype = 'ip4addr';
 		o.placeholder = '8.8.8.8';
 
-		o = s.taboption('advanced', form.ListValue, 'protocol', '傳輸協定');
-		o.value('auto', '自動（依伺服器設定）');
+		o = s.taboption('advanced', form.ListValue, 'protocol', _('Protocol'));
+		o.value('auto', _('Automatic (server setting)'));
 		o.value('udp', 'UDP');
 		o.value('tcp', 'TCP');
 
-		o = s.taboption('advanced', form.ListValue, 'client_type', '用戶端類型', '登入時告訴伺服器的裝置類型，會計入同時連線裝置數。');
-		o.value('7', 'OpenWrt（建議）');
+		o = s.taboption('advanced', form.ListValue, 'client_type', _('Client type'), _('The device type reported to the server at login; it counts towards simultaneous devices.'));
+		o.value('7', _('OpenWrt (recommended)'));
 		o.value('2', 'Android');
 		o.value('3', 'Android TV');
 		o.value('4', 'iOS');
 		o.value('5', 'Mac');
 		o.value('1', 'Windows');
 
-		o = s.taboption('advanced', form.ListValue, 'lang', 'API 語言');
+		o = s.taboption('advanced', form.ListValue, 'lang', _('API language'), _('Language of the messages from the KM server (account state, errors).'));
 		o.value('zh_tw', '繁體中文');
 		o.value('en', 'English');
 
-		o = s.taboption('advanced', form.Value, 'api_url', 'API 網址', '留空 = https://kmvpn.net');
+		o = s.taboption('advanced', form.Value, 'api_url', _('API URL'), _('Empty = https://kmvpn.net'));
 		o.placeholder = 'https://kmvpn.net';
 
-		o = s.taboption('advanced', form.Flag, 'domain_fallback', '備援網域',
-			'API 網址連不上時，改試 App 的每月備援網域（*.xyz）與 kmvpn.net。');
+		o = s.taboption('advanced', form.Flag, 'domain_fallback', _('Backup domains'),
+			_("When the API URL cannot be reached, also try the app's monthly backup domains (*.xyz) and kmvpn.net."));
 
-		o = s.taboption('advanced', form.Value, 'app_version', '回報版本');
+		o = s.taboption('advanced', form.Value, 'app_version', _('Reported version'));
 		o.placeholder = '1.9';
 
-		o = s.taboption('advanced', form.Value, 'mtu', 'MTU');
+		o = s.taboption('advanced', form.Value, 'mtu', _('MTU'));
 		o.datatype = 'range(576,1500)';
 		o.placeholder = '1400';
 
-		var statusNode = E('div', {}, E('em', {}, '讀取中…'));
-		renderStatus(statusNode, data[1]);
+		var statusNode = E('div', {}, E('em', {}, _('Loading…')));
+		renderStatus(statusNode, data[1], lines);
 		poll.add(function() {
-			return readStatus().then(function(st) { renderStatus(statusNode, st); });
+			return readStatus().then(function(st) { renderStatus(statusNode, st, lines); });
 		}, 3);
 
 		return m.render().then(function(mapEl) {
+			// like the app's home page: show the saved list at once, then
+			// fetch the newest one in the background
+			refresh().catch(function() {});
 			return E([], [
-				E('div', { 'class': 'cbi-section' }, [ E('h3', {}, '連線狀態'), statusNode ]),
+				E('div', { 'class': 'cbi-section' }, [ E('h3', {}, _('Connection status')), statusNode ]),
 				mapEl
 			]);
 		});

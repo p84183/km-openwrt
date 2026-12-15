@@ -1,9 +1,17 @@
 package client
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"net"
+	"net/http"
 	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/p84183/km-openwrt/internal/cnip"
+	"github.com/p84183/km-openwrt/internal/netcfg"
 )
 
 // Config is written by /etc/init.d/kmvpn from UCI (/etc/config/kmvpn).
@@ -31,7 +39,13 @@ type Config struct {
 
 	Device      string `json:"device"`
 	MTU         int    `json:"mtu"`
-	CNRouteFile string `json:"cn_route_file"`
+	CNRouteFile string `json:"cn_route_file"` // list shipped with the package
+
+	// Online update of the mainland China list (like the app): CNUpdate
+	// nil = on; the downloaded list goes to CNUpdateFile (flash).
+	CNUpdate     *bool  `json:"cn_update"`
+	CNUpdateURL  string `json:"cn_update_url"`
+	CNUpdateFile string `json:"cn_update_file"`
 
 	// DNS is "auto" (smart mode: split, global mode: vpn), "split", "vpn" or "none".
 	DNS        string `json:"dns"`
@@ -49,9 +63,23 @@ type Config struct {
 	DNSRedirect bool `json:"dns_redirect"`
 	// LANDevices are the devices of the firewall zone "lan".
 	LANDevices []string `json:"lan_devices"`
+	// LinesFile caches the line list on flash (survives reboots, like the
+	// app's saved vpnLinesJson); the package ships a default list next to it.
+	LinesFile string `json:"lines_file"`
 
 	Hook     string `json:"hook"`
 	StateDir string `json:"state_dir"`
+}
+
+// LoadConfigLoose is LoadConfig without validation, for commands that do
+// not need an account (e.g. updating the mainland China list).
+func LoadConfigLoose(path string) *Config {
+	c := &Config{}
+	if b, err := os.ReadFile(path); err == nil {
+		_ = json.Unmarshal(b, c)
+	}
+	c.setDefaults()
+	return c
 }
 
 func LoadConfig(path string) (*Config, error) {
@@ -87,10 +115,13 @@ func (c *Config) setDefaults() {
 	def(&c.AppVersion, "1.9")
 	def(&c.Device, "kmvpn0")
 	def(&c.CNRouteFile, "/usr/share/kmvpn/cn_ip.txt")
+	def(&c.CNUpdateFile, "/etc/kmvpn/cn_ip.txt")
+	def(&c.CNUpdateURL, cnip.DefaultURL)
 	def(&c.DNS, "auto")
 	def(&c.ForeignDNS, "8.8.8.8")
 	def(&c.DNSListen, "127.0.0.1:53535")
 	def(&c.StateDir, "/var/run/kmvpn")
+	def(&c.LinesFile, "/etc/kmvpn/lines.json")
 	if c.ClientType == 0 {
 		c.ClientType = 7 // OpenWrt (server-side type for routers)
 	}
@@ -139,4 +170,44 @@ func (c *Config) DNSMode() string {
 		return "split"
 	}
 	return "vpn"
+}
+
+// CNAutoUpdate reports whether the list is updated online (default on).
+func (c *Config) CNAutoUpdate() bool { return c.CNUpdate == nil || *c.CNUpdate }
+
+// CNList loads the mainland China list: the downloaded copy when it is
+// usable and not older than the shipped one.
+func (c *Config) CNList() (*cnip.List, string, error) {
+	return cnip.Pick(c.CNUpdateFile, c.CNRouteFile)
+}
+
+// CNUpdater downloads through the WAN even while the tunnel is up: in
+// global mode APNIC (Australia) would go into the tunnel, and the VPN
+// servers seem to pass only mainland traffic.
+func (c *Config) CNUpdater() *cnip.Updater {
+	d := &net.Dialer{Timeout: 15 * time.Second, Control: netcfg.BindWAN(c.Device)}
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.DialContext = d.DialContext
+	tr.Proxy = nil
+	return &cnip.Updater{
+		URL:       c.CNUpdateURL,
+		Dest:      c.CNUpdateFile,
+		StateFile: filepath.Join(c.StateDir, "cnip.json"),
+		Client:    &http.Client{Transport: tr},
+	}
+}
+
+// SaveLines writes the line cache only when it changed (flash wear).
+func SaveLines(path string, b []byte) error {
+	if old, err := os.ReadFile(path); err == nil && bytes.Equal(old, b) {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, b, 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
 }

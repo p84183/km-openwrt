@@ -53,12 +53,22 @@ echo "$TARGETS" | while read -r label goarch extra fits; do
 		"$bin:/usr/bin/kmvpn" openwrt/kmvpn/files:/
 done
 
+# LuCI translations: po/<lang>/kmvpn.po -> /usr/lib/lua/luci/i18n/kmvpn.<lc>.lmo
+# (same file names as luci.mk; zh_Hant is "zh-tw" there)
+go build -o dist/po2lmo ./tools/po2lmo
+rm -rf dist/luci-i18n && mkdir -p dist/luci-i18n/usr/lib/lua/luci/i18n
+for po in openwrt/luci-app-kmvpn/po/*/kmvpn.po; do
+	lang=$(basename "$(dirname "$po")")
+	case $lang in zh_Hant) lc=zh-tw ;; zh_Hans) lc=zh-cn ;; *) lc=$lang ;; esac
+	dist/po2lmo "$po" "dist/luci-i18n/usr/lib/lua/luci/i18n/kmvpn.$lc.lmo"
+done
+
 dist/mkipk -name luci-app-kmvpn -version "$VERSION" -arch all -section luci \
 	-depends "kmvpn, luci-base" \
 	-desc "LuCI page for KM VPN" \
 	-postinst openwrt/luci-app-kmvpn/control/postinst \
 	-out "dist/luci-app-kmvpn_${VERSION}_all.ipk" \
-	openwrt/luci-app-kmvpn/htdocs:/www openwrt/luci-app-kmvpn/root:/
+	openwrt/luci-app-kmvpn/htdocs:/www openwrt/luci-app-kmvpn/root:/ dist/luci-i18n:/
 
 [ -z "$APK" ] || scripts/mkapk.sh "$APK_VERSION" luci
 
