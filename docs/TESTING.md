@@ -138,6 +138,13 @@ logread -e kmvpn | grep 'mainland list' # 啟動時用哪個檔案、更新了�
 
 全域模式也要能下載（APNIC 在澳洲，VPN 伺服器不放行）：把模式切到全域、DNS 設成「分流」再跑一次 `kmvpn cnip update`，應該一樣成功。LuCI 的基本設定在智能模式下會顯示「目前清單」與「立即更新大陸 IP 清單」按鈕。
 
+### 確認 LuCI 線路選單與語言
+
+- 剛裝好、還沒填帳號時打開 **Services → KM VPN**：「線路」選單應該已經有內建的 38 條線路，每條前面有國旗。
+- 幾秒後選單會自動換成伺服器的最新清單（不用重新整理）；SSH 進去 `ls -l /etc/kmvpn/lines.json` 應該有這個檔，重開機後還在。
+- 重新整理頁面幾次，`/etc/kmvpn/lines.json` 的修改時間不應該一直變（內容沒變就不寫入）。
+- **System → System → Language** 切成 English 再回來看：頁面文字與線路名稱都變英文；切回「正體中文」變回中文。
+
 ## 出問題時要給我的資訊
 
 ```bash

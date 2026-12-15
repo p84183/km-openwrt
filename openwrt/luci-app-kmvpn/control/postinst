@@ -1,5 +1,14 @@
 #!/bin/sh
 [ -n "${IPKG_INSTROOT}" ] && exit 0
+# the page is translated to Traditional Chinese (kmvpn.zh-tw.lmo); make the
+# language selectable in System -> System -> Language even without
+# luci-i18n-base-zh-tw
+uci -q get luci.languages.zh_tw >/dev/null || {
+	uci -q set luci.languages.zh_tw='正體中文 (Traditional Chinese)'
+	uci -q commit luci
+}
+# LuCI no longer offers a server choice (the app has none): let the API pick
+uci -q set kmvpn.main.server_id='0' && uci -q commit kmvpn
 rm -rf /tmp/luci-indexcache* /tmp/luci-modulecache
 /etc/init.d/rpcd restart 2>/dev/null
 exit 0

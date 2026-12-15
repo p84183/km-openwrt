@@ -1,0 +1,540 @@
+[
+ {
+  "LineId": 1,
+  "LineName": "深圳",
+  "LineNameEN": "Shenzhen",
+  "LineImage": "CN",
+  "Servers": [
+   {
+    "ServerIP": "8.212.8.60",
+    "ServerPort": 35678,
+    "UdpPort": 35678,
+    "TcpPort": 45678
+   }
+  ]
+ },
+ {
+  "LineId": 41,
+  "LineName": "廣州",
+  "LineNameEN": "Guangzhou",
+  "LineImage": "CN",
+  "Servers": [
+   {
+    "ServerIP": "8.134.132.59",
+    "ServerPort": 35678,
+    "UdpPort": 35678,
+    "TcpPort": 45678
+   }
+  ]
+ },
+ {
+  "LineId": 48,
+  "LineName": "上海",
+  "LineNameEN": "Shanghai",
+  "LineImage": "CN",
+  "Servers": [
+   {
+    "ServerIP": "47.116.44.7",
+    "ServerPort": 35678,
+    "UdpPort": 35678,
+    "TcpPort": 45678
+   }
+  ]
+ },
+ {
+  "LineId": 2,
+  "LineName": "香港",
+  "LineNameEN": "Hong Kong",
+  "LineImage": "HK",
+  "Servers": [
+   {
+    "ServerIP": "47.57.4.187",
+    "ServerPort": 35678,
+    "UdpPort": 35678,
+    "TcpPort": 45678
+   },
+   {
+    "ServerIP": "8.212.51.14",
+    "ServerPort": 35678,
+    "UdpPort": 35678,
+    "TcpPort": 45678
+   }
+  ]
+ },
+ {
+  "LineId": 3,
+  "LineName": "台灣",
+  "LineNameEN": "Taiwan",
+  "LineImage": "TW",
+  "Servers": [
+   {
+    "ServerIP": "38.60.214.132",
+    "ServerPort": 35678,
+    "UdpPort": 35678,
+    "TcpPort": 45678
+   }
+  ]
+ },
+ {
+  "LineId": 4,
+  "LineName": "日本",
+  "LineNameEN": "Japan",
+  "LineImage": "JP",
+  "Servers": [
+   {
+    "ServerIP": "38.60.212.214",
+    "ServerPort": 35678,
+    "UdpPort": 35678,
+    "TcpPort": 45678
+   }
+  ]
+ },
+ {
+  "LineId": 5,
+  "LineName": "韓國",
+  "LineNameEN": "South Korea",
+  "LineImage": "KR",
+  "Servers": [
+   {
+    "ServerIP": "38.54.40.13",
+    "ServerPort": 35678,
+    "UdpPort": 35678,
+    "TcpPort": 45678
+   }
+  ]
+ },
+ {
+  "LineId": 6,
+  "LineName": "法國",
+  "LineNameEN": "France",
+  "LineImage": "FR",
+  "Servers": [
+   {
+    "ServerIP": "145.239.54.190",
+    "ServerPort": 35678,
+    "UdpPort": 35678,
+    "TcpPort": 45678
+   }
+  ]
+ },
+ {
+  "LineId": 7,
+  "LineName": "德國",
+  "LineNameEN": "Germany",
+  "LineImage": "DE",
+  "Servers": [
+   {
+    "ServerIP": "162.19.214.142",
+    "ServerPort": 35678,
+    "UdpPort": 35678,
+    "TcpPort": 45678
+   }
+  ]
+ },
+ {
+  "LineId": 47,
+  "LineName": "緬甸",
+  "LineNameEN": "Myanmar",
+  "LineImage": "MM",
+  "Servers": [
+   {
+    "ServerIP": "154.93.51.62",
+    "ServerPort": 35678,
+    "UdpPort": 35678,
+    "TcpPort": 45678
+   }
+  ]
+ },
+ {
+  "LineId": 8,
+  "LineName": "印度",
+  "LineNameEN": "India",
+  "LineImage": "IN",
+  "Servers": [
+   {
+    "ServerIP": "103.248.61.215",
+    "ServerPort": 35678,
+    "UdpPort": 35678,
+    "TcpPort": 45678
+   }
+  ]
+ },
+ {
+  "LineId": 44,
+  "LineName": "瑞士",
+  "LineNameEN": "Switzerland",
+  "LineImage": "https://kmvpn.net/Images/line_ch.png",
+  "Servers": [
+   {
+    "ServerIP": "45.90.59.70",
+    "ServerPort": 35678,
+    "UdpPort": 35678,
+    "TcpPort": 45678
+   }
+  ]
+ },
+ {
+  "LineId": 45,
+  "LineName": "挪威",
+  "LineNameEN": "Norway",
+  "LineImage": "https://kmvpn.net/Images/line_no.png",
+  "Servers": [
+   {
+    "ServerIP": "95.164.84.135",
+    "ServerPort": 35678,
+    "UdpPort": 35678,
+    "TcpPort": 45678
+   }
+  ]
+ },
+ {
+  "LineId": 9,
+  "LineName": "美國",
+  "LineNameEN": "America",
+  "LineImage": "US",
+  "Servers": [
+   {
+    "ServerIP": "85.239.54.23",
+    "ServerPort": 35678,
+    "UdpPort": 35678,
+    "TcpPort": 45678
+   }
+  ]
+ },
+ {
+  "LineId": 10,
+  "LineName": "英國",
+  "LineNameEN": "United Kingdom",
+  "LineImage": "GB",
+  "Servers": [
+   {
+    "ServerIP": "8.208.35.76",
+    "ServerPort": 35678,
+    "UdpPort": 35678,
+    "TcpPort": 45678
+   }
+  ]
+ },
+ {
+  "LineId": 23,
+  "LineName": "荷蘭",
+  "LineNameEN": "Netherlands",
+  "LineImage": "NL",
+  "Servers": [
+   {
+    "ServerIP": "185.186.244.57",
+    "ServerPort": 35678,
+    "UdpPort": 35678,
+    "TcpPort": 45678
+   }
+  ]
+ },
+ {
+  "LineId": 26,
+  "LineName": "波蘭",
+  "LineNameEN": "Poland",
+  "LineImage": "PL",
+  "Servers": [
+   {
+    "ServerIP": "193.200.16.217",
+    "ServerPort": 35678,
+    "UdpPort": 35678,
+    "TcpPort": 45678
+   }
+  ]
+ },
+ {
+  "LineId": 27,
+  "LineName": "瑞典",
+  "LineNameEN": "Sweden",
+  "LineImage": "SE",
+  "Servers": [
+   {
+    "ServerIP": "46.246.97.133",
+    "ServerPort": 35678,
+    "UdpPort": 35678,
+    "TcpPort": 45678
+   }
+  ]
+ },
+ {
+  "LineId": 34,
+  "LineName": "巴西",
+  "LineNameEN": "Brazil",
+  "LineImage": "BR",
+  "Servers": [
+   {
+    "ServerIP": "38.60.209.245",
+    "ServerPort": 35678,
+    "UdpPort": 35678,
+    "TcpPort": 45678
+   }
+  ]
+ },
+ {
+  "LineId": 35,
+  "LineName": "南非",
+  "LineNameEN": "South Africa",
+  "LineImage": "ZA",
+  "Servers": [
+   {
+    "ServerIP": "38.54.63.7",
+    "ServerPort": 35678,
+    "UdpPort": 35678,
+    "TcpPort": 45678
+   }
+  ]
+ },
+ {
+  "LineId": 38,
+  "LineName": "泰國",
+  "LineNameEN": "Thailand",
+  "LineImage": "TH",
+  "Servers": [
+   {
+    "ServerIP": "38.54.33.179",
+    "ServerPort": 35678,
+    "UdpPort": 35678,
+    "TcpPort": 45678
+   }
+  ]
+ },
+ {
+  "LineId": 39,
+  "LineName": "越南",
+  "LineNameEN": "Vietnam",
+  "LineImage": "VN",
+  "Servers": [
+   {
+    "ServerIP": "38.54.31.98",
+    "ServerPort": 35678,
+    "UdpPort": 35678,
+    "TcpPort": 45678
+   }
+  ]
+ },
+ {
+  "LineId": 40,
+  "LineName": "柬埔寨",
+  "LineNameEN": "Cambodia",
+  "LineImage": "KH",
+  "Servers": [
+   {
+    "ServerIP": "38.54.93.25",
+    "ServerPort": 35678,
+    "UdpPort": 35678,
+    "TcpPort": 45678
+   }
+  ]
+ },
+ {
+  "LineId": 11,
+  "LineName": "菲律賓",
+  "LineNameEN": "Philippine",
+  "LineImage": "PH",
+  "Servers": [
+   {
+    "ServerIP": "154.90.37.165",
+    "ServerPort": 35678,
+    "UdpPort": 35678,
+    "TcpPort": 45678
+   }
+  ]
+ },
+ {
+  "LineId": 36,
+  "LineName": "土耳其",
+  "LineNameEN": "Türkiye",
+  "LineImage": "TR",
+  "Servers": [
+   {
+    "ServerIP": "38.60.255.34",
+    "ServerPort": 35678,
+    "UdpPort": 35678,
+    "TcpPort": 45678
+   }
+  ]
+ },
+ {
+  "LineId": 12,
+  "LineName": "新加坡",
+  "LineNameEN": "Singapore",
+  "LineImage": "SG",
+  "Servers": [
+   {
+    "ServerIP": "8.222.204.57",
+    "ServerPort": 35678,
+    "UdpPort": 35678,
+    "TcpPort": 45678
+   }
+  ]
+ },
+ {
+  "LineId": 13,
+  "LineName": "加拿大",
+  "LineNameEN": "Canada",
+  "LineImage": "CA",
+  "Servers": [
+   {
+    "ServerIP": "54.39.83.158",
+    "ServerPort": 35678,
+    "UdpPort": 35678,
+    "TcpPort": 45678
+   }
+  ]
+ },
+ {
+  "LineId": 28,
+  "LineName": "義大利",
+  "LineNameEN": "Italy",
+  "LineImage": "IT",
+  "Servers": [
+   {
+    "ServerIP": "195.54.160.104",
+    "ServerPort": 35678,
+    "UdpPort": 35678,
+    "TcpPort": 45678
+   }
+  ]
+ },
+ {
+  "LineId": 29,
+  "LineName": "西班牙",
+  "LineNameEN": "Spain",
+  "LineImage": "ES",
+  "Servers": [
+   {
+    "ServerIP": "45.86.229.202",
+    "ServerPort": 35678,
+    "UdpPort": 35678,
+    "TcpPort": 45678
+   }
+  ]
+ },
+ {
+  "LineId": 30,
+  "LineName": "以色列",
+  "LineNameEN": "Israel",
+  "LineImage": "IL",
+  "Servers": [
+   {
+    "ServerIP": "195.20.17.178",
+    "ServerPort": 35678,
+    "UdpPort": 35678,
+    "TcpPort": 45678
+   }
+  ]
+ },
+ {
+  "LineId": 33,
+  "LineName": "俄羅斯",
+  "LineNameEN": "Russia",
+  "LineImage": "RU",
+  "Servers": [
+   {
+    "ServerIP": "38.60.221.254",
+    "ServerPort": 35678,
+    "UdpPort": 35678,
+    "TcpPort": 45678
+   }
+  ]
+ },
+ {
+  "LineId": 14,
+  "LineName": "澳大利亞",
+  "LineNameEN": "Australia",
+  "LineImage": "AU",
+  "Servers": [
+   {
+    "ServerIP": "47.74.87.185",
+    "ServerPort": 35678,
+    "UdpPort": 35678,
+    "TcpPort": 45678
+   }
+  ]
+ },
+ {
+  "LineId": 24,
+  "LineName": "賽普勒斯",
+  "LineNameEN": "Cyprus",
+  "LineImage": "CY",
+  "Servers": [
+   {
+    "ServerIP": "85.239.40.89",
+    "ServerPort": 35678,
+    "UdpPort": 35678,
+    "TcpPort": 45678
+   }
+  ]
+ },
+ {
+  "LineId": 25,
+  "LineName": "愛沙尼亞",
+  "LineNameEN": "Estonia",
+  "LineImage": "EE",
+  "Servers": [
+   {
+    "ServerIP": "77.72.85.9",
+    "ServerPort": 35678,
+    "UdpPort": 35678,
+    "TcpPort": 45678
+   }
+  ]
+ },
+ {
+  "LineId": 32,
+  "LineName": "保加利亞",
+  "LineNameEN": "Bulgaria",
+  "LineImage": "BG",
+  "Servers": [
+   {
+    "ServerIP": "195.123.224.201",
+    "ServerPort": 35678,
+    "UdpPort": 35678,
+    "TcpPort": 45678
+   }
+  ]
+ },
+ {
+  "LineId": 43,
+  "LineName": "羅馬尼亞",
+  "LineNameEN": "Romania",
+  "LineImage": "https://kmvpn.net/Images/line_ro.png",
+  "Servers": [
+   {
+    "ServerIP": "45.67.34.38",
+    "ServerPort": 35678,
+    "UdpPort": 35678,
+    "TcpPort": 45678
+   }
+  ]
+ },
+ {
+  "LineId": 37,
+  "LineName": "馬來西亞",
+  "LineNameEN": "Malaysia",
+  "LineImage": "MY",
+  "Servers": [
+   {
+    "ServerIP": "38.54.113.175",
+    "ServerPort": 35678,
+    "UdpPort": 35678,
+    "TcpPort": 45678
+   }
+  ]
+ },
+ {
+  "LineId": 31,
+  "LineName": "阿拉伯聯合國",
+  "LineNameEN": "United Arab Emirates",
+  "LineImage": "AE",
+  "Servers": [
+   {
+    "ServerIP": "154.90.55.248",
+    "ServerPort": 35678,
+    "UdpPort": 35678,
+    "TcpPort": 45678
+   }
+  ]
+ }
+]

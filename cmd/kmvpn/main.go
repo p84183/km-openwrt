@@ -9,7 +9,6 @@ import (
 	"log"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"syscall"
 	"time"
 
@@ -25,7 +24,7 @@ func usage() {
 
 用法:
   kmvpn run    [-c config.json]   啟動 VPN（由 /etc/init.d/kmvpn 呼叫）
-  kmvpn lines  [-c config.json]   取得線路清單（JSON），同時寫入 <state_dir>/lines.json
+  kmvpn lines  [-c config.json]   取得最新線路清單（JSON），內容有變才寫入快取 /etc/kmvpn/lines.json
   kmvpn status [-c config.json]   顯示目前狀態（JSON）
   kmvpn cnip update [-c config.json]
                                   立即檢查並更新大陸 IP 清單（APNIC），有變更就通知執行中的 kmvpn
@@ -70,7 +69,9 @@ func main() {
 		_ = c.Run(ctx)
 		log.Printf("kmvpn stopped")
 	case "lines":
-		cfg := mustConfig(*cfgPath)
+		// like the app: fetch the newest list and keep it as a cache that
+		// survives reboots; LuCI shows the cache (or the built-in list) first
+		cfg := client.LoadConfigLoose(*cfgPath)
 		ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
 		defer cancel()
 		lines, err := client.New(cfg).API().GetLines(ctx, cfg.Account)
@@ -78,9 +79,14 @@ func main() {
 			fmt.Fprintf(os.Stderr, "取得線路失敗: %v\n", err)
 			os.Exit(1)
 		}
+		if len(lines) == 0 {
+			fmt.Fprintln(os.Stderr, "取得線路失敗: API 沒有回傳任何線路")
+			os.Exit(1)
+		}
 		b, _ := json.MarshalIndent(lines, "", "  ")
-		_ = os.MkdirAll(cfg.StateDir, 0o755)
-		_ = os.WriteFile(filepath.Join(cfg.StateDir, "lines.json"), b, 0o644)
+		if err := client.SaveLines(cfg.LinesFile, b); err != nil {
+			fmt.Fprintf(os.Stderr, "儲存線路快取失敗: %v\n", err)
+		}
 		fmt.Println(string(b))
 	case "status":
 		dir := "/var/run/kmvpn"

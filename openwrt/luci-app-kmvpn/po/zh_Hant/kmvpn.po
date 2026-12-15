@@ -1,0 +1,292 @@
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+"Language: zh_Hant\n"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Starting"
+msgstr "啟動中"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Connecting"
+msgstr "連線中"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Connected"
+msgstr "已連線"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Reconnecting"
+msgstr "重新連線中"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Stopped (error)"
+msgstr "已停止（錯誤）"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Not running"
+msgstr "未執行"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "empty line list"
+msgstr "線路清單是空的"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "unknown date"
+msgstr "未知日期"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "list not readable"
+msgstr "讀取不到清單"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "%s, %d networks (%s)"
+msgstr "%s，%d 筆（%s）"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "updated online"
+msgstr "線上更新"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "built-in"
+msgstr "套件內建"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid ", last checked %s"
+msgstr "，上次檢查 %s"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid ", last check failed: %s"
+msgstr "，上次檢查失敗：%s"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Fetches the latest mainland China IP list from APNIC, like the app: checked daily while KM VPN runs, downloaded and saved on the router only when it changed."
+msgstr "跟 App 一樣從 APNIC 取得最新的大陸 IP 清單：kmvpn 執行中每天檢查一次，內容有變才下載並存到路由器上。"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Current list: %s"
+msgstr "目前清單：%s"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Status"
+msgstr "狀態"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Message"
+msgstr "訊息"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Account"
+msgstr "帳號"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Line"
+msgstr "線路"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Server"
+msgstr "伺服器"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "VPN IP"
+msgstr "VPN IP"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "DNS"
+msgstr "DNS"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Traffic"
+msgstr "流量"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Connected since"
+msgstr "連線時間"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Reconnects"
+msgstr "重新連線次數"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Automatic (first line)"
+msgstr "自動（第一條線路）"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "KM VPN"
+msgstr "KM VPN"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Lets the whole router (and every device connected to it) use KM VPN."
+msgstr "讓整台路由器（以及連到它的裝置）使用 KM VPN 連線。"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Basic settings"
+msgstr "基本設定"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Advanced settings"
+msgstr "進階設定"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Enable"
+msgstr "啟用"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "The numeric account on the \"Me\" page of the app."
+msgstr "App「我的」頁面上的數字帳號。"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Password"
+msgstr "密碼"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "The login password set in the app. Can be left empty when a token is set."
+msgstr "在 App 設定的登入密碼。若填了 token 可以留空。"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Token"
+msgstr "Token"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Optional. Use the token from the app instead of the password."
+msgstr "可選。直接使用 App 的 token，就不需要密碼。"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Line list"
+msgstr "線路清單"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Reload lines"
+msgstr "重新載入線路"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Loading lines failed: %s"
+msgstr "載入線路失敗：%s"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Mode"
+msgstr "模式"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Global (all traffic through the VPN)"
+msgstr "全域（所有流量走 VPN）"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Smart (only mainland China IPs through the VPN)"
+msgstr "智能（只有中國大陸 IP 走 VPN）"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Update mainland China IP list"
+msgstr "大陸 IP 清單自動更新"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Update mainland China IP list now"
+msgstr "立即更新大陸 IP 清單"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Mainland China IP list updated: %s"
+msgstr "大陸 IP 清單已更新：%s"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Mainland China IP list unchanged: %s"
+msgstr "大陸 IP 清單沒有變更：%s"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Updating the mainland China IP list failed: %s"
+msgstr "更新大陸 IP 清單失敗：%s"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "NTP outside the VPN"
+msgstr "NTP 校時不走 VPN"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Time sync (NTP, UDP port 123) of the router and LAN devices goes through the normal network. Routers usually have no battery clock and a wrong time makes the VPN login fail, so keep this on."
+msgstr "路由器本身與區網裝置的校時（NTP，UDP 123 埠）直接走原本的網路。路由器通常沒有電池時鐘，時間不對會讓 VPN 登入失敗，建議保持開啟。"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Normally keep \"Automatic\": like the app, DNS follows the mode. Smart mode needs split DNS: mainland sites must use the VPN DNS to get mainland IPs (and go through the VPN), other sites use the foreign DNS to avoid poisoned answers."
+msgstr "一般保持「自動」即可：跟 App 一樣，DNS 跟著模式決定。智能模式需要分流：大陸網站用 VPN 的 DNS 才會拿到大陸 IP 而走 VPN，國外網站用境外 DNS 才不會被污染。"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Automatic (split in smart mode, VPN DNS in global mode)"
+msgstr "自動（智能模式分流，全域模式用 VPN 的 DNS）"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Split"
+msgstr "分流"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Always the VPN DNS"
+msgstr "全部用 VPN 的 DNS"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Do not change the router DNS"
+msgstr "不更改路由器的 DNS"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Foreign DNS"
+msgstr "境外 DNS"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "With split DNS, non-mainland names are resolved by this server (through the normal network)."
+msgstr "DNS 分流時，非大陸網域改問這台 DNS（經由原本的網路）。"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Protocol"
+msgstr "傳輸協定"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Automatic (server setting)"
+msgstr "自動（依伺服器設定）"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Client type"
+msgstr "用戶端類型"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "The device type reported to the server at login; it counts towards simultaneous devices."
+msgstr "登入時告訴伺服器的裝置類型，會計入同時連線裝置數。"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "OpenWrt (recommended)"
+msgstr "OpenWrt（建議）"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "API language"
+msgstr "API 語言"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Language of the messages from the KM server (account state, errors)."
+msgstr "KM 伺服器回傳訊息（帳號狀態、錯誤）使用的語言。"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "API URL"
+msgstr "API 網址"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Empty = https://kmvpn.net"
+msgstr "留空 = https://kmvpn.net"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Backup domains"
+msgstr "備援網域"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "When the API URL cannot be reached, also try the app's monthly backup domains (*.xyz) and kmvpn.net."
+msgstr "API 網址連不上時，改試 App 的每月備援網域（*.xyz）與 kmvpn.net。"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Reported version"
+msgstr "回報版本"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "MTU"
+msgstr "MTU"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Loading…"
+msgstr "讀取中…"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Connection status"
+msgstr "連線狀態"

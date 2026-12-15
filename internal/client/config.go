@@ -1,6 +1,7 @@
 package client
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -55,6 +56,10 @@ type Config struct {
 	// the WAN instead of the tunnel; nil (not set) = true.
 	NTPDirect *bool `json:"ntp_direct"`
 
+	// LinesFile caches the line list on flash (survives reboots, like the
+	// app's saved vpnLinesJson); the package ships a default list next to it.
+	LinesFile string `json:"lines_file"`
+
 	Hook     string `json:"hook"`
 	StateDir string `json:"state_dir"`
 }
@@ -101,6 +106,7 @@ func (c *Config) setDefaults() {
 	def(&c.ForeignDNS, "8.8.8.8")
 	def(&c.DNSListen, "127.0.0.1:53535")
 	def(&c.StateDir, "/var/run/kmvpn")
+	def(&c.LinesFile, "/etc/kmvpn/lines.json")
 	if c.ClientType == 0 {
 		c.ClientType = 7 // OpenWrt (server-side type for routers)
 	}
@@ -168,4 +174,19 @@ func (c *Config) CNUpdater() *cnip.Updater {
 		StateFile: filepath.Join(c.StateDir, "cnip.json"),
 		Client:    &http.Client{Transport: tr},
 	}
+}
+
+// SaveLines writes the line cache only when it changed (flash wear).
+func SaveLines(path string, b []byte) error {
+	if old, err := os.ReadFile(path); err == nil && bytes.Equal(old, b) {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, b, 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
 }
