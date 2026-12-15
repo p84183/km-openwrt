@@ -32,10 +32,38 @@ const (
 )
 
 // Like the apps, a VPN that never came up since start gives up blocking:
-// the apps stop after one failed pass over the servers; the router keeps
-// trying (WAN, clock and DNS may not be ready right after boot) but lifts
-// the kill switch once this much time has passed without a connection.
-var firstConnectGrace = 2 * time.Minute
+// the apps stop after one failed pass over the servers. The router keeps
+// retrying in the background but lifts the kill switch after the first
+// failed attempt; right after boot (WAN, clock and DNS may not be ready
+// yet) it waits bootGrace first.
+var (
+	bootGrace  = 2 * time.Minute
+	bootWindow = 5 * time.Minute // system uptime below this = just booted
+)
+
+// firstConnectGrace is how long kmvpn may block without ever connecting.
+func firstConnectGrace() time.Duration {
+	if up, ok := uptime(); ok && up < bootWindow {
+		return bootGrace
+	}
+	return 0 // started by hand (LuCI, init script): like pressing connect in the app
+}
+
+func uptime() (time.Duration, bool) {
+	b, err := os.ReadFile("/proc/uptime")
+	if err != nil {
+		return 0, false
+	}
+	f := strings.Fields(string(b))
+	if len(f) == 0 {
+		return 0, false
+	}
+	sec, err := strconv.ParseFloat(f[0], 64)
+	if err != nil {
+		return 0, false
+	}
+	return time.Duration(sec * float64(time.Second)), true
+}
 
 // fatalError stops trying until fatalRetryAfter (bad account, quota, ...).
 type fatalError struct{ msg string }
@@ -124,7 +152,7 @@ func (c *Client) Run(ctx context.Context) error {
 		}
 	}()
 
-	started := time.Now()
+	started, grace := time.Now(), firstConnectGrace()
 	backoff := 2 * time.Second
 	for ctx.Err() == nil {
 		err := c.cycle(ctx)
@@ -150,7 +178,7 @@ func (c *Client) Run(ctx context.Context) error {
 			sleep(ctx, fatalRetryAfter)
 		default:
 			log.Printf("error: %v (retry in %s)", err, backoff)
-			if !c.everUp && time.Since(started) > firstConnectGrace && c.guard.KillSwitch {
+			if !c.everUp && time.Since(started) >= grace && c.guard.KillSwitch {
 				log.Printf("never connected since start: kill switch paused until the first connection")
 				c.pauseKillSwitch()
 			}

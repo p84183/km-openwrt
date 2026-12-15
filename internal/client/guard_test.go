@@ -211,9 +211,9 @@ func TestKillSwitchPauseWhenNeverConnected(t *testing.T) {
 	dir := t.TempDir()
 	_ = os.WriteFile(dir+"/nft", []byte("#!/bin/sh\ncat >/dev/null\n"), 0o755)
 	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
-	old := firstConnectGrace
-	firstConnectGrace = 0
-	defer func() { firstConnectGrace = old }()
+	old := bootWindow
+	bootWindow = 0 // not "just booted": pause after the first failure
+	defer func() { bootWindow = old }()
 
 	c := testClient()
 	c.cfg.StateDir = dir
@@ -240,4 +240,20 @@ func TestKillSwitchPauseWhenNeverConnected(t *testing.T) {
 	}
 	cancel()
 	<-done
+}
+
+func TestFirstConnectGrace(t *testing.T) {
+	if _, ok := uptime(); !ok {
+		t.Skip("no /proc/uptime")
+	}
+	old := bootWindow
+	defer func() { bootWindow = old }()
+	bootWindow = 1000 * time.Hour // the machine "just booted"
+	if g := firstConnectGrace(); g != bootGrace {
+		t.Fatalf("after boot: %s", g)
+	}
+	bootWindow = 0 // started by hand
+	if g := firstConnectGrace(); g != 0 {
+		t.Fatalf("by hand: %s", g)
+	}
 }
