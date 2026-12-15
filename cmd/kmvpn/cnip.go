@@ -22,6 +22,7 @@ type cnipStatus struct {
 	AutoUpdate  bool   `json:"auto_update"`
 	Checked     int64  `json:"checked,omitempty"` // last online check (unix), lost on reboot
 	Error       string `json:"error,omitempty"`   // error of the last check
+	Changed     bool   `json:"changed,omitempty"` // the last check rewrote the list
 }
 
 func cnipCmd(sub string, cfg *client.Config) {
@@ -51,7 +52,7 @@ func cnipCmd(sub string, cfg *client.Config) {
 			st.BuiltinDate = b.Date
 		}
 		last := cfg.CNUpdater().LoadState()
-		st.Checked, st.Error = last.Checked, last.Error
+		st.Checked, st.Error, st.Changed = last.Checked, last.Error, last.Changed
 		b, _ := json.Marshal(st)
 		fmt.Println(string(b))
 	case "convert":

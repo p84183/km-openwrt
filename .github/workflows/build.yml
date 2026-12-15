@@ -42,6 +42,15 @@ jobs:
           umask 077
           printf '%s\n' "$APK_SIGN_KEY_PEM" > "$RUNNER_TEMP/apk-sign.key"
           echo "APK_SIGN_KEY=$RUNNER_TEMP/apk-sign.key" >> "$GITHUB_ENV"
+      - name: Refresh the built-in line list from the API
+        run: |
+          if scripts/update-lines.sh; then
+            cat openwrt/kmvpn/files/usr/share/kmvpn/lines.json
+            git diff --stat
+          else
+            echo "::warning::GetLines failed: packaging the committed lines.json"
+            git checkout -- openwrt/kmvpn/files/usr/share/kmvpn/lines.json
+          fi
       - run: ./build.sh
       - name: Check the .apk signatures
         if: env.APK_SIGN_KEY != ''

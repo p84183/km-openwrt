@@ -59,6 +59,19 @@
 - UCI：`kmvpn.main.cn_update`（預設 1）、`cn_update_url`（預設 APNIC，可換成鏡像站）。
 - PR #8 的 kill switch 合併後，它的 nft 大陸 IP set 也要在更新時一起換掉（目前 kill switch 的表在整個執行期間不變）。
 
+### D4f. LuCI 線路選單、國旗、語言（2026-12-15）
+
+- **線路清單比照 App 的三層**（km-android `PreferenceUtil.getLocalLines`／`HomePageViewModel.getVpnLines`）：
+  1. 預設值：套件內建一份 API `/Member/GetLines` 的最新回應（不用 App 的 `local_line_config`，使用者 2026-12-15 決定），裝在 `/usr/share/kmvpn/lines.json`。由 `scripts/update-lines.sh` 產生（`Account=0`，不需要帳號）；CI 每次建置前都會重抓一次，抓不到就用 repo 裡的那份。
+  2. 快取：每次成功取得清單（`kmvpn lines`，或 kmvpn 未指定線路時向 API 查詢）都存到 `/etc/kmvpn/lines.json`，放在快閃記憶體上，重開機還在；內容沒變就不寫入。原本放在 `/var/run`（RAM），重開機就清空，所以一打開是空的。
+  3. 更新：LuCI 頁面先顯示快取（沒有就用預設值），再到背景抓最新清單，抓到後直接換掉選單、不重新整理頁面，跟 App 每次回到首頁就更新一樣。「重新載入線路」按鈕保留（使用者要求）。
+  - 跟 App 一樣，沒登入也能抓清單（`Account=0`，App 的 `getAccountIdForStaticApi`）。
+- **只有一個線路選單**：拿掉原本另外做的「伺服器」選單（App 沒有這個功能），伺服器交給 API 決定。luci-app 安裝／升級時把舊的 `server_id` 設回 0。`kmvpn` 本身仍支援 UCI `server_id`，只是 LuCI 不再提供。
+- **國旗**：`LineImage` 是兩個字母的國碼（App 用它挑內建國旗圖）或 `http` 開頭的圖片網址。國旗圖取自 App 的 `drawable-xhdpi/*_flag_img.png`，縮成 40×40、64 色，共 70 張約 56KB，放在 `/www/luci-static/resources/kmvpn/flags/`。沒用 emoji，因為 Windows 上的 Chrome／Edge 不顯示國旗 emoji。瀏覽器原生的 `<select>` 放不了圖片，所以線路選單改用 LuCI 的 `ui.Dropdown`。
+- **語言**：頁面文字改成 LuCI 標準的多語系，原始碼是英文，繁體中文翻譯在 `openwrt/luci-app-kmvpn/po/zh_Hant/kmvpn.po`，建置時用 `tools/po2lmo`（Go 版，輸出與 luci-base 的 po2lmo 逐位元組相同）編成 `/usr/lib/lua/luci/i18n/kmvpn.zh-tw.lmo`。語言跟著 LuCI「系統 → 系統 → 語言」切換；luci-app 安裝時會把「正體中文」加進語言清單（沒裝 `luci-i18n-base-zh-tw` 也能選）。線路名稱也跟著語言顯示 `LineName` 或 `LineNameEN`。
+  - kmvpn 自己產生的訊息（狀態區的「訊息」、帳號狀態、錯誤原因）仍是中文；帳號狀態以外的伺服器訊息依「API 語言」設定。
+- **DNS 選項移到進階設定**：App 只有「模式」，DNS 跟著模式自動決定；路由器版預設「自動」效果相同，只在排除問題時才需要改。
+
 ### D4b. API 網域（2026-10-21）
 
 - 預設只用 `https://kmvpn.net`，LuCI 可改成其他網址。
@@ -92,6 +105,7 @@
 - [x] CI 改用 Node 24 版 Actions、artifact 只留 3 天（PR #3、#6）。
 - [x] 穩定度測試腳本（PR #7，`scripts/soak.sh`、`scripts/soak-report.py`，步驟見 TESTING.md「D. 穩定度測試」）。實際跑測要等實體路由器（見下方「實體路由器完整測試」）。
 - [x] 大陸 IP 清單線上更新（見 D4e）。待在虛擬機與實體路由器照 TESTING.md「確認大陸 IP 清單線上更新」實測。
+- [x] LuCI 線路選單比照 App（預設值＋快取＋背景更新）、國旗、英文名稱、中英切換，DNS 移到進階（見 D4f）。待在虛擬機與實體路由器的 LuCI 照 TESTING.md「確認 LuCI 線路選單與語言」實際看過。
 
 ### 已寫好、等合併（PR 開著，都可以直接合併）
 
@@ -102,17 +116,12 @@
 ### 待辦（依建議順序）
 
 1. [ ] 發新版本：使用者看完、合併上面的 PR 後，再決定何時打 tag（tag 要在使用者的 Mac 上推，cloud 不能推 tag）。
-2. [ ] **LuCI 顯示線路國旗與英文名稱**（預估約 2 小時）。API 的 `LineImage` 在 App 裡是兩個字母的國碼（例如 `tw`，App 用它挑內建國旗圖），或是 `http` 開頭的圖片網址。
-   - 國旗：國碼轉成國旗 emoji 最簡單，但 Windows 上的 Chrome／Edge 不顯示國旗 emoji（只會看到 TW 兩個字），所以改成跟 App 一樣內建小國旗圖（SVG/PNG，幾十 KB）比較可靠；`http` 網址就直接顯示圖片。
-   - 下拉選單是瀏覽器原生的 `<select>`，選項裡放不了圖片，國旗只能放在狀態區或改用自訂選單（較新的 LuCI 有 `RichListValue` 可參考）。
-   - 英文名稱：依 LuCI 介面語言顯示 `LineName` 或 `LineNameEN`（伺服器的 `ServerName`／`ServerNameEN` 也一樣）。
-3. [ ] **LuCI 切換語言**（預估約 1 天）。目前頁面文字都直接寫成中文。要改成 LuCI 標準的多語系：文字包進 `_()`，提供 `zh_Hant` 與英文的 `.po` 翻譯檔，編譯成 `.lmo`（OpenWrt 的 `po2lmo` 工具；我們不用 SDK 打包，所以要在 CI 用 SDK 編，或寫一個小工具）。語言跟著 LuCI「系統 → 語言」設定切換，不在我們的頁面另設開關。API 語言（`lang`）維持獨立設定。
-4. [ ] **實體路由器完整測試**（建議 MT7981 機型，例如 GL.iNet MT3000）：LAN 裝置經 NAT 走 VPN（虛擬機只測了路由器本身的流量）、kill switch、NTP 直連、DNS 分流。使用者的測試機每天要關機，長時間測試改成每天 8–10 小時分段做（`scripts/soak.sh`，每天 8–10 小時、連續 3–5 天）。
-5. [ ] **伺服器要求換線**：用真實帳號觸發 `SHOULD_CHANGE_SERVER`，確認會自動換到別的伺服器（登入、資料轉送已在 2026-10-21 測過）。
-6. [ ] **MIPS 機型實測**：目前只在 ARM64 虛擬機測過，`mips`／`mipsel` 套件只有編譯，沒在真的 MIPS 路由器跑過（記憶體用量、效能）。
-7. [ ] **自訂分流規則**：讓使用者在 LuCI 指定某些網域／IP 一定走 VPN 或一定直連（智能模式補強）。
-8. [ ] 確定目標機型；若有低階機（≤16MB flash / ≤64MB RAM）需求，評估改寫成 C，或用 UPX 壓縮 Go 執行檔。
-9. [ ] 加上 OpenWrt SDK 用的 `Makefile`（golang-package.mk），讓套件可以進正式 feed、對應精確的 Architecture（自建 feed 做好後優先度低）。
+2. [ ] **實體路由器完整測試**（建議 MT7981 機型，例如 GL.iNet MT3000）：LAN 裝置經 NAT 走 VPN（虛擬機只測了路由器本身的流量）、kill switch、NTP 直連、DNS 分流。使用者的測試機每天要關機，長時間測試改成每天 8–10 小時分段做（`scripts/soak.sh`，每天 8–10 小時、連續 3–5 天）。
+3. [ ] **伺服器要求換線**：用真實帳號觸發 `SHOULD_CHANGE_SERVER`，確認會自動換到別的伺服器（登入、資料轉送已在 2026-10-21 測過）。
+4. [ ] **MIPS 機型實測**：目前只在 ARM64 虛擬機測過，`mips`／`mipsel` 套件只有編譯，沒在真的 MIPS 路由器跑過（記憶體用量、效能）。
+5. [ ] **自訂分流規則**：讓使用者在 LuCI 指定某些網域／IP 一定走 VPN 或一定直連（智能模式補強）。
+6. [ ] 確定目標機型；若有低階機（≤16MB flash / ≤64MB RAM）需求，評估改寫成 C，或用 UPX 壓縮 Go 執行檔。
+7. [ ] 加上 OpenWrt SDK 用的 `Makefile`（golang-package.mk），讓套件可以進正式 feed、對應精確的 Architecture（自建 feed 做好後優先度低）。
 
 ### 不做
 
