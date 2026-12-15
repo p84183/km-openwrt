@@ -67,6 +67,7 @@
 - [ ] 確定目標機型；若有低階機（≤16MB flash / ≤64MB RAM）需求，評估改寫成 C，或用 UPX 壓縮 Go 執行檔。
 - [x] OpenWrt 25.12（已是正式版）改用 apk：CI 用官方 SDK 裡的 `apk mkpkg` 產生 `.apk`（`scripts/mkapk.sh`），目前未簽章，安裝要加 `--allow-untrusted`。
 - [ ] apk 套件簽章，以及自建套件來源（feed）讓使用者不用 `--allow-untrusted`。
+- [ ] 穩定度測試（`scripts/soak.sh`，步驟見 TESTING.md「D. 穩定度測試」）：每天 8–10 小時、連續 3–5 天，搭配每 5 分鐘故意斷線，確認記憶體、goroutine、開啟檔案數不會一直增加，斷線都能自己恢復。
 - [ ] 斷線重連期間 LAN 流量會走 WAN（沒有 kill switch），評估是否加選項。
 - [ ] IPv6：目前只處理 IPv4，LAN 的 IPv6 流量不會經過 VPN。
 - [ ] 加上 OpenWrt SDK 用的 `Makefile`（golang-package.mk），讓套件可以進正式 feed、對應精確的 Architecture。
