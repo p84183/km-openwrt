@@ -17,7 +17,8 @@
 				]
 			},
 			"uci": [
-				"kmvpn"
+				"kmvpn",
+				"kmvpn_feed"
 			]
 		},
 		"write": {
@@ -33,10 +34,14 @@
 				],
 				"/usr/bin/kmvpn cnip update": [
 					"exec"
+				],
+				"/usr/sbin/kmvpn-upgrade check": [
+					"exec"
 				]
 			},
 			"uci": [
-				"kmvpn"
+				"kmvpn",
+				"kmvpn_feed"
 			]
 		}
 	}

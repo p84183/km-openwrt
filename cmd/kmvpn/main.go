@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/p84183/km-openwrt/internal/client"
+	"github.com/p84183/km-openwrt/internal/feed"
 )
 
 var version = "dev"
@@ -29,6 +30,10 @@ func usage() {
   kmvpn status [-c config.json]   顯示目前狀態（JSON）
   kmvpn rules  [-c config.json]   顯示 kill switch／強制區網 DNS 的 nftables 規則（不會套用）
   kmvpn cleanup [-c config.json]  清除 kmvpn 留下的防火牆規則與 DNS 設定（停止服務時自動執行）
+  kmvpn feed version [-url URL]   顯示更新來源（feed）上的版本
+  kmvpn feed sync -path apk/<arch> -dir DIR [-url URL]
+                                  把 feed 的一個目錄下載到 DIR（由 kmvpn-upgrade 呼叫）
+                                  token 由環境變數 KMVPN_FEED_TOKEN 傳入
   kmvpn cnip update [-c config.json]
                                   立即檢查並更新大陸 IP 清單（APNIC），有變更就通知執行中的 kmvpn
   kmvpn cnip status [-c config.json]
@@ -45,6 +50,10 @@ func main() {
 		os.Exit(2)
 	}
 	cmd, args := os.Args[1], os.Args[2:]
+	if cmd == "feed" {
+		feedCmd(args)
+		return
+	}
 	sub := ""
 	if cmd == "cnip" && len(args) > 0 {
 		sub, args = args[0], args[1:]
@@ -143,4 +152,43 @@ func mustConfig(path string) *client.Config {
 		os.Exit(1)
 	}
 	return cfg
+}
+
+func feedCmd(args []string) {
+	if len(args) < 1 {
+		usage()
+		os.Exit(2)
+	}
+	fs := flag.NewFlagSet("feed "+args[0], flag.ExitOnError)
+	url := fs.String("url", feed.DefaultURL, "feed base URL")
+	sub := fs.String("path", "", "feed directory, e.g. apk/aarch64")
+	dir := fs.String("dir", "", "local directory")
+	_ = fs.Parse(args[1:])
+	if *url == "" {
+		*url = feed.DefaultURL
+	}
+	c := &feed.Client{URL: *url, Token: os.Getenv("KMVPN_FEED_TOKEN")}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+	var err error
+	switch args[0] {
+	case "version":
+		var v string
+		if v, err = c.Version(ctx); err == nil {
+			fmt.Println(v)
+		}
+	case "sync":
+		if *sub == "" || *dir == "" {
+			usage()
+			os.Exit(2)
+		}
+		err = c.Sync(ctx, *sub, *dir, func(f string, a ...any) { fmt.Fprintf(os.Stderr, f+"\n", a...) })
+	default:
+		usage()
+		os.Exit(2)
+	}
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "更新來源: %v\n", err)
+		os.Exit(1)
+	}
 }

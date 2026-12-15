@@ -292,6 +292,38 @@ msgid "Connection status"
 msgstr "連線狀態"
 
 #: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Update source"
+msgstr "更新來源"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "The router downloads new versions from here with the <code>kmvpn-upgrade</code> command (run over SSH; the VPN drops for a few seconds while installing). It can be changed at any time."
+msgstr "路由器用 <code>kmvpn-upgrade</code> 指令從這裡下載新版（SSH 執行，安裝時 VPN 會中斷幾秒）。可以隨時改成別的網址。"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "URL"
+msgstr "網址"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Empty = the default private source (GitHub p84183/km-openwrt-feed). For a public source enter its HTTPS URL."
+msgstr "留空 = 預設的私有來源（GitHub p84183/km-openwrt-feed）。公開的來源填它的 HTTPS 網址即可。"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Read-only token for a private source; leave empty for a public one."
+msgstr "私有來源用的唯讀 token；公開來源留空。"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Check for updates"
+msgstr "檢查新版"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Check"
+msgstr "檢查"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Checking… (save first to use a new URL or token)"
+msgstr "檢查中…（先按「儲存」才會用新的網址和 token）"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
 msgid "Kill switch"
 msgstr "Kill switch"
 
