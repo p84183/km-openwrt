@@ -232,9 +232,20 @@ func guardDown() {
 // firewall tables, policy rules and the dnsmasq redirection.
 func Cleanup(cfg *Config) {
 	ntpBypassDown()
+	if cfg.shuttingDown() {
+		return
+	}
 	c := &Client{cfg: cfg}
 	c.setDNS("") // before guardDown, see Run
 	guardDown()
+}
+
+// shuttingDown: the router is rebooting or powering off (the init script
+// leaves this file, in RAM). The kill switch then stays until the very end:
+// the LAN keeps working for a few seconds after kmvpn has stopped.
+func (c *Config) shuttingDown() bool {
+	_, err := os.Stat(filepath.Join(c.StateDir, "shutdown"))
+	return err == nil
 }
 
 // On "/etc/init.d/kmvpn restart" the new kmvpn can start before the old one

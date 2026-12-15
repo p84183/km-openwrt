@@ -167,7 +167,7 @@ func (c *Client) Run(ctx context.Context) error {
 	defer func() {
 		c.guardMu.Lock()
 		defer c.guardMu.Unlock()
-		if c.isOwner() {
+		if c.isOwner() && !c.cfg.shuttingDown() {
 			// DNS first: the hook restarts dnsmasq, which takes seconds
 			// on some routers, and on a restart (LuCI "Save & Apply")
 			// the LAN must stay blocked until the next kmvpn takes over

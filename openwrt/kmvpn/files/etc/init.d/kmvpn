@@ -81,6 +81,7 @@ gen_config() {
 }
 
 start_service() {
+	rm -f /var/run/kmvpn/shutdown
 	config_load kmvpn
 	local enabled
 	config_get_bool enabled main enabled 0
@@ -116,6 +117,14 @@ start_service() {
 # this also covers a daemon that was killed
 service_stopped() {
 	"$PROG" cleanup -c "$CONF" >/dev/null 2>&1
+}
+
+# reboot / power off: log out from the VPN server, but leave the kill switch
+# in place, the LAN is still up for a few seconds (see shuttingDown in Go)
+shutdown() {
+	mkdir -p /var/run/kmvpn
+	touch /var/run/kmvpn/shutdown
+	stop
 }
 
 service_triggers() {
