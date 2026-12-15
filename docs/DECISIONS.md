@@ -86,7 +86,7 @@
 
 ### 待辦（依建議順序）
 
-1. [ ] **發新版本**：上面的 PR 合併後打 tag（例如 v0.4.0），讓 NTP、ClientType 7、kill switch、feed 都進到正式套件。tag 要在使用者的 Mac 上推（cloud 不能推 tag）。
+1. [ ] 發新版本：使用者看完、合併上面的 PR 後，再決定何時打 tag（tag 要在使用者的 Mac 上推，cloud 不能推 tag）。
 2. [ ] **大陸 IP 清單線上更新**（預估 Claude 約半天到一天，之後要在路由器上測）。內建清單是 2026-10-21 產生的，之後就沒更新。
    - App 的做法（km-android `KmApplicationModel.initIPTable` → `RouteTableManager.processRemoteWebData`）：每次啟動先抓 `https://ftp.apnic.net/apnic/stats/apnic/delegated-apnic-latest.md5`，跟上次的 md5 不同才下載 `delegated-apnic-latest`（幾 MB），取出 `apnic|CN|ipv4` 的行，換算成 CIDR 存起來；下載失敗就用 App 內建的 `cn_ip.txt`。
    - 路由器版規劃：`kmvpn cnip update` 指令＋kmvpn 執行中每天自動檢查一次；邊下載邊解析（不把整個檔案放進記憶體）；結果至少要有幾千筆才採用；只有清單內容真的變了才寫入 `/etc/kmvpn/cn_ip.txt`（減少快閃記憶體寫入），沒有這個檔就用套件內建的 `/usr/share/kmvpn/cn_ip.txt`。
@@ -97,14 +97,13 @@
    - 下拉選單是瀏覽器原生的 `<select>`，選項裡放不了圖片，國旗只能放在狀態區或改用自訂選單（較新的 LuCI 有 `RichListValue` 可參考）。
    - 英文名稱：依 LuCI 介面語言顯示 `LineName` 或 `LineNameEN`（伺服器的 `ServerName`／`ServerNameEN` 也一樣）。
 4. [ ] **LuCI 切換語言**（預估約 1 天）。目前頁面文字都直接寫成中文。要改成 LuCI 標準的多語系：文字包進 `_()`，提供 `zh_Hant` 與英文的 `.po` 翻譯檔，編譯成 `.lmo`（OpenWrt 的 `po2lmo` 工具；我們不用 SDK 打包，所以要在 CI 用 SDK 編，或寫一個小工具）。語言跟著 LuCI「系統 → 語言」設定切換，不在我們的頁面另設開關。API 語言（`lang`）維持獨立設定。
-5. [ ] **把 apk 簽章私鑰移出 repo**：`key/km-openwrt.key`（2026-11-25 commit）就是 CI 用的 `APK_SIGN_KEY`，與 release 的 `km-openwrt.pem` 成對。repo 是 private，但任何能讀 repo 的人（或外洩的 token）都能簽出路由器會信任的套件；feed 上線後路由器會自動升級，風險更高。建議刪掉這個檔案並加進 `.gitignore`，私鑰另外保存（例如密碼管理器）。要徹底處理就換一把新金鑰，但每台路由器都要重裝新的 `.pem`。
-6. [ ] **實體路由器完整測試**（建議 MT7981 機型，例如 GL.iNet MT3000）：LAN 裝置經 NAT 走 VPN（虛擬機只測了路由器本身的流量）、kill switch、NTP 直連、DNS 分流。使用者的測試機每天要關機，長時間測試改成每天 8–10 小時分段做（PR #7）。
-7. [ ] **伺服器要求換線**：用真實帳號觸發 `SHOULD_CHANGE_SERVER`，確認會自動換到別的伺服器（登入、資料轉送已在 2026-10-21 測過）。
-8. [ ] **MIPS 機型實測**：目前只在 ARM64 虛擬機測過，`mips`／`mipsel` 套件只有編譯，沒在真的 MIPS 路由器跑過（記憶體用量、效能）。
-9. [ ] **自訂分流規則**：讓使用者在 LuCI 指定某些網域／IP 一定走 VPN 或一定直連（智能模式補強）。
-10. [ ] **LuCI 狀態區加強**：連線時間、上下行流量（`status.json` 已有 `since`、`rx_bytes`、`tx_bytes`、`reconnects`，只差顯示）、大陸 IP 清單版本。
-11. [ ] 確定目標機型；若有低階機（≤16MB flash / ≤64MB RAM）需求，評估改寫成 C，或用 UPX 壓縮 Go 執行檔。
-12. [ ] 加上 OpenWrt SDK 用的 `Makefile`（golang-package.mk），讓套件可以進正式 feed、對應精確的 Architecture（自建 feed 做好後優先度低）。
+5. [ ] **實體路由器完整測試**（建議 MT7981 機型，例如 GL.iNet MT3000）：LAN 裝置經 NAT 走 VPN（虛擬機只測了路由器本身的流量）、kill switch、NTP 直連、DNS 分流。使用者的測試機每天要關機，長時間測試改成每天 8–10 小時分段做（PR #7）。
+6. [ ] **伺服器要求換線**：用真實帳號觸發 `SHOULD_CHANGE_SERVER`，確認會自動換到別的伺服器（登入、資料轉送已在 2026-10-21 測過）。
+7. [ ] **MIPS 機型實測**：目前只在 ARM64 虛擬機測過，`mips`／`mipsel` 套件只有編譯，沒在真的 MIPS 路由器跑過（記憶體用量、效能）。
+8. [ ] **自訂分流規則**：讓使用者在 LuCI 指定某些網域／IP 一定走 VPN 或一定直連（智能模式補強）。
+9. [ ] **LuCI 狀態區加強**：連線時間、上下行流量（`status.json` 已有 `since`、`rx_bytes`、`tx_bytes`、`reconnects`，只差顯示）、大陸 IP 清單版本。
+10. [ ] 確定目標機型；若有低階機（≤16MB flash / ≤64MB RAM）需求，評估改寫成 C，或用 UPX 壓縮 Go 執行檔。
+11. [ ] 加上 OpenWrt SDK 用的 `Makefile`（golang-package.mk），讓套件可以進正式 feed、對應精確的 Architecture（自建 feed 做好後優先度低）。
 
 ### 不做
 
