@@ -3,6 +3,8 @@
 if [ -f /etc/uci-defaults/90-kmvpn ]; then
 	( . /etc/uci-defaults/90-kmvpn ) && rm -f /etc/uci-defaults/90-kmvpn
 fi
+# disable first: drops the start link of an older version (S95kmvpn)
+/etc/init.d/kmvpn disable
 /etc/init.d/kmvpn enable
 /etc/init.d/kmvpn restart >/dev/null 2>&1
 exit 0

@@ -67,6 +67,7 @@ func (c *Client) applyCN(l *cnip.List) {
 	if c.dns != nil {
 		c.dns.SetCN(l)
 	}
+	c.updateGuardCN(l)
 	if c.up == nil || c.cfg.Mode != "smart" || old == nil {
 		return
 	}

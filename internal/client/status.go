@@ -42,6 +42,12 @@ type Status struct {
 	ServerPort int    `json:"server_port,omitempty"`
 	Goroutines int    `json:"goroutines"`
 	HeapKB     uint64 `json:"heap_kb"`
+
+	Mode        string `json:"mode,omitempty"`
+	KillSwitch  bool   `json:"kill_switch"`  // kill switch installed
+	DNSRedirect bool   `json:"dns_redirect"` // LAN DNS redirect installed
+	// KillSwitchPaused: lifted because of an account error
+	KillSwitchPaused bool `json:"kill_switch_paused,omitempty"`
 }
 
 // heapKB is the live Go heap. runtime/metrics doesn't stop the world, unlike

@@ -126,6 +126,118 @@ ntpd -n -q -N -p pool.ntp.org       # 立刻校時一次，看到 "ntpd: setting
 
 `ip rule` 指令是 OpenWrt 的 `ip-full` 套件才有；沒有也沒關係，看 `nft` 與 `logread` 兩項即可。取消打勾按 Save & Apply 後，上面三項都會消失，校時封包改走 VPN。停止 VPN 時也會全部清掉。
 
+### 確認 kill switch（斷線時擋住流量，預設開啟）
+
+**Kill switch 是什麼**：VPN 斷線、重新連線，或帳號出錯（到期、裝置數滿）的期間，區網裝置「本來該走 VPN 的流量」會被路由器擋下，而不是偷偷改走原本的網路（電信業者的線路）。
+
+- 全域模式：區網裝置的對外流量全部擋住（看起來就是「暫時沒網路」），VPN 一連上自動恢復。
+- 智能模式：只擋大陸 IP，其他網站本來就直連，不受影響。
+- 不擋的：路由器自己的連線（登入 VPN、校時）、區網內部與私有位址（例如光世代數據機 192.168.1.254）、NTP 校時（「NTP 校時不走 VPN」打勾時）。
+- 斷線期間 DNS 不會改回電信業者的 DNS：路由器的 DNS 一直指向 kmvpn，VPN 沒連上時改問「境外 DNS」（預設 8.8.8.8）。
+- 什麼時候解除：在 LuCI 取消「啟用」並 Save & Apply（VPN 停止），或取消「Kill switch」選項。
+
+LuCI 上方的「連線狀態」會多一行 **Kill switch**：連線中顯示「待命」，沒連上時顯示橘色的「封鎖中」。
+
+雲端已用 Linux 網路命名空間（network namespace，可以想成在一台電腦裡隔出好幾台虛擬的電腦和網路線）把規則實際跑過一次，結果全部符合預期（`sudo scripts/test-guard-netns.sh <kmvpn>`，CI 每次都會跑）。下面是在虛擬機與實體路由器上的確認方式。
+
+#### 在虛擬機測（搭配模擬伺服器）
+
+虛擬機只有一張網卡，沒有「區網裝置」，所以先在虛擬機裡用網路命名空間做一台假的電腦 `pc`（IP 192.168.77.2），讓它經過路由器上網。以下整段貼進 `scripts/vm.sh ssh 25`（24 版把第一行換成 `opkg update && opkg install ip-full kmod-veth`）：
+
+```sh
+apk update && apk add ip-full kmod-veth
+ip netns add pc
+ip link add veth-pc type veth peer name eth0 netns pc
+ip addr add 192.168.77.1/24 dev veth-pc && ip link set veth-pc up
+ip netns exec pc sh -c 'ip link set lo up; ip addr add 192.168.77.2/24 dev eth0; ip link set eth0 up; ip route add default via 192.168.77.1'
+# 把 veth-pc 加進防火牆的 lan 區域（等於把這台假電腦接在 LAN 埠上）
+uci add_list firewall.@zone[0].device='veth-pc' && uci commit firewall && /etc/init.d/firewall reload
+# 虛擬機的「區網」其實也是它的上網線，假電腦出去要另外做 NAT
+nft add table ip pctest
+nft add chain ip pctest post '{ type nat hook postrouting priority srcnat; }'
+nft add rule ip pctest post ip saddr 192.168.77.0/24 oifname br-lan masquerade
+/etc/init.d/kmvpn restart
+```
+
+接著（模式選全域，模擬伺服器開著，狀態是「已連線」）：
+
+```sh
+kmvpn status | grep kill_switch            # "kill_switch": true
+nft list table ip kmvpn_guard              # 看得到 chain forward 與 "kill switch" 兩條 reject
+ip netns exec pc ping -c 3 8.8.8.8         # 有回應：假電腦經過 VPN（模擬伺服器只回 ping）
+```
+
+在 Mac 上模擬伺服器的視窗按 `Ctrl+C` 關掉它，等約 15 秒（狀態變「重新連線中」），再：
+
+```sh
+ip netns exec pc ping -c 3 8.8.8.8         # 失敗，訊息是 "Packet filtered" 或 "Destination Net Prohibited" → 被 kill switch 擋下
+ping -c 3 8.8.8.8                          # 路由器自己仍然通（不擋路由器自己的連線）
+nft list table ip kmvpn_guard | grep counter   # reject 規則的 packets 數字變大
+cat /tmp/dnsmasq.d/kmvpn.conf              # 仍然是 server=127.0.0.1#53535：DNS 沒有改回電信業者的
+```
+
+重新執行 `go run ./tools/mockserver`，連回來後 `ip netns exec pc ping -c 3 8.8.8.8` 又會通。
+
+再試三種情況：
+
+- **帳號錯誤會解除封鎖（比照 App）**：模擬伺服器把帳號 `999` 當成「免費模式已到期」。帳號改成 `999`，Save & Apply。幾秒後狀態變「已停止（錯誤）」、訊息是「帳號無法使用：免費模式已到期」，Kill switch 顯示「已暫停」；這時 `nft list table ip kmvpn_guard` 裡沒有 "kill switch" 規則，`ip netns exec pc ping -c 3 8.8.8.8` 會通（改走一般網路）。帳號改回 `123` 再 Save & Apply，連上後 Kill switch 又變「待命」。
+
+- 模式改**智能**、Save & Apply，關掉模擬伺服器：`ip netns exec pc ping -c 3 1.0.1.1`（大陸 IP）失敗，`ip netns exec pc ping -c 3 8.8.8.8`（國外 IP）可以通。
+- 取消 **Kill switch**、Save & Apply，關掉模擬伺服器：`ip netns exec pc ping -c 3 8.8.8.8` 會通（改走原本網路，這就是以前的行為），`nft list table ip kmvpn_guard` 顯示找不到表格。
+
+測完把假電腦拆掉（或直接 `scripts/vm.sh reset 25`）：
+
+```sh
+ip netns del pc; ip link del veth-pc 2>/dev/null; nft delete table ip pctest
+uci del_list firewall.@zone[0].device='veth-pc' && uci commit firewall && /etc/init.d/firewall reload
+```
+
+#### 在實體路由器測（真實帳號）
+
+用一支連路由器 Wi-Fi 的手機，加上 SSH。先讓 VPN 連上，記下伺服器 IP：
+
+```sh
+logread -e kmvpn | grep 'login ok' | tail -1     # 例如 [udp 1.2.3.4:5000] login ok ...
+```
+
+用防火牆暫時擋掉這台伺服器，製造斷線（把 1.2.3.4 換成上面看到的 IP；有多台伺服器的線路會改連別台，可以都擋）：
+
+```sh
+nft add table ip kmtest
+nft add chain ip kmtest out '{ type filter hook output priority 0; }'
+nft add rule ip kmtest out ip daddr 1.2.3.4 drop
+```
+
+約 15 秒後 LuCI 狀態變「重新連線中」、Kill switch 顯示「封鎖中」。這時：
+
+- 全域模式：手機開任何網站都打不開。
+- 智能模式：手機開百度、bilibili 打不開；Google、YouTube 正常。
+
+恢復：`nft delete table ip kmtest`，幾秒後自動連回，手機恢復正常。
+
+#### 強制區網 DNS（預設關閉）
+
+有些裝置會自己指定 DNS（例如手機手動設成 8.8.8.8、部分電視盒寫死在系統裡），它們的 DNS 查詢不經過路由器，就不會照 VPN／分流 DNS 走。在 LuCI 基本設定勾選「強制區網 DNS」後，區網裝置送往外部 DNS（53 埠）的查詢都會改由路由器回答。
+
+虛擬機上確認（沿用上面的假電腦 `pc`）：
+
+```sh
+ip netns exec pc nslookup baidu.com 8.8.8.8         # 看起來是 8.8.8.8 回答，其實是路由器
+nft list table ip kmvpn_guard | grep 'dns redirect' # counter 的 packets 數字變大
+```
+
+限制：加密 DNS（DoH、DoT，例如 Chrome 的「安全 DNS」、Android 的「私人 DNS」）攔不到，需要在裝置上關閉。區網內部的 DNS（例如自架的 Pi-hole 在 192.168.x.x）不受影響。
+
+#### 有問題時
+
+```sh
+kmvpn rules                       # 印出 kmvpn 會套用的規則（不會真的套用）
+nft list table ip kmvpn_guard     # 目前實際生效的規則
+kmvpn cleanup                     # 手動清除 kmvpn 的防火牆規則與 DNS 設定（停止服務時會自動做）
+```
+
+IPv6 不在 kill switch 的範圍內（目前整個 VPN 只處理 IPv4）。
+
 ### 確認大陸 IP 清單線上更新（智能模式）
 
 智能模式下，kmvpn 啟動約 2 分鐘後會去 APNIC 檢查一次，之後每天一次。SSH 進路由器：

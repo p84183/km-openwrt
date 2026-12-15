@@ -1,7 +1,11 @@
 #!/bin/sh
-# Called by kmvpn with "up" or "down".
-# Env: DEVICE TUNNEL_IP DNS DNS_SERVER GATEWAY SERVER_IP MODE
-# DNS_SERVER (dnsmasq syntax, may be empty) is where dnsmasq should forward to.
+# Called by kmvpn:
+#   up | down  the tunnel came up / went down
+#              Env: DEVICE TUNNEL_IP DNS DNS_SERVER GATEWAY SERVER_IP MODE
+#   dns        point dnsmasq at DNS_SERVER (dnsmasq syntax, e.g. 127.0.0.1#53535);
+#              an empty DNS_SERVER restores the normal upstream (ISP) DNS.
+#              With the kill switch kmvpn sets it once at start and clears it
+#              at stop, so reconnecting never falls back to the ISP's DNS.
 
 DNSMASQ_SNIPPET=kmvpn.conf
 
@@ -12,20 +16,30 @@ dnsmasq_dirs() {
 case "$1" in
 up)
 	logger -t kmvpn "up: $DEVICE ip=$TUNNEL_IP dns=$DNS dns_server=$DNS_SERVER mode=$MODE"
-	if [ -n "$DNS_SERVER" ]; then
-		for d in $(dnsmasq_dirs); do
-			printf 'server=%s\nno-resolv\n' "$DNS_SERVER" > "$d/$DNSMASQ_SNIPPET"
-		done
-		/etc/init.d/dnsmasq restart >/dev/null 2>&1
-	fi
 	;;
 down)
 	logger -t kmvpn "down: $DEVICE"
+	;;
+dns)
 	changed=0
+	want=""
+	[ -n "$DNS_SERVER" ] && want=$(printf 'server=%s\nno-resolv' "$DNS_SERVER")
 	for d in $(dnsmasq_dirs); do
-		[ -f "$d/$DNSMASQ_SNIPPET" ] && rm -f "$d/$DNSMASQ_SNIPPET" && changed=1
+		f="$d/$DNSMASQ_SNIPPET"
+		if [ -n "$want" ]; then
+			# rewrite (and restart dnsmasq) only when it changes
+			[ "$(cat "$f" 2>/dev/null)" = "$want" ] && continue
+			printf '%s\n' "$want" > "$f"
+			changed=1
+		elif [ -f "$f" ]; then
+			rm -f "$f"
+			changed=1
+		fi
 	done
-	[ "$changed" = 1 ] && /etc/init.d/dnsmasq restart >/dev/null 2>&1
+	if [ "$changed" = 1 ]; then
+		logger -t kmvpn "dnsmasq -> ${DNS_SERVER:-normal upstream DNS}"
+		/etc/init.d/dnsmasq restart >/dev/null 2>&1
+	fi
 	;;
 esac
 exit 0

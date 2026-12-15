@@ -27,6 +27,8 @@ func usage() {
   kmvpn lines  [-c config.json] [-o file]
                                   取得最新線路清單（JSON），內容有變才寫入快取 /etc/kmvpn/lines.json（或 -o 指定的檔案）
   kmvpn status [-c config.json]   顯示目前狀態（JSON）
+  kmvpn rules  [-c config.json]   顯示 kill switch／強制區網 DNS 的 nftables 規則（不會套用）
+  kmvpn cleanup [-c config.json]  清除 kmvpn 留下的防火牆規則與 DNS 設定（停止服務時自動執行）
   kmvpn cnip update [-c config.json]
                                   立即檢查並更新大陸 IP 清單（APNIC），有變更就通知執行中的 kmvpn
   kmvpn cnip status [-c config.json]
@@ -105,6 +107,25 @@ func main() {
 			return
 		}
 		fmt.Println(string(b))
+	case "rules":
+		cfg, err := client.LoadConfig(*cfgPath)
+		if cfg == nil {
+			fmt.Fprintf(os.Stderr, "設定錯誤: %v\n", err)
+			os.Exit(1)
+		}
+		r, err := client.GuardRuleset(cfg)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "%v\n", err)
+			os.Exit(1)
+		}
+		fmt.Print(r)
+	case "cleanup":
+		cfg, err := client.LoadConfig(*cfgPath)
+		if cfg == nil {
+			log.Printf("cleanup: %v (using defaults)", err)
+			cfg = client.DefaultConfig()
+		}
+		client.Cleanup(cfg)
 	case "cnip":
 		cnipCmd(sub, client.LoadConfigLoose(*cfgPath))
 	case "version":

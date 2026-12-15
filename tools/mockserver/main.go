@@ -70,7 +70,11 @@ func main() {
 			if r.URL.Query().Get("LineServerId") == "72" {
 				proto = "tcp"
 			}
-			fmt.Fprintf(w, `{"Status":1,"Msg":"","Data":{"Code":3,"Value":0,"MemberIP":"1.2.3.4","Timeout":1000,"TryTimes":3,"ServerPriority":0,"Servers":[{"LineServerId":71,"ServerName":"測試伺服器","ServerIP":"10.0.2.2","UdpPort":18443,"TcpPort":18444,"ProtocolPriority":"%s"}]}}`, proto)
+			code := 3 // premium
+			if r.URL.Query().Get("Account") == "999" {
+				code = 7 // account 999: free mode expired, to test account errors
+			}
+			fmt.Fprintf(w, `{"Status":1,"Msg":"","Data":{"Code":%d,"Value":0,"MemberIP":"1.2.3.4","Timeout":1000,"TryTimes":3,"ServerPriority":0,"Servers":[{"LineServerId":71,"ServerName":"測試伺服器","ServerIP":"10.0.2.2","UdpPort":18443,"TcpPort":18444,"ProtocolPriority":"%s"}]}}`, code, proto)
 		default:
 			fmt.Fprint(w, `{"Status":0,"Msg":"unknown","Data":null}`)
 		}

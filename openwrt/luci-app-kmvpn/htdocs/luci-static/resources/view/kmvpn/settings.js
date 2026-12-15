@@ -128,6 +128,19 @@ function renderStatus(node, st, lines) {
 		if (st.since) rows.push([_('Connected since'), new Date(st.since * 1000).toLocaleString()]);
 	}
 	if (st.reconnects) rows.push([_('Reconnects'), st.reconnects]);
+	if (st.kill_switch_paused)
+		rows.push([_('Kill switch'), E('strong', {}, st.state == 'error'
+			? _('Paused: account problem (see the message above). The VPN is stopped and LAN devices use the normal network for now. It reconnects and turns the kill switch back on by itself once the account works (tried every 10 minutes; Save & Apply after fixing the settings retries at once).')
+			: _('Paused: the VPN has not connected since it started (see the message above). LAN devices use the normal network for now. It keeps retrying and turns the kill switch back on once connected.'))]);
+	else if (st.kill_switch) {
+		if (st.state == 'connected')
+			rows.push([_('Kill switch'), _('Standing by (blocks LAN traffic if the VPN drops)')]);
+		else
+			rows.push([_('Kill switch'), E('strong', { 'style': 'color:#c60' }, st.mode == 'smart'
+				? _('Blocking: LAN devices cannot reach mainland sites until the VPN is back')
+				: _('Blocking: LAN devices have no internet until the VPN is back'))]);
+	}
+	if (st.dns_redirect) rows.push([_('Force LAN DNS'), _('On')]);
 
 	dom.content(node, E('table', { 'class': 'table' }, rows.map(function(r) {
 		return E('tr', { 'class': 'tr' }, [
@@ -262,6 +275,16 @@ return view.extend({
 		o.default = '1';
 		o.rmempty = false;
 
+		o = s.taboption('basic', form.Flag, 'kill_switch', _('Kill switch (block when disconnected)'),
+			_('While the VPN is disconnected or reconnecting, LAN traffic that should use the VPN is blocked instead of silently going through the normal network (global mode: all traffic; smart mode: mainland sites only). DNS does not fall back to the ISP DNS either. The router\'s own connections (VPN login, time sync) are not affected. Like the app, account problems and a VPN that never connects lift the block. Unticking "Enable" above also lifts it.'));
+		o.default = '1';
+		o.rmempty = false;
+
+		o = s.taboption('basic', form.Flag, 'dns_redirect', _('Force LAN DNS'),
+			_('Some phones and TV boxes use their own DNS (e.g. 8.8.8.8) and so skip the VPN / split DNS. When on, DNS queries (port 53) from LAN devices to outside servers are answered by the router. Encrypted DNS (DoH, DoT) cannot be redirected.'));
+		o.default = '0';
+		o.rmempty = false;
+
 		o = s.taboption('advanced', form.ListValue, 'dns', _('DNS'),
 			_('Normally keep "Automatic": like the app, DNS follows the mode. Smart mode needs split DNS: mainland sites must use the VPN DNS to get mainland IPs (and go through the VPN), other sites use the foreign DNS to avoid poisoned answers.'));
 		o.value('auto', _('Automatic (split in smart mode, VPN DNS in global mode)'));
@@ -269,7 +292,13 @@ return view.extend({
 		o.value('vpn', _('Always the VPN DNS'));
 		o.value('none', _('Do not change the router DNS'));
 
-		o = s.taboption('advanced', form.Value, 'foreign_dns', _('Foreign DNS'), _('With split DNS, non-mainland names are resolved by this server (through the normal network).'));
+		o = s.taboption('advanced', form.Flag, 'block_on_crash', _('Keep blocking if kmvpn crashes'),
+			_('If kmvpn exits unexpectedly, the system restarts it after about 5 seconds. Ticked: the kill switch keeps blocking meanwhile. Unticked: like the app, nothing is blocked meanwhile and traffic uses the normal network. Only matters with the kill switch on.'));
+		o.default = '1';
+		o.rmempty = false;
+		o.depends('kill_switch', '1');
+
+		o = s.taboption('advanced', form.Value, 'foreign_dns', _('Foreign DNS'), _('With split DNS, non-mainland names are resolved by this server (through the normal network). With the kill switch, all DNS queries go here while the VPN is disconnected, never to the ISP DNS.'));
 		o.datatype = 'ip4addr';
 		o.placeholder = '8.8.8.8';
 

@@ -20,6 +20,16 @@ config kmvpn 'main'
 	# NTP（校時，UDP 123）不走 VPN，路由器本身與區網裝置都直接走原本的網路。
 	# 路由器通常沒有電池時鐘，時間錯了 VPN 登入（HTTPS）會失敗，所以預設開啟。
 	option ntp_direct '1'
+	# Kill switch：VPN 斷線、重新連線、或帳號出錯時，區網裝置「該走 VPN 的流量」一律擋下，
+	# 不會改走原本的網路。全域模式 = 擋住所有對外流量；智能模式 = 只擋大陸 IP（其他本來就直連）。
+	# 路由器自己的連線（登入 VPN、校時）不受影響。DNS 也不會在斷線時改回 ISP 的 DNS。
+	# 取消「啟用」（停止 VPN）時會解除。
+	option kill_switch '1'
+	# kmvpn 意外結束（當掉）到自動重啟（約 5 秒）之間：1 = 繼續擋住；0 = 比照 App，暫時不擋
+	option block_on_crash '1'
+	# 強制區網 DNS：區網裝置自己指定的 DNS（例如手機設成 8.8.8.8）一律改由路由器回答，
+	# 讓這些裝置也照 VPN／分流 DNS 走。不影響 DoH／DoT（加密 DNS）。
+	option dns_redirect '0'
 	# 大陸 IP 清單線上更新（同 App）：每天檢查 APNIC，有變才下載，存到 /etc/kmvpn/cn_ip.txt
 	option cn_update '1'
 	# 進階
