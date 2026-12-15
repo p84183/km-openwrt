@@ -21,6 +21,10 @@ import (
 // KmModel.getIpTable); its checksum is at DefaultURL + ".md5".
 const DefaultURL = "https://ftp.apnic.net/apnic/stats/apnic/delegated-apnic-latest"
 
+// UserAgent identifies kmvpn to APNIC, which answers Go's default
+// "Go-http-client/1.1" with HTTP 429 for the full file.
+var UserAgent = "kmvpn"
+
 // MinNets rejects obviously broken downloads (the list has ~8800 networks).
 const MinNets = 3000
 
@@ -140,6 +144,7 @@ func (u *Updater) get(ctx context.Context, url string) (*http.Response, error) {
 		cancel()
 		return nil, err
 	}
+	req.Header.Set("User-Agent", UserAgent)
 	resp, err := u.client().Do(req)
 	if err != nil {
 		cancel()

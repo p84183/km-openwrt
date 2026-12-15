@@ -17,7 +17,9 @@ func testClient() *Client {
 	cfg := &Config{Account: 42, Token: "tok"}
 	cfg.setDefaults()
 	cfg.StateDir = "/tmp/kmvpn-test"
-	return New(cfg)
+	c := New(cfg)
+	c.dnsWait = 0 // no dnsmasq here
+	return c
 }
 
 func TestCandidatesOrder(t *testing.T) {

@@ -231,10 +231,10 @@ func guardDown() {
 // Cleanup removes everything a (crashed) kmvpn may have left behind:
 // firewall tables, policy rules and the dnsmasq redirection.
 func Cleanup(cfg *Config) {
-	guardDown()
 	ntpBypassDown()
 	c := &Client{cfg: cfg}
-	c.setDNS("")
+	c.setDNS("") // before guardDown, see Run
+	guardDown()
 }
 
 // On "/etc/init.d/kmvpn restart" the new kmvpn can start before the old one

@@ -67,6 +67,7 @@ jobs:
           umask 077
           printf '%s\n' "$OPKG_SIGN_KEY_USIGN" > "$RUNNER_TEMP/opkg-sign.key"
           echo "OPKG_SIGN_KEY=$RUNNER_TEMP/opkg-sign.key" >> "$GITHUB_ENV"
+      - run: command -v fakeroot >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq fakeroot; } # for mkapk.sh
       - run: ./build.sh
       - name: Assemble the package feed
         run: scripts/mkfeed.sh
@@ -76,6 +77,13 @@ jobs:
           mkdir -p "$RUNNER_TEMP/keys"
           cp dist/km-openwrt.pem "$RUNNER_TEMP/keys/"
           for f in dist/*.apk; do "$APK" --keys-dir "$RUNNER_TEMP/keys" verify "$f"; done
+      - name: Check that the files in the .apk packages belong to root
+        run: |
+          for f in dist/*.apk; do
+            "$APK" adbdump "$f" > "$RUNNER_TEMP/pkg.txt"
+            grep -q 'user: root' "$RUNNER_TEMP/pkg.txt"
+            if grep -E '(user|group): ' "$RUNNER_TEMP/pkg.txt" | grep -v ': root$'; then echo "::error::$f: files not owned by root"; exit 1; fi
+          done
       - name: Check that apk can read the feed index
         if: env.APK_SIGN_KEY != ''
         run: |
