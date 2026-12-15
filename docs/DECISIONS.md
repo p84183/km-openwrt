@@ -33,9 +33,9 @@
 
 ### D4. 路由器的行為對齊 App
 
-- 預設以 OpenWrt（ClientType=7，伺服器 2026-12 新增的路由器專屬類型）身分登入，可在 LuCI 進階設定改。原本預設是 Android（2）；升級時若設定仍是 2 會自動改成 7。
-- 升級時 2→7 的自動轉換只做一次（UCI `client_type_migrated`）；原本每次升級都會改掉使用者自己選的 2。
-- **實測（2026-12-15）**：UZ801（OpenWrt 25.12，aarch64）用真實帳號連正式伺服器，ClientType 7 的 API 登入和 CheckAvailable 都成功；但深圳（47.86.31.43）、香港（47.83.213.154）兩台 VPN 伺服器的 UDP、TCP LOGIN 都回「帳號或 token 錯誤」（result 2）。同一帳號改成 2（Android）立即成功。預設值暫時維持 7，伺服器端支援前不適合發新版，等使用者決定。
+- 預設以 Android（ClientType=2）身分登入，跟 v0.3.3 一樣，可在 LuCI 進階設定改。PR #5 曾改成 OpenWrt 專屬的 7（沒有發版），實測 VPN 伺服器不接受，使用者 2026-12-15 決定先改回 2。
+- 升級不再改動使用者的 `client_type`（拿掉自動轉換）。裝過 main 測試版、設定已變成 7 的路由器要自己改回 2。
+- **實測（2026-12-15）**：UZ801（OpenWrt 25.12，aarch64）用真實帳號連正式伺服器，ClientType 7 的 API 登入和 CheckAvailable 都成功；但深圳（47.86.31.43）、香港（47.83.213.154）兩台 VPN 伺服器的 UDP、TCP LOGIN 都回「帳號或 token 錯誤」（result 2）。同一帳號改成 2（Android）立即成功。TCP 那次因程式錯誤送出空的 token（已修），所以只有 UDP 的結果能確定是類型被拒。伺服器支援後再考慮改成 7。
 - 帳號用「帳號 + 密碼」（呼叫 `/Member/Login` 換 token），或直接填 token。
 - 兩種模式：全域、智能（只有中國大陸 IP 走 VPN）。
 - 大陸 IP 清單用 `scripts/gen-cn-ip.sh` 從 APNIC 公開資料產生，不直接複製 App 內的檔案。
@@ -158,20 +158,20 @@
 - [x] OpenWrt 25.12 改用 apk：CI 用官方 SDK 裡的 `apk mkpkg` 產生 `.apk`（`scripts/mkapk.sh`）。
 - [x] apk 套件簽章（PR #2，v0.3.3 起）：路由器裝一次 `km-openwrt.pem` 後就不用 `--allow-untrusted`。
 - [x] NTP 校時不走 VPN（PR #4，見 D4c）。
-- [x] 路由器改用專屬 ClientType 7（PR #5，見 D4）。
+- [x] ClientType 7（PR #5）改回 2（PR #14，見 D4）。
 - [x] CI 改用 Node 24 版 Actions、artifact 只留 3 天（PR #3、#6）。
 - [x] 穩定度測試腳本（PR #7，`scripts/soak.sh`、`scripts/soak-report.py`，步驟見 TESTING.md「D. 穩定度測試」）。實際跑測要等實體路由器（見下方「實體路由器完整測試」）。
 - [x] 大陸 IP 清單線上更新（見 D4e）。待在虛擬機與實體路由器照 TESTING.md「確認大陸 IP 清單線上更新」實測。
-- [x] LuCI 線路選單比照 App（預設值＋快取＋背景更新）、國旗、英文名稱、中英切換，DNS 移到進階（見 D4f）。待在虛擬機與實體路由器的 LuCI 照 TESTING.md「確認 LuCI 線路選單與語言」實際看過。
+- [x] LuCI 線路選單比照 App（預設值＋快取＋背景更新）、國旗、英文名稱、中英切換，DNS 移到進階（見 D4f）。已在 UZ801 的 LuCI 看過：選單國旗、中英切換都正常。
 
 - [x] Kill switch 與強制區網 DNS（PR #8，見 D4d），已在 UZ801 實測。
 - [x] 自建私有更新來源 feed 與 `kmvpn-upgrade`（PR #9，見 D6 與 FEED.md）。使用者還要自己建 `p84183/km-openwrt-feed`、設定 `OPKG_SIGN_KEY`、`FEED_DEPLOY_KEY` 兩個 secret。
 
 ### 待辦（依建議順序）
 
-1. [ ] 確認 VPN 伺服器何時支援 ClientType 7，或決定預設改回 2。
+1. [ ] VPN 伺服器支援 ClientType 7 後，再決定要不要把預設改成 7。
 2. [ ] 發新版本：使用者看完後再決定何時打 tag（tag 要在使用者的 Mac 上推，cloud 不能推 tag）。
-3. [ ] **實體路由器完整測試**：UZ801 已測過區網 NAT、kill switch、NTP 直連、DNS 分流、IPv6 阻擋、開機與關機阻擋、清單更新、強制區網 DNS；還沒測長時間穩定度（`scripts/soak.sh`，每天 8–10 小時、連續 3–5 天）、LuCI 語言切換。也建議再測一台 MT7981 機型，例如 GL.iNet MT3000。
+3. [ ] **實體路由器完整測試**：UZ801 已測過區網 NAT、kill switch、NTP 直連、DNS 分流、IPv6 阻擋、開機與關機阻擋、清單更新、強制區網 DNS；還沒測長時間穩定度（`scripts/soak.sh`，每天 8–10 小時、連續 3–5 天）。也建議再測一台 MT7981 機型，例如 GL.iNet MT3000。
 4. [ ] **伺服器要求換線**：用真實帳號觸發 `SHOULD_CHANGE_SERVER`，確認會自動換到別的伺服器（登入、資料轉送已在 2026-10-21 測過）。
 5. [ ] **MIPS 機型實測**：目前只在 ARM64 虛擬機測過，`mips`／`mipsel` 套件只有編譯，沒在真的 MIPS 路由器跑過（記憶體用量、效能）。
 6. [ ] **自訂分流規則**：讓使用者在 LuCI 指定某些網域／IP 一定走 VPN 或一定直連（智能模式補強）。

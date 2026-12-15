@@ -315,8 +315,8 @@ return view.extend({
 		o.value('tcp', 'TCP');
 
 		o = s.taboption('advanced', form.ListValue, 'client_type', _('Client type'), _('The device type reported to the server at login; it counts towards simultaneous devices.'));
-		o.value('7', _('OpenWrt (recommended)'));
-		o.value('2', 'Android');
+		o.value('2', _('Android (recommended)'));
+		o.value('7', _('OpenWrt (not accepted by the VPN servers yet)'));
 		o.value('3', 'Android TV');
 		o.value('4', 'iOS');
 		o.value('5', 'Mac');

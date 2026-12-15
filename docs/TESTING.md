@@ -82,7 +82,7 @@ scripts/vm.sh ssh 25 'wget -qO- https://api.ipify.org; echo'
 
 在 LuCI 把「啟用」取消再 Save & Apply，同一個指令應該顯示你家原本的 IP。
 
-注意：路由器會以 OpenWrt 裝置（ClientType=7）的身分登入（可在進階設定改），會佔用帳號 1 個裝置名額。
+注意：路由器會以 Android 裝置（ClientType=2）的身分登入（可在進階設定改），會佔用帳號 1 個裝置名額。
 
 ## C. 實體路由器
 

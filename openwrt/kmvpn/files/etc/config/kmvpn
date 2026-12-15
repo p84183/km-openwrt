@@ -37,7 +37,8 @@ config kmvpn 'main'
 	# 大陸 IP 清單線上更新（同 App）：每天檢查 APNIC，有變才下載，存到 /etc/kmvpn/cn_ip.txt
 	option cn_update '1'
 	# 進階
-	option client_type '7'
+	# 登入時回報的裝置類型：2=Android。7=OpenWrt 專屬，VPN 伺服器還不接受（2026-12-15 實測）
+	option client_type '2'
 	option lang 'zh_tw'
 	option app_version '1.9'
 	# API 網址（預設 https://kmvpn.net）

@@ -126,7 +126,7 @@ func (c *Config) setDefaults() {
 	def(&c.StateDir, "/var/run/kmvpn")
 	def(&c.LinesFile, "/etc/kmvpn/lines.json")
 	if c.ClientType == 0 {
-		c.ClientType = 7 // OpenWrt (server-side type for routers)
+		c.ClientType = 2 // Android; the VPN servers still refuse 7 (OpenWrt)
 	}
 	if len(c.LANDevices) == 0 {
 		c.LANDevices = []string{"br-lan"}

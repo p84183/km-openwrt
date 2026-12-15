@@ -21,7 +21,7 @@ gen_config() {
 	config_get server_id main server_id 0
 	config_get mode main mode global
 	config_get protocol main protocol auto
-	config_get client_type main client_type 7
+	config_get client_type main client_type 2
 	config_get lang main lang zh_tw
 	config_get app_version main app_version 1.9
 	config_get api_url main api_url https://kmvpn.net
