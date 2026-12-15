@@ -17,11 +17,12 @@ KMVPN=$(cd "$(dirname "$KMVPN")" && pwd)/$(basename "$KMVPN")
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 WORK=""
 fail=0
-pids=""
 
 cleanup() {
-	for p in $pids; do kill "$p" 2>/dev/null; done
-	for n in km-lan km-rt km-wan km-vpn; do ip netns del $n 2>/dev/null; done
+	for n in km-lan km-rt km-wan km-vpn; do
+		ip netns pids $n 2>/dev/null | xargs -r kill 2>/dev/null # the UDP servers
+		ip netns del $n 2>/dev/null
+	done
 	[ -z "$WORK" ] || rm -rf "$WORK"
 }
 trap cleanup EXIT
@@ -72,10 +73,10 @@ except OSError as e:
     print("blocked")
 EOF
 for p in 53 123; do
-	nsx km-wan python3 "$WORK/udp.py" 0.0.0.0 $p wan & pids="$pids $!"
-	nsx km-vpn python3 "$WORK/udp.py" 0.0.0.0 $p vpn & pids="$pids $!"
+	nsx km-wan python3 "$WORK/udp.py" 0.0.0.0 $p wan >/dev/null 2>&1 &
+	nsx km-vpn python3 "$WORK/udp.py" 0.0.0.0 $p vpn >/dev/null 2>&1 &
 done
-nsx km-rt python3 "$WORK/udp.py" 10.9.0.1 53 router & pids="$pids $!"
+nsx km-rt python3 "$WORK/udp.py" 10.9.0.1 53 router >/dev/null 2>&1 &
 sleep 1
 
 tunnel_up() { # $1 = global|smart

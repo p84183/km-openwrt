@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
+	"runtime/metrics"
 	"sync"
 	"time"
 )
@@ -34,9 +36,27 @@ type Status struct {
 	TxBytes   uint64 `json:"tx_bytes"`
 	Reconnect int    `json:"reconnects"`
 
+	// For the stability scripts (scripts/soak.sh): which address to block,
+	// and leak indicators that RSS alone can't show.
+	ServerIP   string `json:"server_ip,omitempty"`
+	ServerPort int    `json:"server_port,omitempty"`
+	Goroutines int    `json:"goroutines"`
+	HeapKB     uint64 `json:"heap_kb"`
+
 	Mode        string `json:"mode,omitempty"`
 	KillSwitch  bool   `json:"kill_switch"`  // kill switch installed
 	DNSRedirect bool   `json:"dns_redirect"` // LAN DNS redirect installed
+}
+
+// heapKB is the live Go heap. runtime/metrics doesn't stop the world, unlike
+// runtime.ReadMemStats, so it's fine to call on every status update.
+func heapKB() uint64 {
+	m := []metrics.Sample{{Name: "/memory/classes/heap/objects:bytes"}}
+	metrics.Read(m)
+	if m[0].Value.Kind() != metrics.KindUint64 {
+		return 0
+	}
+	return m[0].Value.Uint64() / 1024
 }
 
 type statusWriter struct {
@@ -55,6 +75,8 @@ func (w *statusWriter) update(f func(*Status)) {
 	defer w.mu.Unlock()
 	f(&w.s)
 	w.s.Updated = time.Now().Unix()
+	w.s.Goroutines = runtime.NumGoroutine()
+	w.s.HeapKB = heapKB()
 	b, _ := json.MarshalIndent(w.s, "", "  ")
 	tmp := w.path + ".tmp"
 	if os.WriteFile(tmp, b, 0o644) == nil {
