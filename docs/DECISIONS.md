@@ -164,14 +164,14 @@
 - [x] 大陸 IP 清單線上更新（見 D4e）。待在虛擬機與實體路由器照 TESTING.md「確認大陸 IP 清單線上更新」實測。
 - [x] LuCI 線路選單比照 App（預設值＋快取＋背景更新）、國旗、英文名稱、中英切換，DNS 移到進階（見 D4f）。待在虛擬機與實體路由器的 LuCI 照 TESTING.md「確認 LuCI 線路選單與語言」實際看過。
 
-- [x] Kill switch 與強制區網 DNS（PR #8，見 D4d），已在 UZ801 實測（強制區網 DNS 還沒測）。
+- [x] Kill switch 與強制區網 DNS（PR #8，見 D4d），已在 UZ801 實測。
 - [x] 自建私有更新來源 feed 與 `kmvpn-upgrade`（PR #9，見 D6 與 FEED.md）。使用者還要自己建 `p84183/km-openwrt-feed`、設定 `OPKG_SIGN_KEY`、`FEED_DEPLOY_KEY` 兩個 secret。
 
 ### 待辦（依建議順序）
 
 1. [ ] 確認 VPN 伺服器何時支援 ClientType 7，或決定預設改回 2。
 2. [ ] 發新版本：使用者看完後再決定何時打 tag（tag 要在使用者的 Mac 上推，cloud 不能推 tag）。
-3. [ ] **實體路由器完整測試**：UZ801 已測過區網 NAT、kill switch、NTP 直連、DNS 分流、IPv6 阻擋、開機與關機阻擋、清單更新；還沒測長時間穩定度（`scripts/soak.sh`，每天 8–10 小時、連續 3–5 天）、強制區網 DNS、LuCI 語言切換。也建議再測一台 MT7981 機型，例如 GL.iNet MT3000。
+3. [ ] **實體路由器完整測試**：UZ801 已測過區網 NAT、kill switch、NTP 直連、DNS 分流、IPv6 阻擋、開機與關機阻擋、清單更新、強制區網 DNS；還沒測長時間穩定度（`scripts/soak.sh`，每天 8–10 小時、連續 3–5 天）、LuCI 語言切換。也建議再測一台 MT7981 機型，例如 GL.iNet MT3000。
 4. [ ] **伺服器要求換線**：用真實帳號觸發 `SHOULD_CHANGE_SERVER`，確認會自動換到別的伺服器（登入、資料轉送已在 2026-10-21 測過）。
 5. [ ] **MIPS 機型實測**：目前只在 ARM64 虛擬機測過，`mips`／`mipsel` 套件只有編譯，沒在真的 MIPS 路由器跑過（記憶體用量、效能）。
 6. [ ] **自訂分流規則**：讓使用者在 LuCI 指定某些網域／IP 一定走 VPN 或一定直連（智能模式補強）。
