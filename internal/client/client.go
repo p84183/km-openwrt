@@ -56,6 +56,10 @@ type Client struct {
 	// dnsmasq points at the forwarder for the whole run (kill switch),
 	// not only while connected
 	dnsPinned bool
+
+	guard    guardOptions // what is installed now
+	wantKS   bool         // kill switch enabled in the config
+	guardSet bool
 }
 
 func New(cfg *Config) *Client {
@@ -73,7 +77,7 @@ func (c *Client) API() *api.Client { return c.api }
 func (c *Client) Run(ctx context.Context) error {
 	c.status.update(func(s *Status) { *s = Status{State: StateStarting, Since: time.Now().Unix()} })
 	defer c.status.update(func(s *Status) {
-		s.State, s.Message, s.KillSwitch, s.DNSRedirect = StateStopped, "", false, false
+		s.State, s.Message, s.KillSwitch, s.DNSRedirect, s.KillSwitchPaused = StateStopped, "", false, false, false
 	})
 
 	if c.cfg.Mode == "smart" || c.cfg.DNSMode() == "split" {
@@ -98,34 +102,20 @@ func (c *Client) Run(ctx context.Context) error {
 	}
 
 	// kill switch / DNS redirect: installed for the whole run, so the LAN
-	// is also covered before the first connection and while reconnecting
+	// is also covered before the first connection and while reconnecting.
+	// An account problem pauses the kill switch (see pauseKillSwitch).
 	c.claimOwner()
-	g := c.guardOptions()
-	if g.KillSwitch || g.DNSRedirect {
-		if err := guardUp(g); err != nil {
-			log.Printf("kill switch / dns redirect NOT active: %v", err)
-			g.KillSwitch, g.DNSRedirect = false, false
-		}
-		defer func() {
-			if c.isOwner() {
-				guardDown()
-			}
-		}()
-	}
-	c.status.update(func(s *Status) {
-		s.Mode, s.KillSwitch, s.DNSRedirect = c.cfg.Mode, g.KillSwitch, g.DNSRedirect
-	})
-	if killSwitch && c.dns != nil {
-		// dnsmasq -> forwarder from now until kmvpn stops; while the tunnel
-		// is down the forwarder answers from the foreign DNS
-		c.dnsPinned = true
-		c.setDNS(c.dnsListenServer())
-		defer func() {
-			if c.isOwner() {
+	c.guard = c.guardOptions()
+	c.wantKS = killSwitch
+	c.armKillSwitch()
+	defer func() {
+		if c.isOwner() {
+			guardDown()
+			if c.dnsPinned {
 				c.setDNS("")
 			}
-		}()
-	}
+		}
+	}()
 
 	backoff := 2 * time.Second
 	for ctx.Err() == nil {
@@ -143,7 +133,11 @@ func (c *Client) Run(ctx context.Context) error {
 			backoff = 2 * time.Second
 			continue
 		case errors.As(err, &fe):
+			// like the apps: an account problem stops the VPN, so the LAN
+			// must not stay blocked; retry slowly in case it gets fixed
+			// (renewed, password changed), and re-arm once logged in
 			log.Printf("stopped: %v (retry in %s)", err, fatalRetryAfter)
+			c.pauseKillSwitch()
 			c.status.update(func(s *Status) { s.State = StateError; s.Message = err.Error() })
 			sleep(ctx, fatalRetryAfter)
 		default:
@@ -365,6 +359,7 @@ func (c *Client) session(ctx context.Context, cand candidate, memberIP string, t
 		return
 	}
 	log.Printf("[%s] login ok ip=%s dns=%s gw=%s", label, li.IP, li.DNS, li.Gateway)
+	c.armKillSwitch() // after an account error paused it
 
 	up, err := c.bringUp(conn.RemoteIP(), li)
 	if err != nil {
@@ -707,4 +702,53 @@ func (c *Client) runHook(action string, env []string) {
 
 func hostNet(ip net.IP) *net.IPNet {
 	return &net.IPNet{IP: ip.To4(), Mask: net.CIDRMask(32, 32)}
+}
+
+// armKillSwitch installs the guard table (kill switch and/or DNS redirect)
+// and pins dnsmasq to the forwarder; called at start and after each login,
+// so a kill switch paused by an account error comes back.
+func (c *Client) armKillSwitch() {
+	if !c.guardSet || (c.wantKS && !c.guard.KillSwitch) {
+		g := c.guard
+		g.KillSwitch = c.wantKS
+		if g.KillSwitch || g.DNSRedirect {
+			if err := guardUp(g); err != nil {
+				log.Printf("kill switch / dns redirect NOT active: %v", err)
+				g.KillSwitch, g.DNSRedirect = false, false
+			}
+		}
+		c.guard, c.guardSet = g, true
+	}
+	if c.wantKS && c.dns != nil && !c.dnsPinned {
+		// dnsmasq -> forwarder until kmvpn stops; while the tunnel is down
+		// the forwarder answers from the foreign DNS, never the ISP's
+		c.dnsPinned = true
+		c.setDNS(c.dnsListenServer())
+	}
+	c.status.update(func(s *Status) {
+		s.Mode, s.KillSwitch, s.DNSRedirect, s.KillSwitchPaused = c.cfg.Mode, c.guard.KillSwitch, c.guard.DNSRedirect, false
+	})
+}
+
+// pauseKillSwitch lifts the kill switch and gives the LAN its normal DNS
+// back; the DNS redirect (if enabled) stays.
+func (c *Client) pauseKillSwitch() {
+	if !c.wantKS {
+		return
+	}
+	if c.guard.KillSwitch {
+		g := c.guard
+		g.KillSwitch = false
+		if err := guardUp(g); err != nil {
+			log.Printf("kill switch: %v", err)
+		} else {
+			c.guard = g
+			log.Printf("kill switch paused until the account works again")
+		}
+	}
+	if c.dnsPinned {
+		c.dnsPinned = false
+		c.setDNS("")
+	}
+	c.status.update(func(s *Status) { s.KillSwitch, s.KillSwitchPaused = c.guard.KillSwitch, true })
 }

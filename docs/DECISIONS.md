@@ -57,7 +57,10 @@
 - DNS 漏洞 1（斷線時改回 ISP DNS）：開 kill switch 時，dnsmasq 從 kmvpn 啟動到停止都轉給 kmvpn 內建的 DNS 轉發（127.0.0.1:53535），斷線期間轉發器改問境外 DNS（`foreign_dns`，預設 8.8.8.8），不會用 ISP 的 DNS。DNS 模式 `vpn`（全域模式的預設）在開 kill switch 時也改走這個轉發器（連線中全部問 VPN 的 DNS）。路由器自己查 API 網域也靠這個，所以不能在斷線時直接讓 DNS 失敗。
 - DNS 漏洞 2（裝置自己指定 DNS）：UCI `dns_redirect`（預設 0），開啟後同一張表加一條 dstnat 規則，把區網送往非私有位址的 53 埠（TCP/UDP）轉給路由器。預設關閉，因為會改變使用者裝置的行為；DoH/DoT 無法攔截。
 - 停止服務時 `/etc/init.d/kmvpn` 的 `service_stopped` 會執行 `kmvpn cleanup`，就算 kmvpn 被強制結束也會清掉；`/etc/init.d/kmvpn restart` 時新舊程序可能重疊，用 `/var/run/kmvpn/owner.pid` 確保舊程序不會刪掉新程序的規則。
-- 為什麼預設開啟：這是 VPN 產品使用者預期的行為；代價是帳號到期等錯誤時，全域模式下整個區網會沒網路，直到使用者在 LuCI 停用 VPN。LuCI 狀態列會顯示「封鎖中」。
+- 帳號錯誤（2026-12-15 使用者決定，比照 App）：帳號到期、停用、裝置數上限、密碼錯誤等「重試也沒用」的錯誤，App 會停止 VPN 並顯示原因（Android `runCommand` → DISCONNECTING，iOS `cancelTunnelWithCheckOnDemand`）。路由器版同樣暫停 kill switch、DNS 改回原本的，LuCI 顯示原因與「Kill switch 已暫停」；但繼續每 10 分鐘自動重試（路由器旁邊通常沒有人），登入成功就重新啟用 kill switch。強制區網 DNS 不受影響。
+- 開機（2026-12-15）：kmvpn 的啟動順序從 95 提早到 21（防火牆 19、網路 20 之後），讓 kill switch 在區網裝置上線前就生效；kmvpn 自己會等 WAN 通。這時防火牆可能還不知道 lan 區域的裝置，所以退回用 `network.lan.device`，再退回 `br-lan`。
+- 已知空窗：LuCI「儲存並套用」或 `/etc/init.d/kmvpn restart` 時，新舊程序交接約 1 秒沒有規則。
+- 為什麼預設開啟：這是 VPN 產品使用者預期的行為。VPN 服務本身長時間連不上時，全域模式下區網會一直沒網路，直到使用者在 LuCI 停用 VPN；LuCI 狀態列會顯示「封鎖中」。
 - 不包含 IPv6（使用者 2026-12-14 決定不做 IPv6）。
 
 ### D4b. API 網域（2026-10-21）

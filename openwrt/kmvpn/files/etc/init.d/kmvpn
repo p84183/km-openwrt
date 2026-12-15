@@ -1,6 +1,9 @@
 #!/bin/sh /etc/rc.common
 
-START=95
+# right after the firewall (19) and network (20): the kill switch must be
+# in place before LAN devices get online at boot. kmvpn waits for the WAN
+# by itself (it keeps retrying until the API answers).
+START=21
 STOP=10
 USE_PROCD=1
 
@@ -51,9 +54,13 @@ gen_config() {
 	json_add_boolean ntp_direct "$ntp_direct"
 	json_add_boolean kill_switch "$kill_switch"
 	json_add_boolean dns_redirect "$dns_redirect"
-	# devices of the firewall zone "lan" (kmvpn falls back to br-lan)
+	# devices of the firewall zone "lan"; at boot the firewall may not know
+	# them yet, so fall back to the lan interface's device (then br-lan)
+	local lan_devs
+	lan_devs=$(fw4 -q zone lan 2>/dev/null)
+	[ -n "$lan_devs" ] || lan_devs=$(uci -q get network.lan.device)
 	json_add_array lan_devices
-	for dev in $(fw4 -q zone lan 2>/dev/null); do
+	for dev in $lan_devs; do
 		json_add_string "" "$dev"
 	done
 	json_close_array

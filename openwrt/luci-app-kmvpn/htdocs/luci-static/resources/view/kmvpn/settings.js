@@ -45,7 +45,9 @@ function renderStatus(node, st) {
 		if (st.since) rows.push(['連線時間', new Date(st.since * 1000).toLocaleString()]);
 	}
 	if (st.reconnects) rows.push(['重新連線次數', st.reconnects]);
-	if (st.kill_switch) {
+	if (st.kill_switch_paused)
+		rows.push(['Kill switch', E('strong', {}, '已暫停：帳號有問題，VPN 已停止，區網暫時改走一般網路。帳號恢復後會自動重新連線並重新啟用（每 10 分鐘試一次，也可以修正後按「儲存並套用」）。')]);
+	else if (st.kill_switch) {
 		if (st.state == 'connected')
 			rows.push(['Kill switch', '待命（VPN 斷線時會擋住區網流量）']);
 		else

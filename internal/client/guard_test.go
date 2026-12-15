@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/p84183/km-openwrt/internal/cnip"
+	"github.com/p84183/km-openwrt/internal/dnsproxy"
 )
 
 func mustNets(t *testing.T, cidrs ...string) []*net.IPNet {
@@ -153,5 +154,50 @@ func TestGuardRulesetKernel(t *testing.T) {
 		if o.CN != nil && !strings.Contains(string(out), "223.255.252.0/23") {
 			t.Errorf("%s: cn set not loaded", name)
 		}
+	}
+}
+
+// An account error pauses the kill switch and gives dnsmasq back its
+// normal upstream; the next login re-arms both. nft and the hook are
+// replaced by scripts that log what they get.
+func TestKillSwitchPauseOnAccountError(t *testing.T) {
+	dir := t.TempDir()
+	log := dir + "/log"
+	fake := "#!/bin/sh\n{ echo \"nft $*\"; cat; } >> " + log + "\n"
+	if err := os.WriteFile(dir+"/nft", []byte(fake), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	hook := dir + "/hook.sh"
+	_ = os.WriteFile(hook, []byte("#!/bin/sh\necho \"hook $1 $DNS_SERVER\" >> "+log+"\n"), 0o755)
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+
+	c := testClient()
+	c.cfg.StateDir, c.cfg.Hook = dir, hook
+	c.dns = &dnsproxy.Proxy{} // forwarder running (not started: not needed here)
+	c.guard, c.wantKS = c.guardOptions(), true
+
+	read := func() string {
+		b, _ := os.ReadFile(log)
+		_ = os.Remove(log)
+		return string(b)
+	}
+	c.armKillSwitch()
+	if l := read(); !strings.Contains(l, "reject with tcp reset") || !strings.Contains(l, "hook dns 127.0.0.1#53535") {
+		t.Fatalf("arm:\n%s", l)
+	}
+	c.pauseKillSwitch()
+	if l := read(); strings.Contains(l, "reject") || !strings.Contains(l, "delete table ip kmvpn_guard") || !strings.Contains(l, "hook dns \n") {
+		t.Fatalf("pause:\n%s", l)
+	}
+	if c.guard.KillSwitch || c.dnsPinned {
+		t.Fatal("still armed after pause")
+	}
+	c.armKillSwitch() // logged in again
+	if l := read(); !strings.Contains(l, "reject with tcp reset") || !strings.Contains(l, "hook dns 127.0.0.1#53535") {
+		t.Fatalf("re-arm:\n%s", l)
+	}
+	c.armKillSwitch() // already armed: nothing to do
+	if l := read(); l != "" {
+		t.Fatalf("second arm touched the firewall:\n%s", l)
 	}
 }

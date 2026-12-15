@@ -178,7 +178,9 @@ cat /tmp/dnsmasq.d/kmvpn.conf              # 仍然是 server=127.0.0.1#53535：
 
 重新執行 `go run ./tools/mockserver`，連回來後 `ip netns exec pc ping -c 3 8.8.8.8` 又會通。
 
-再試兩種情況：
+再試三種情況：
+
+- **帳號錯誤會解除封鎖（比照 App）**：模擬伺服器把帳號 `999` 當成「免費模式已到期」。帳號改成 `999`，Save & Apply。幾秒後狀態變「已停止（錯誤）」、訊息是「帳號無法使用：免費模式已到期」，Kill switch 顯示「已暫停」；這時 `nft list table ip kmvpn_guard` 裡沒有 "kill switch" 規則，`ip netns exec pc ping -c 3 8.8.8.8` 會通（改走一般網路）。帳號改回 `123` 再 Save & Apply，連上後 Kill switch 又變「待命」。
 
 - 模式改**智能**、Save & Apply，關掉模擬伺服器：`ip netns exec pc ping -c 3 1.0.1.1`（大陸 IP）失敗，`ip netns exec pc ping -c 3 8.8.8.8`（國外 IP）可以通。
 - 取消 **Kill switch**、Save & Apply，關掉模擬伺服器：`ip netns exec pc ping -c 3 8.8.8.8` 會通（改走原本網路，這就是以前的行為），`nft list table ip kmvpn_guard` 顯示找不到表格。
