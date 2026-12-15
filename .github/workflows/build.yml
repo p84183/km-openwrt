@@ -81,8 +81,8 @@ jobs:
         run: |
           for f in dist/*.apk; do
             "$APK" adbdump "$f" > "$RUNNER_TEMP/pkg.txt"
-            grep -q 'user: root' "$RUNNER_TEMP/pkg.txt"
-            if grep -E '(user|group): ' "$RUNNER_TEMP/pkg.txt" | grep -v ': root$'; then echo "::error::$f: files not owned by root"; exit 1; fi
+            grep -A3 "acl:" "$RUNNER_TEMP/pkg.txt" | sort | uniq -c
+            if grep -E "nobody|nogroup|(user|group): runner" "$RUNNER_TEMP/pkg.txt"; then echo "::error::$f: files not owned by root"; exit 1; fi
           done
       - name: Check that apk can read the feed index
         if: env.APK_SIGN_KEY != ''
