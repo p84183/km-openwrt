@@ -19,5 +19,7 @@ while :; do
 	kill -0 $pid 2>/dev/null || break
 done
 logger -t kmvpn "kmvpn exited unexpectedly (code $rc): kill switch lifted until it restarts"
+# cleanup restarts dnsmasq first, which can take seconds
+nft delete table ip kmvpn_guard 2>/dev/null
 "$KMVPN" cleanup -c "$CONF" >/dev/null 2>&1
 exit $rc

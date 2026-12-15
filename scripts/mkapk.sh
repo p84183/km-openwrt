@@ -4,8 +4,8 @@
 #   APK=<sdk>/staging_dir/host/bin/apk scripts/mkapk.sh <version> <label> <kmvpn-binary>
 #   APK=... scripts/mkapk.sh <version> luci
 # Set APK_SIGN_KEY to an ECDSA (prime256v1) private key in PEM format to sign
-# the packages (needs sudo unless run as root; see scripts/genkey.sh); without it they are unsigned and the
-# router needs "apk add --allow-untrusted".
+# the packages (see scripts/genkey.sh); without it they are unsigned and the
+# router needs "apk add --allow-untrusted". Uses sudo when not run as root.
 set -e
 : "${APK:?set APK to an apk-tools v3 binary}"
 ver=$1 label=$2 bin=$3

@@ -21,6 +21,11 @@ down)
 	logger -t kmvpn "down: $DEVICE"
 	;;
 dns)
+	# on stop, kmvpn (SIGTERM) and "kmvpn cleanup" (init script) both come here:
+	# the second one has to wait until the first has restarted dnsmasq, because
+	# the kill switch is lifted right after this
+	lock /var/lock/kmvpn-dns.lock
+	trap 'lock -u /var/lock/kmvpn-dns.lock' EXIT
 	changed=0
 	want=""
 	[ -n "$DNS_SERVER" ] && want=$(printf 'server=%s\nno-resolv' "$DNS_SERVER")
