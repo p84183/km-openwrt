@@ -76,7 +76,7 @@
 - [x] NTP 校時不走 VPN（PR #4，見 D4c）。
 - [x] 路由器改用專屬 ClientType 7（PR #5，見 D4）。
 - [x] CI 改用 Node 24 版 Actions、artifact 只留 3 天（PR #3、#6）。
-- [x] 穩定度測試腳本（PR #7，`scripts/soak.sh`、`scripts/soak-report.py`，步驟見 TESTING.md「D. 穩定度測試」）。實際跑測需要實體路由器（見下方第 5 項）。
+- [x] 穩定度測試腳本（PR #7，`scripts/soak.sh`、`scripts/soak-report.py`，步驟見 TESTING.md「D. 穩定度測試」）。實際跑測要等實體路由器（見下方「實體路由器完整測試」）。
 
 ### 已寫好、等合併（PR 開著，都可以直接合併）
 
