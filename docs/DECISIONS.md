@@ -62,7 +62,7 @@
 ### D4f. LuCI 線路選單、國旗、語言（2026-12-15）
 
 - **線路清單比照 App 的三層**（km-android `PreferenceUtil.getLocalLines`／`HomePageViewModel.getVpnLines`）：
-  1. 預設值：套件內建 App 的 `res/raw/local_line_config`（38 條線路），裝在 `/usr/share/kmvpn/lines.json`。
+  1. 預設值：套件內建一份 API `/Member/GetLines` 的最新回應（不用 App 的 `local_line_config`，使用者 2026-12-15 決定），裝在 `/usr/share/kmvpn/lines.json`。由 `scripts/update-lines.sh` 產生（`Account=0`，不需要帳號）；CI 每次建置前都會重抓一次，抓不到就用 repo 裡的那份。
   2. 快取：每次成功取得清單（`kmvpn lines`，或 kmvpn 未指定線路時向 API 查詢）都存到 `/etc/kmvpn/lines.json`，放在快閃記憶體上，重開機還在；內容沒變就不寫入。原本放在 `/var/run`（RAM），重開機就清空，所以一打開是空的。
   3. 更新：LuCI 頁面先顯示快取（沒有就用預設值），再到背景抓最新清單，抓到後直接換掉選單、不重新整理頁面，跟 App 每次回到首頁就更新一樣。「重新載入線路」按鈕保留（使用者要求）。
   - 跟 App 一樣，沒登入也能抓清單（`Account=0`，App 的 `getAccountIdForStaticApi`）。

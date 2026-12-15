@@ -171,7 +171,7 @@ func (c *Client) lineID(ctx context.Context) (int, error) {
 		return 0, fatal("API 沒有回傳任何線路")
 	}
 	if b, err := json.MarshalIndent(lines, "", "  "); err == nil {
-		_ = SaveLines(c.cfg.LinesFile, b) // refresh the LuCI cache too
+		_ = SaveLines(c.cfg.LinesFile, append(b, '\n')) // refresh the LuCI cache too
 	}
 	// a server picked without a line: use the line it belongs to
 	if c.cfg.ServerID != 0 {

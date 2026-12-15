@@ -24,7 +24,8 @@ func usage() {
 
 用法:
   kmvpn run    [-c config.json]   啟動 VPN（由 /etc/init.d/kmvpn 呼叫）
-  kmvpn lines  [-c config.json]   取得最新線路清單（JSON），內容有變才寫入快取 /etc/kmvpn/lines.json
+  kmvpn lines  [-c config.json] [-o file]
+                                  取得最新線路清單（JSON），內容有變才寫入快取 /etc/kmvpn/lines.json（或 -o 指定的檔案）
   kmvpn status [-c config.json]   顯示目前狀態（JSON）
   kmvpn cnip update [-c config.json]
                                   立即檢查並更新大陸 IP 清單（APNIC），有變更就通知執行中的 kmvpn
@@ -48,6 +49,7 @@ func main() {
 	}
 	fs := flag.NewFlagSet(cmd, flag.ExitOnError)
 	cfgPath := fs.String("c", defaultConfig, "config file")
+	outPath := fs.String("o", "", "lines: write the list here instead of the cache")
 	_ = fs.Parse(args)
 	log.SetFlags(0)
 	log.SetOutput(os.Stdout) // procd logs stdout as daemon.info, stderr as daemon.err
@@ -84,7 +86,11 @@ func main() {
 			os.Exit(1)
 		}
 		b, _ := json.MarshalIndent(lines, "", "  ")
-		if err := client.SaveLines(cfg.LinesFile, b); err != nil {
+		dest := cfg.LinesFile
+		if *outPath != "" {
+			dest = *outPath
+		}
+		if err := client.SaveLines(dest, append(b, '\n')); err != nil {
 			fmt.Fprintf(os.Stderr, "儲存線路快取失敗: %v\n", err)
 		}
 		fmt.Println(string(b))
