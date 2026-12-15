@@ -60,6 +60,13 @@ nsx km-rt sysctl -qw net.ipv6.conf.all.forwarding=1
 nsx km-wan ip addr add 2001:db8:31::2/64 dev wan nodad
 nsx km-wan ip addr add 2001:db8:1::2/128 dev lo nodad
 nsx km-wan ip -6 route add 2001:db8:9::/64 via 2001:db8:31::1
+# the link-local addresses still go through DAD (about 1-2 s) and the first
+# neighbour discovery can cost a single 1 s ping: wait for the plain IPv6
+# path (no rules loaded yet) before testing
+for i in $(seq 1 20); do
+	nsx km-lan ping -c1 -W1 2001:db8:1::2 >/dev/null 2>&1 && break
+	sleep 0.25
+done
 for n in km-wan km-vpn; do
 	nsx $n ip addr add 8.8.8.8/32 dev lo
 	nsx $n ip addr add 1.0.1.1/32 dev lo
