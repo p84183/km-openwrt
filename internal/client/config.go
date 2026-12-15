@@ -59,6 +59,9 @@ type Config struct {
 	// KillSwitch blocks LAN traffic that should use the tunnel while it is
 	// down (see guard.go); nil (not set) = true.
 	KillSwitch *bool `json:"kill_switch"`
+	// BlockIPv6 blocks LAN IPv6 to the internet in global mode (the tunnel
+	// is IPv4 only); nil (not set) = true.
+	BlockIPv6 *bool `json:"block_ipv6"`
 	// DNSRedirect sends LAN DNS queries for outside servers to the router.
 	DNSRedirect bool `json:"dns_redirect"`
 	// LANDevices are the devices of the firewall zone "lan".
@@ -159,6 +162,13 @@ func (c *Config) NTPBypass() bool { return c.NTPDirect == nil || *c.NTPDirect }
 
 // KillSwitchOn reports whether the kill switch is enabled (default on).
 func (c *Config) KillSwitchOn() bool { return c.KillSwitch == nil || *c.KillSwitch }
+
+// BlockIPv6Effective reports whether LAN IPv6 is blocked: global mode only
+// (smart mode leaves non-mainland traffic, IPv6 included, on the WAN and
+// hides IPv6 of mainland names in the split DNS instead). Default on.
+func (c *Config) BlockIPv6Effective() bool {
+	return c.Mode != "smart" && (c.BlockIPv6 == nil || *c.BlockIPv6)
+}
 
 // DNSMode resolves "auto": split DNS only makes sense when part of the
 // traffic stays outside the tunnel.

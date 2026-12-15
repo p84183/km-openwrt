@@ -46,6 +46,7 @@ type Status struct {
 	Mode        string `json:"mode,omitempty"`
 	KillSwitch  bool   `json:"kill_switch"`  // kill switch installed
 	DNSRedirect bool   `json:"dns_redirect"` // LAN DNS redirect installed
+	BlockIPv6   bool   `json:"block_ipv6"`   // LAN IPv6 block installed
 	// KillSwitchPaused: lifted because of an account error
 	KillSwitchPaused bool `json:"kill_switch_paused,omitempty"`
 }

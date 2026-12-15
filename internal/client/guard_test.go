@@ -136,6 +136,8 @@ func TestGuardRulesetKernel(t *testing.T) {
 		"global": {LAN: []string{"br-lan"}, Tun: "kmvpn0", KillSwitch: true, NTPDirect: true, DNSRedirect: true},
 		"smart":  {LAN: []string{"br-lan", "wlan0"}, Tun: "kmvpn0", KillSwitch: true, NTPDirect: true, CN: cn.Nets},
 		"dns":    {LAN: []string{"br-lan"}, Tun: "kmvpn0", DNSRedirect: true},
+		"ipv6":   {LAN: []string{"br-lan"}, Tun: "kmvpn0", KillSwitch: true, BlockIPv6: true},
+		"v6only": {LAN: []string{"br-lan"}, Tun: "kmvpn0", BlockIPv6: true},
 	}
 	for name, o := range cases {
 		// load twice: the second run must replace the first (restart after a crash)
@@ -146,13 +148,16 @@ func TestGuardRulesetKernel(t *testing.T) {
 		}
 		f.WriteString(script)
 		f.Close()
-		cmd := exec.Command("unshare", "-rn", "sh", "-c", `nft -f "$1" && nft -f "$1" && nft list table ip kmvpn_guard`, "sh", f.Name())
+		cmd := exec.Command("unshare", "-rn", "sh", "-c", `nft -f "$1" && nft -f "$1" && { nft list table ip kmvpn_guard 2>/dev/null; nft list table ip6 kmvpn_guard6 2>/dev/null; true; }`, "sh", f.Name())
 		out, err := cmd.CombinedOutput()
 		if err != nil {
 			t.Fatalf("%s: %v\n%s", name, err, out)
 		}
 		if o.KillSwitch && !strings.Contains(string(out), "reject with tcp reset") {
 			t.Errorf("%s: rules not loaded:\n%s", name, out)
+		}
+		if has := strings.Contains(string(out), "reject with icmpv6 admin-prohibited"); has != o.BlockIPv6 {
+			t.Errorf("%s: ipv6 block loaded=%v, want %v:\n%s", name, has, o.BlockIPv6, out)
 		}
 		if o.CN != nil && !strings.Contains(string(out), "223.255.252.0/23") {
 			t.Errorf("%s: cn set not loaded", name)
@@ -189,7 +194,9 @@ func TestKillSwitchPauseOnAccountError(t *testing.T) {
 		t.Fatalf("arm:\n%s", l)
 	}
 	c.pauseKillSwitch()
-	if l := read(); strings.Contains(l, "reject") || !strings.Contains(l, "delete table ip kmvpn_guard") || !strings.Contains(l, "hook dns \n") {
+	// the IPv6 block (global mode) stays: it does not cut IPv4
+	if l := read(); strings.Contains(l, `comment "kill switch"`) || !strings.Contains(l, "delete table ip kmvpn_guard") || !strings.Contains(l, "hook dns \n") ||
+		!strings.Contains(l, `comment "ipv6 block"`) {
 		t.Fatalf("pause:\n%s", l)
 	}
 	if c.guard.KillSwitch || c.dnsPinned {
@@ -278,5 +285,42 @@ func TestGuardFollowsCNUpdate(t *testing.T) {
 	b, _ := os.ReadFile(log)
 	if !strings.Contains(string(b), "1.0.1.0/24, 36.0.0.0/8") {
 		t.Fatalf("cn set not replaced:\n%s", b)
+	}
+}
+
+func TestGuardRulesetIPv6(t *testing.T) {
+	r := guardRuleset(guardOptions{LAN: []string{"br-lan"}, Tun: "kmvpn0", BlockIPv6: true})
+	for _, want := range []string{
+		"delete table ip6 kmvpn_guard6",
+		"table ip6 kmvpn_guard6 {",
+		`iifname != { "br-lan" } return`,
+		"ip6 daddr { ::/128, ::1/128, fc00::/7, fe80::/10, ff00::/8 } return",
+		"reject with icmpv6 type admin-prohibited",
+	} {
+		if !strings.Contains(r, want) {
+			t.Errorf("missing %q in:\n%s", want, r)
+		}
+	}
+	if strings.Contains(r, "table ip kmvpn_guard {") {
+		t.Errorf("ipv6 block only: no ip table expected:\n%s", r)
+	}
+	// off: the ip6 table is only deleted (so turning it off removes it)
+	r = guardRuleset(guardOptions{LAN: []string{"br-lan"}, Tun: "kmvpn0", KillSwitch: true})
+	if !strings.Contains(r, "delete table ip6 kmvpn_guard6") || strings.Contains(r, "table ip6 kmvpn_guard6 {") {
+		t.Errorf("ipv6 block off:\n%s", r)
+	}
+}
+
+func TestBlockIPv6Effective(t *testing.T) {
+	f := false
+	for _, tc := range []struct {
+		mode string
+		v    *bool
+		want bool
+	}{{"global", nil, true}, {"global", &f, false}, {"smart", nil, false}} {
+		c := &Config{Mode: tc.mode, BlockIPv6: tc.v}
+		if got := c.BlockIPv6Effective(); got != tc.want {
+			t.Errorf("mode=%s block_ipv6=%v: got %v, want %v", tc.mode, tc.v, got, tc.want)
+		}
 	}
 }

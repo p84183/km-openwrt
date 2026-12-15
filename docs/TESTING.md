@@ -236,7 +236,26 @@ nft list table ip kmvpn_guard     # 目前實際生效的規則
 kmvpn cleanup                     # 手動清除 kmvpn 的防火牆規則與 DNS 設定（停止服務時會自動做）
 ```
 
-IPv6 不在 kill switch 的範圍內（目前整個 VPN 只處理 IPv4）。
+IPv6 由另一個開關「擋住 IPv6」處理，見下一段。
+
+#### 擋住 IPv6（全域模式，預設開啟）
+
+VPN 只走 IPv4。網路業者有給 IPv6 時，區網裝置可能改走 IPv6 直接出去，繞過 VPN。全域模式下 kmvpn 會：路由器不回傳網站的 IPv6 地址，並擋住區網裝置往外的 IPv6。
+
+先確認你家網路有沒有 IPv6（在路由器上）：
+
+```sh
+ip -6 route | grep default    # 沒有任何輸出 = 沒有 IPv6，這項對你家沒有影響，也測不出效果
+```
+
+有 IPv6 的話，在路由器上確認規則和 DNS：
+
+```sh
+nft list table ip6 kmvpn_guard6          # 有 "ipv6 block" 兩行規則
+nslookup -type=AAAA baidu.com 127.0.0.1  # 沒有 IPv6 地址（只有 IPv4 的 A 也照常回答）
+```
+
+在區網的電腦或手機上，用瀏覽器開 https://test-ipv6.com ：應該顯示「沒有 IPv6」，而且 IPv4 位址是 VPN 伺服器的。改成智能模式或在 LuCI 取消「擋住 IPv6」後，再開一次應該又看得到 IPv6。
 
 ### 確認大陸 IP 清單線上更新（智能模式）
 

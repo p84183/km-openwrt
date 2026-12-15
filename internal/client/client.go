@@ -118,6 +118,7 @@ func (c *Client) Run(ctx context.Context) error {
 	c.status.update(func(s *Status) { *s = Status{State: StateStarting, Since: time.Now().Unix()} })
 	defer c.status.update(func(s *Status) {
 		s.State, s.Message, s.KillSwitch, s.DNSRedirect, s.KillSwitchPaused = StateStopped, "", false, false, false
+		s.BlockIPv6 = false
 	})
 
 	if c.cfg.Mode == "smart" || c.cfg.DNSMode() == "split" {
@@ -134,8 +135,10 @@ func (c *Client) Run(ctx context.Context) error {
 	// With the kill switch, DNS "vpn" also goes through the forwarder, so
 	// dnsmasq can keep pointing at it while the tunnel reconnects instead
 	// of falling back to the ISP's DNS.
-	if dm := c.cfg.DNSMode(); dm == "split" || (killSwitch && dm == "vpn") {
-		c.dns = &dnsproxy.Proxy{Listen: c.cfg.DNSListen, Foreign: net.JoinHostPort(c.cfg.ForeignDNS, "53"), CN: c.cn, VPNOnly: dm == "vpn"}
+	// The IPv6 block also needs it, to drop AAAA records.
+	blockV6 := c.cfg.BlockIPv6Effective()
+	if dm := c.cfg.DNSMode(); dm == "split" || ((killSwitch || blockV6) && dm == "vpn") {
+		c.dns = &dnsproxy.Proxy{Listen: c.cfg.DNSListen, Foreign: net.JoinHostPort(c.cfg.ForeignDNS, "53"), CN: c.cn, VPNOnly: dm == "vpn", NoAAAA: blockV6}
 		if err := c.dns.Start(); err != nil {
 			log.Printf("dns forwarder disabled: %v", err)
 			c.dns = nil
@@ -780,10 +783,10 @@ func (c *Client) armKillSwitch() {
 	if !c.guardSet || (c.wantKS && !c.guard.KillSwitch) {
 		g := c.guard
 		g.KillSwitch = c.wantKS
-		if g.KillSwitch || g.DNSRedirect {
+		if g.any() {
 			if err := guardUp(g); err != nil {
-				log.Printf("kill switch / dns redirect NOT active: %v", err)
-				g.KillSwitch, g.DNSRedirect = false, false
+				log.Printf("kill switch / dns redirect / ipv6 block NOT active: %v", err)
+				g.KillSwitch, g.DNSRedirect, g.BlockIPv6 = false, false, false
 			}
 		}
 		c.guard, c.guardSet = g, true
@@ -796,6 +799,7 @@ func (c *Client) armKillSwitch() {
 	}
 	c.status.update(func(s *Status) {
 		s.Mode, s.KillSwitch, s.DNSRedirect, s.KillSwitchPaused = c.cfg.Mode, c.guard.KillSwitch, c.guard.DNSRedirect, false
+		s.BlockIPv6 = c.guard.BlockIPv6
 	})
 }
 

@@ -32,7 +32,18 @@ import (
 // DNS redirect: LAN DNS queries (port 53) to servers outside the LAN are
 // redirected to the router's own dnsmasq, so devices with a hardcoded DNS
 // (8.8.8.8 etc.) still follow the VPN / split DNS.
-const guardNftTable = "kmvpn_guard"
+//
+// IPv6 block (global mode): the tunnel is IPv4 only, so LAN IPv6 to the
+// internet would bypass it whether the VPN is up or not. An ip6 table
+// rejects it (reset / unreachable, so devices fall back to IPv4 at once),
+// and the DNS forwarder stops returning AAAA records.
+const (
+	guardNftTable  = "kmvpn_guard"
+	guard6NftTable = "kmvpn_guard6"
+)
+
+// local IPv6 destinations (ULA, link-local, multicast), never blocked
+const lanNets6 = "::/128, ::1/128, fc00::/7, fe80::/10, ff00::/8"
 
 // private / local destinations, never blocked or redirected
 const lanNets = ntpKeepLocal
@@ -44,7 +55,10 @@ type guardOptions struct {
 	NTPDirect   bool         // NTP goes direct (see ntp.go): keep it allowed
 	CN          []*net.IPNet // smart mode: only these are blocked; nil = everything
 	DNSRedirect bool
+	BlockIPv6   bool // global mode: LAN IPv6 may not leave (the tunnel is IPv4 only)
 }
+
+func (o guardOptions) any() bool { return o.KillSwitch || o.DNSRedirect || o.BlockIPv6 }
 
 func nftList(items []string) string {
 	q := make([]string, len(items))
@@ -57,8 +71,33 @@ func nftList(items []string) string {
 func guardRuleset(o guardOptions) string {
 	var b strings.Builder
 	lan := nftList(o.LAN)
-	fmt.Fprintf(&b, "table ip %[1]s\ndelete table ip %[1]s\ntable ip %[1]s {\n", guardNftTable)
+	// always replace both tables, so a feature turned off is removed
+	fmt.Fprintf(&b, "table ip %[1]s\ndelete table ip %[1]s\n", guardNftTable)
+	if o.KillSwitch || o.DNSRedirect {
+		fmt.Fprintf(&b, "table ip %s {\n", guardNftTable)
+		guardRules4(&b, o, lan)
+		b.WriteString("}\n")
+	}
 
+	fmt.Fprintf(&b, "table ip6 %[1]s\ndelete table ip6 %[1]s\n", guard6NftTable)
+	if o.BlockIPv6 {
+		fmt.Fprintf(&b, `table ip6 %s {
+	chain forward {
+		type filter hook forward priority filter - 1; policy accept;
+		iifname != %s return
+		ct direction reply return
+		ip6 daddr { %s } return
+		meta l4proto tcp counter reject with tcp reset comment "ipv6 block"
+		counter reject with icmpv6 type admin-prohibited comment "ipv6 block"
+	}
+}
+`, guard6NftTable, lan, lanNets6)
+	}
+	return b.String()
+}
+
+// guardRules4 writes the kill switch / DNS redirect part of the ip table.
+func guardRules4(b *strings.Builder, o guardOptions, lan string) {
 	if o.KillSwitch {
 		if o.CN != nil {
 			b.WriteString("\tset cn {\n\t\ttype ipv4_addr; flags interval; auto-merge;\n")
@@ -79,7 +118,7 @@ func guardRuleset(o guardOptions) string {
 			}
 			b.WriteString("\t}\n")
 		}
-		fmt.Fprintf(&b, `	chain forward {
+		fmt.Fprintf(b, `	chain forward {
 		type filter hook forward priority filter - 1; policy accept;
 		iifname != %s return
 		oifname %q return
@@ -99,14 +138,12 @@ func guardRuleset(o guardOptions) string {
 	}
 
 	if o.DNSRedirect {
-		fmt.Fprintf(&b, `	chain dstnat {
+		fmt.Fprintf(b, `	chain dstnat {
 		type nat hook prerouting priority dstnat - 1; policy accept;
 		iifname %s ip daddr != { %s } meta l4proto { tcp, udp } th dport 53 counter redirect to :53 comment "dns redirect"
 	}
 `, lan, lanNets)
 	}
-	b.WriteString("}\n")
-	return b.String()
 }
 
 func (c *Client) guardOptions() guardOptions {
@@ -116,6 +153,7 @@ func (c *Client) guardOptions() guardOptions {
 		KillSwitch:  c.cfg.KillSwitchOn(),
 		NTPDirect:   c.cfg.NTPBypass(),
 		DNSRedirect: c.cfg.DNSRedirect,
+		BlockIPv6:   c.cfg.BlockIPv6Effective(),
 	}
 	if c.cfg.Mode == "smart" && c.cn != nil {
 		o.CN = c.cn.Nets
@@ -135,7 +173,7 @@ func GuardRuleset(cfg *Config) (string, error) {
 		c.cn = cn
 	}
 	o := c.guardOptions()
-	if !o.KillSwitch && !o.DNSRedirect {
+	if !o.any() {
 		return "", nil
 	}
 	return guardRuleset(o), nil
@@ -160,7 +198,7 @@ func (c *Client) updateGuardCN(l *cnip.List) {
 
 // guardUp installs the kill switch / DNS redirect table.
 func guardUp(o guardOptions) error {
-	if !o.KillSwitch && !o.DNSRedirect {
+	if !o.any() {
 		guardDown()
 		return nil
 	}
@@ -178,13 +216,16 @@ func guardUp(o guardOptions) error {
 	if o.DNSRedirect {
 		what = append(what, "LAN DNS redirected to the router")
 	}
+	if o.BlockIPv6 {
+		what = append(what, "LAN IPv6 to the internet blocked")
+	}
 	log.Printf("guard: %s, lan=%s", strings.Join(what, "; "), strings.Join(o.LAN, ","))
 	return nil
 }
 
 // guardDown removes the table; safe to call anytime.
 func guardDown() {
-	_ = nft(fmt.Sprintf("table ip %[1]s\ndelete table ip %[1]s\n", guardNftTable))
+	_ = nft(fmt.Sprintf("table ip %[1]s\ndelete table ip %[1]s\ntable ip6 %[2]s\ndelete table ip6 %[2]s\n", guardNftTable, guard6NftTable))
 }
 
 // Cleanup removes everything a (crashed) kmvpn may have left behind:
