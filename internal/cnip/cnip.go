@@ -16,7 +16,10 @@ type span struct{ lo, hi uint32 }
 
 // List is a sorted set of IPv4 networks.
 type List struct {
-	Nets  []*net.IPNet
+	Nets []*net.IPNet
+	// Date is the APNIC file date (YYYYMMDD) from a "# apnic YYYYMMDD"
+	// header line; empty for lists without the header.
+	Date  string
 	spans []span
 }
 
@@ -36,19 +39,30 @@ func Parse(r io.Reader) (*List, error) {
 	for sc.Scan() {
 		line := strings.TrimSpace(sc.Text())
 		if line == "" || strings.HasPrefix(line, "#") {
+			if f := strings.Fields(line); len(f) >= 3 && f[1] == "apnic" && l.Date == "" {
+				l.Date = strings.TrimRight(f[2], ",")
+			}
 			continue
 		}
 		_, n, err := net.ParseCIDR(line)
 		if err != nil || n.IP.To4() == nil {
 			continue
 		}
-		l.Nets = append(l.Nets, n)
-		lo := binary.BigEndian.Uint32(n.IP.To4())
-		ones, _ := n.Mask.Size()
-		l.spans = append(l.spans, span{lo, lo | (1<<(32-ones) - 1)})
+		l.add(n)
 	}
-	sort.Slice(l.spans, func(i, j int) bool { return l.spans[i].lo < l.spans[j].lo })
+	l.sort()
 	return l, sc.Err()
+}
+
+func (l *List) add(n *net.IPNet) {
+	l.Nets = append(l.Nets, n)
+	lo := binary.BigEndian.Uint32(n.IP.To4())
+	ones, _ := n.Mask.Size()
+	l.spans = append(l.spans, span{lo, lo | uint32(uint64(1)<<(32-ones)-1)})
+}
+
+func (l *List) sort() {
+	sort.Slice(l.spans, func(i, j int) bool { return l.spans[i].lo < l.spans[j].lo })
 }
 
 // Contains reports whether ip is in the list.

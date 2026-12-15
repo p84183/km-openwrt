@@ -99,6 +99,8 @@ uci commit kmvpn
 ```bash
 kmvpn status
 kmvpn lines           # 列出線路（需先 restart 一次產生設定檔）
+kmvpn cnip status     # 大陸 IP 清單：來源、日期、筆數、上次線上檢查
+kmvpn cnip update     # 立即檢查 APNIC，清單有變就更新並套用（不會斷線）
 logread -e kmvpn
 ```
 

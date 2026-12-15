@@ -27,6 +27,12 @@
 				],
 				"/usr/bin/kmvpn lines *": [
 					"exec"
+				],
+				"/usr/bin/kmvpn cnip status": [
+					"exec"
+				],
+				"/usr/bin/kmvpn cnip update": [
+					"exec"
 				]
 			},
 			"uci": [

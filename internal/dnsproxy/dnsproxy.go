@@ -24,9 +24,9 @@ const (
 )
 
 type Proxy struct {
-	Listen  string // e.g. 127.0.0.1:53535
-	Foreign string // e.g. 8.8.8.8:53, reached through the WAN
-	CN      *cnip.List
+	Listen  string     // e.g. 127.0.0.1:53535
+	Foreign string     // e.g. 8.8.8.8:53, reached through the WAN
+	CN      *cnip.List // set before Start; replace later with SetCN
 
 	mu      sync.Mutex
 	vpn     string // the VPN's DNS, e.g. 223.5.5.5:53; empty while disconnected
@@ -49,6 +49,21 @@ func (p *Proxy) SetVPNDNS(ip string) {
 		p.vpn = net.JoinHostPort(ip, "53")
 	}
 	p.verdict = map[string]verdict{}
+}
+
+// SetCN swaps the mainland China list (after an online update) and drops
+// the cached verdicts made with the old list.
+func (p *Proxy) SetCN(l *cnip.List) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.CN = l
+	p.verdict = map[string]verdict{}
+}
+
+func (p *Proxy) cnList() *cnip.List {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.CN
 }
 
 func (p *Proxy) vpnAddr() string {
@@ -198,8 +213,9 @@ func (p *Proxy) remember(name string, cn bool) {
 
 // answersCN reports whether any A record in resp is a mainland China address.
 func (p *Proxy) answersCN(resp []byte) bool {
+	cn := p.cnList()
 	for _, ip := range aRecords(resp) {
-		if p.CN.Contains(ip) {
+		if cn.Contains(ip) {
 			return true
 		}
 	}

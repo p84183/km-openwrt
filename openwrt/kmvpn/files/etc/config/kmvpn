@@ -20,6 +20,8 @@ config kmvpn 'main'
 	# NTP（校時，UDP 123）不走 VPN，路由器本身與區網裝置都直接走原本的網路。
 	# 路由器通常沒有電池時鐘，時間錯了 VPN 登入（HTTPS）會失敗，所以預設開啟。
 	option ntp_direct '1'
+	# 大陸 IP 清單線上更新（同 App）：每天檢查 APNIC，有變才下載，存到 /etc/kmvpn/cn_ip.txt
+	option cn_update '1'
 	# 進階
 	option client_type '7'
 	option lang 'zh_tw'

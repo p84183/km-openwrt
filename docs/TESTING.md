@@ -126,6 +126,19 @@ ntpd -n -q -N -p pool.ntp.org       # 立刻校時一次，看到 "ntpd: setting
 
 `ip rule` 指令是 OpenWrt 的 `ip-full` 套件才有；沒有也沒關係，看 `nft` 與 `logread` 兩項即可。取消打勾按 Save & Apply 後，上面三項都會消失，校時封包改走 VPN。停止 VPN 時也會全部清掉。
 
+### 確認大陸 IP 清單線上更新（智能模式）
+
+智能模式下，kmvpn 啟動約 2 分鐘後會去 APNIC 檢查一次，之後每天一次。SSH 進路由器：
+
+```bash
+kmvpn cnip status                       # file 是 /etc/kmvpn/cn_ip.txt、downloaded 是 true，date 是最近的日期
+kmvpn cnip update                       # 立即檢查；沒變會顯示「清單沒有變更」
+head -1 /etc/kmvpn/cn_ip.txt            # "# apnic 2026xxxx, 8xxx networks"
+logread -e kmvpn | grep 'mainland list' # 啟動時用哪個檔案、更新了幾筆路由
+```
+
+全域模式也要能下載（APNIC 在澳洲，VPN 伺服器不放行）：把模式切到全域、DNS 設成「分流」再跑一次 `kmvpn cnip update`，應該一樣成功。LuCI 的基本設定在智能模式下會顯示「目前清單」與「立即更新大陸 IP 清單」按鈕。
+
 ## D. 穩定度測試（長時間跑、反覆斷線）
 
 目的：確認 kmvpn 跑久了不會越吃越多記憶體（俗稱「記憶體洩漏」），斷線很多次以後也都能自己連回來。

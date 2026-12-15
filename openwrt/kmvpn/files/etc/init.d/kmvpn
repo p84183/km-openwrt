@@ -9,7 +9,7 @@ CONF=/var/etc/kmvpn.json
 
 gen_config() {
 	. /usr/share/libubox/jshn.sh
-	local account password token line_id server_id mode protocol client_type lang app_version api_url domain_fallback mtu dns foreign_dns ntp_direct
+	local account password token line_id server_id mode protocol client_type lang app_version api_url domain_fallback mtu dns foreign_dns ntp_direct cn_update cn_update_url
 
 	config_get account main account
 	config_get password main password
@@ -27,6 +27,8 @@ gen_config() {
 	config_get dns main dns auto
 	config_get foreign_dns main foreign_dns 8.8.8.8
 	config_get_bool ntp_direct main ntp_direct 1
+	config_get_bool cn_update main cn_update 1
+	config_get cn_update_url main cn_update_url
 
 	json_init
 	json_add_int account "${account:-0}"
@@ -48,6 +50,9 @@ gen_config() {
 	json_add_string foreign_dns "$foreign_dns"
 	json_add_boolean ntp_direct "$ntp_direct"
 	json_add_string cn_route_file /usr/share/kmvpn/cn_ip.txt
+	json_add_boolean cn_update "$cn_update"
+	json_add_string cn_update_url "$cn_update_url"
+	json_add_string cn_update_file /etc/kmvpn/cn_ip.txt
 	json_add_string hook /usr/share/kmvpn/hook.sh
 	json_add_string state_dir /var/run/kmvpn
 

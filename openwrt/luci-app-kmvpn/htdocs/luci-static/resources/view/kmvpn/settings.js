@@ -23,6 +23,27 @@ function fmtBytes(n) {
 	return n.toFixed(i ? 1 : 0) + ' ' + u[i];
 }
 
+function fmtDate(d) {
+	return /^\d{8}$/.test(d || '') ? '%s-%s-%s'.format(d.substr(0, 4), d.substr(4, 2), d.substr(6, 2)) : '未知日期';
+}
+
+// one line about the mainland China list (kmvpn cnip status)
+function cnipText(c) {
+	if (!c || !c.count) return '讀取不到清單';
+	var t = '%s，%d 筆（%s）'.format(fmtDate(c.date), c.count, c.downloaded ? '線上更新' : '套件內建');
+	if (c.checked) t += '，上次檢查 ' + new Date(c.checked * 1000).toLocaleString();
+	if (c.error) t += '，檢查失敗：' + c.error;
+	return t;
+}
+
+function cnipDesc(c) {
+	return '跟 App 一樣從 APNIC 取得最新的大陸 IP 清單：kmvpn 執行中每天檢查一次，內容有變才下載並存到路由器上。<br />目前清單：' + cnipText(c);
+}
+
+function readCnip() {
+	return L.resolveDefault(fs.exec_direct('/usr/bin/kmvpn', ['cnip', 'status'], 'json'), null);
+}
+
 function readStatus() {
 	return L.resolveDefault(fs.read('/var/run/kmvpn/status.json'), null).then(function(raw) {
 		try { return raw ? JSON.parse(raw) : { state: 'stopped' }; }
@@ -58,7 +79,8 @@ return view.extend({
 	load: function() {
 		return Promise.all([
 			L.resolveDefault(fs.read('/var/run/kmvpn/lines.json'), '[]'),
-			readStatus()
+			readStatus(),
+			readCnip()
 		]);
 	},
 
@@ -147,6 +169,30 @@ return view.extend({
 		o = s.taboption('basic', form.ListValue, 'mode', '模式');
 		o.value('global', '全域（所有流量走 VPN）');
 		o.value('smart', '智能（只有中國大陸 IP 走 VPN）');
+
+		o = s.taboption('basic', form.Flag, 'cn_update', '大陸 IP 清單自動更新',
+			cnipDesc(data[2]));
+		o.default = '1';
+		o.rmempty = false;
+		o.depends('mode', 'smart');
+
+		o = s.taboption('basic', form.Button, '_cnip', ' ');
+		o.inputtitle = '立即更新大陸 IP 清單';
+		o.inputstyle = 'action';
+		o.depends('mode', 'smart');
+		o.onclick = function() {
+			return fs.exec('/usr/bin/kmvpn', ['cnip', 'update']).then(function(r) {
+				if (r.code != 0)
+					throw new Error((r.stderr || r.stdout || '').trim());
+				ui.addNotification(null, E('p', (r.stdout || '').trim()), 'info');
+				return readCnip().then(function(c) {
+					var el = document.querySelector('[data-name="cn_update"] .cbi-value-description');
+					if (el) el.innerHTML = cnipDesc(c);
+				});
+			}).catch(function(e) {
+				ui.addNotification(null, E('p', '更新大陸 IP 清單失敗：' + (e.message || e)), 'danger');
+			});
+		};
 
 		o = s.taboption('basic', form.ListValue, 'dns', 'DNS',
 			'智能模式需要分流：大陸網站用 VPN 的 DNS 才會拿到大陸 IP 而走 VPN，國外網站用境外 DNS 才不會被污染。');
