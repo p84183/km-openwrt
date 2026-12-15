@@ -141,7 +141,7 @@ logread -e kmvpn | grep 'mainland list' # 啟動時用哪個檔案、更新了�
 
 ### 確認 LuCI 線路選單與語言
 
-- 剛裝好、還沒填帳號時打開 **Services → KM VPN**：「線路」選單應該已經有內建的 38 條線路，每條前面有國旗。
+- 剛裝好、還沒填帳號時打開 **Services → KM VPN**：「線路」選單應該已經有內建的線路（建置時 API 回傳的清單，2026-12-15 是深圳、香港 2 條），每條前面有國旗。
 - 幾秒後選單會自動換成伺服器的最新清單（不用重新整理）；SSH 進去 `ls -l /etc/kmvpn/lines.json` 應該有這個檔，重開機後還在。
 - 重新整理頁面幾次，`/etc/kmvpn/lines.json` 的修改時間不應該一直變（內容沒變就不寫入）。
 - **System → System → Language** 切成 English 再回來看：頁面文字與線路名稱都變英文；切回「正體中文」變回中文。

@@ -11,7 +11,7 @@
 // language (System -> System -> Language).
 
 var LINES_CACHE = '/etc/kmvpn/lines.json',          // last list from the API (survives reboots)
-    LINES_DEFAULT = '/usr/share/kmvpn/lines.json';  // the app's built-in list (local_line_config)
+    LINES_DEFAULT = '/usr/share/kmvpn/lines.json';  // built-in: the API's GetLines answer at build time
 
 var stateText = {
 	starting: _('Starting'),
