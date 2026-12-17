@@ -6,6 +6,7 @@
 #              an empty DNS_SERVER restores the normal upstream (ISP) DNS.
 #              With the kill switch kmvpn sets it once at start and clears it
 #              at stop, so reconnecting never falls back to the ISP's DNS.
+#   flush      clear dnsmasq's cache (the mode changed while connected)
 
 DNSMASQ_SNIPPET=kmvpn.conf
 
@@ -45,6 +46,10 @@ dns)
 		logger -t kmvpn "dnsmasq -> ${DNS_SERVER:-normal upstream DNS}"
 		/etc/init.d/dnsmasq restart >/dev/null 2>&1
 	fi
+	;;
+flush)
+	# the mode changed while connected: drop the answers made for the old one
+	killall -HUP dnsmasq 2>/dev/null
 	;;
 esac
 exit 0

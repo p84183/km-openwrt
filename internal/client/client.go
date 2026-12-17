@@ -90,9 +90,10 @@ type Client struct {
 	rx, tx     atomic.Uint64
 	reconnects int
 
-	cnMu sync.Mutex      // guards cn and up (online list updates)
+	cnMu sync.Mutex      // guards cn, up, line, dns and cfg.Mode/ChosenMode (list updates, mode changes)
 	cn   *cnip.List      // smart mode / split DNS only
 	up   *upState        // the tunnel that is up, nil while down
+	line *api.Line       // the line in use, from the last fresh list
 	dns  *dnsproxy.Proxy // DNS "split", or "vpn" with the kill switch
 
 	// dnsmasq points at the forwarder for the whole run (kill switch),
@@ -138,6 +139,8 @@ func (c *Client) Run(ctx context.Context) error {
 		return err
 	}
 	defer func() {
+		c.cnMu.Lock()
+		defer c.cnMu.Unlock()
 		if c.dns != nil { // switchMode may start or stop it
 			c.dns.Close()
 		}
@@ -166,7 +169,7 @@ func (c *Client) Run(ctx context.Context) error {
 		}
 	}()
 
-	if c.cfg.CNAutoUpdate() && (c.cn != nil || c.cfg.ChosenMode == "smart") {
+	if c.cfg.CNAutoUpdate() { // does nothing while no list is in use
 		ctx, cancel := context.WithCancel(ctx)
 		defer cancel()
 		go c.cnUpdateLoop(ctx)
@@ -245,7 +248,7 @@ func (c *Client) ensureToken(ctx context.Context) error {
 // mode it also checks the line's flag on the fresh list, which decides
 // whether smart mode applies.
 func (c *Client) lineID(ctx context.Context) (int, error) {
-	if c.cfg.LineID != 0 && c.cfg.ChosenMode != "smart" {
+	if c.cfg.LineID != 0 && c.chosenMode() != "smart" {
 		return c.cfg.LineID, nil
 	}
 	lines, err := c.api.GetLines(ctx, c.cfg.Account)
@@ -265,10 +268,8 @@ func (c *Client) lineID(ctx context.Context) (int, error) {
 		}
 	}
 	l := c.cfg.pickLine(lines)
-	if m := c.cfg.modeOn(l); m != c.cfg.Mode {
-		if err := c.switchMode(m); err != nil {
-			return 0, fmt.Errorf("切換模式失敗：%w", err)
-		}
+	if err := c.checkLine(l); err != nil {
+		return 0, fmt.Errorf("切換模式失敗：%w", err)
 	}
 	if l == nil {
 		return c.cfg.LineID, nil // not on the list: let the API decide
@@ -630,6 +631,7 @@ type upState struct {
 	hostRoute *netcfg.Route
 	ntpBypass bool
 	dnsSet    bool
+	vpnDNS    net.IP
 	env       []string
 }
 
@@ -675,24 +677,14 @@ func (c *Client) bringUp(serverIP net.IP, li proto.LoginInfo) (*upState, error) 
 
 	var routes []netcfg.Route
 	add := func(n *net.IPNet) { routes = append(routes, netcfg.Route{Dst: n, Dev: tun.Name}) }
-	if c.cfg.Mode == "smart" {
-		for _, n := range c.cn.Nets {
-			add(n)
-		}
-	} else {
-		_, a, _ := net.ParseCIDR("0.0.0.0/1")
-		_, b, _ := net.ParseCIDR("128.0.0.0/1")
-		add(a)
-		add(b)
+	for _, n := range modeNets(c.cfg.Mode, c.cn, serverIP) {
+		add(n)
 	}
 	if dns := li.DNS.To4(); dns != nil && !dns.Equal(net.IPv4zero) {
 		add(hostNet(dns))
 	}
 	failed := 0
 	for _, r := range routes {
-		if r.Dst.Contains(serverIP) && c.cfg.Mode == "smart" {
-			continue
-		}
 		if err := rb.Add(r); err != nil {
 			failed++
 			if failed <= 3 {
@@ -715,14 +707,8 @@ func (c *Client) bringUp(serverIP net.IP, li proto.LoginInfo) (*upState, error) 
 	}
 
 	// DNS_SERVER = what dnsmasq should forward to while the tunnel is up
-	dnsServer := ""
-	switch {
-	case c.dns != nil:
-		c.dns.SetVPNDNS(li.DNS.String())
-		dnsServer = c.dnsListenServer()
-	case c.cfg.DNSMode() == "vpn" && !li.DNS.Equal(net.IPv4zero):
-		dnsServer = li.DNS.String()
-	}
+	u.vpnDNS = li.DNS
+	dnsServer := u.dnsServer()
 	u.env = []string{
 		"DEVICE=" + tun.Name,
 		"TUNNEL_IP=" + li.IP.String(),
@@ -733,13 +719,33 @@ func (c *Client) bringUp(serverIP net.IP, li proto.LoginInfo) (*upState, error) 
 		"MODE=" + c.cfg.Mode,
 	}
 	c.runHook("up", u.env)
-	if !c.dnsPinned && dnsServer != "" {
-		c.setDNS(dnsServer)
-		u.dnsSet = true
-	}
+	u.pointDNS()
 	ok = true
 	c.up = u
 	return u, nil
+}
+
+// dnsServer is what dnsmasq should forward to while the tunnel is up.
+func (u *upState) dnsServer() string {
+	switch {
+	case u.c.dns != nil:
+		return u.c.dnsListenServer()
+	case u.c.cfg.DNSMode() == "vpn" && !u.vpnDNS.Equal(net.IPv4zero):
+		return u.vpnDNS.String()
+	}
+	return ""
+}
+
+// pointDNS points the forwarder at the VPN's DNS, and dnsmasq at what the
+// mode needs unless it stays on the forwarder anyway (kill switch).
+func (u *upState) pointDNS() {
+	if u.c.dns != nil {
+		u.c.dns.SetVPNDNS(u.vpnDNS.String())
+	}
+	if s := u.dnsServer(); !u.c.dnsPinned && (s != "" || u.dnsSet) {
+		u.c.setDNS(s)
+		u.dnsSet = s != ""
+	}
 }
 
 func (u *upState) down() {
@@ -749,9 +755,11 @@ func (u *upState) down() {
 	if u.dnsSet {
 		u.c.setDNS("") // back to the ISP's DNS (no kill switch)
 	}
+	u.c.guardMu.Lock() // not cnMu: bringUp holds it
 	if u.c.dns != nil {
 		u.c.dns.SetVPNDNS("")
 	}
+	u.c.guardMu.Unlock()
 	if u.ntpBypass && u.c.isOwner() {
 		ntpBypassDown()
 	}
