@@ -61,7 +61,7 @@ scripts/vm.sh ssh 25 'kmvpn status; ping -c 3 8.8.8.8'
 可以再試試：
 
 - 進階設定把傳輸協定改成 **TCP**，Save & Apply 後狀態的伺服器後面會顯示（TCP）。
-- 模式改成 **智能**，Save & Apply 後 `scripts/vm.sh ssh 25 'ip route | wc -l'` 會變成 8000 多條。
+- 模式改成 **智能**、線路選**深圳**（中國線路才會分流；香港等同全域），Save & Apply 後 `scripts/vm.sh ssh 25 'ip route | wc -l'` 會變成 8000 多條。
 - 在模擬伺服器的視窗按 `Ctrl+C` 關掉它：約 13 秒後狀態變成「重新連線中」，重新執行 `go run ./tools/mockserver` 後會自己連回來。
 
 ## B. 虛擬機 + 真實帳號
@@ -115,7 +115,7 @@ scripts/vm.sh ssh 25 'wget -qO- https://api.ipify.org; echo'
 
 ### 確認 NTP 校時不走 VPN（預設開啟）
 
-LuCI 的 **Services → KM VPN → 基本設定**有「NTP 校時不走 VPN」，預設打勾。打勾時，路由器自己和區網裝置的校時封包（UDP 123 埠）會直接走原本的網路，不經過 VPN。VPN 連線中可以這樣確認（SSH 進路由器）：
+LuCI 的 **Services → KM VPN → 進階設定**有「NTP 校時不走 VPN」，預設打勾。打勾時，路由器自己和區網裝置的校時封包（UDP 123 埠）會直接走原本的網路，不經過 VPN。VPN 連線中可以這樣確認（SSH 進路由器）：
 
 ```bash
 ip rule | grep 7123                 # 有一行 "fwmark 0x10000000/0x10000000 lookup 7123"
@@ -217,7 +217,7 @@ nft add rule ip kmtest out ip daddr 1.2.3.4 drop
 
 #### 強制區網 DNS（預設關閉）
 
-有些裝置會自己指定 DNS（例如手機手動設成 8.8.8.8、部分電視盒寫死在系統裡），它們的 DNS 查詢不經過路由器，就不會照 VPN／分流 DNS 走。在 LuCI 基本設定勾選「強制區網 DNS」後，區網裝置送往外部 DNS（53 埠）的查詢都會改由路由器回答。
+有些裝置會自己指定 DNS（例如手機手動設成 8.8.8.8、部分電視盒寫死在系統裡），它們的 DNS 查詢不經過路由器，就不會照 VPN／分流 DNS 走。在 LuCI 進階設定勾選「強制區網 DNS」後，區網裝置送往外部 DNS（53 埠）的查詢都會改由路由器回答。
 
 虛擬機上確認（沿用上面的假電腦 `pc`）：
 
@@ -268,13 +268,14 @@ head -1 /etc/kmvpn/cn_ip.txt            # "# apnic 2026xxxx, 8xxx networks"
 logread -e kmvpn | grep 'mainland list' # 啟動時用哪個檔案、更新了幾筆路由
 ```
 
-全域模式也要能下載（APNIC 在澳洲，VPN 伺服器不放行）：把模式切到全域、DNS 設成「分流」再跑一次 `kmvpn cnip update`，應該一樣成功。LuCI 的基本設定在智能模式下會顯示「目前清單」與「立即更新大陸 IP 清單」按鈕。
+全域模式也要能下載（APNIC 在澳洲，VPN 伺服器不放行）：把模式切到全域、DNS 設成「分流」再跑一次 `kmvpn cnip update`，應該一樣成功。LuCI 的進階設定在智能模式下會顯示「目前清單」與「立即更新大陸 IP 清單」按鈕。
 
 ### 確認 LuCI 線路選單與語言
 
 - 剛裝好、還沒填帳號時打開 **Services → KM VPN**：「線路」選單應該已經有內建的線路（建置時 API 回傳的清單，2026-12-15 是深圳、香港 2 條），每條前面有國旗。
 - 幾秒後選單會自動換成伺服器的最新清單（不用重新整理）；SSH 進去 `ls -l /etc/kmvpn/lines.json` 應該有這個檔，重開機後還在。
 - 重新整理頁面幾次，`/etc/kmvpn/lines.json` 的修改時間不應該一直變（內容沒變就不寫入）。
+- 展開「線路」選單：每條線路右邊先跑動畫，接著顯示訊號格，滑鼠停在上面會顯示毫秒數；收起後不顯示。SSH 可以用 `kmvpn lines -ping` 看數字（-1 = 逾時）。
 - **System → System → Language** 切成 English 再回來看：頁面文字與線路名稱都變英文；切回「正體中文」變回中文。
 
 ## D. 穩定度測試（長時間跑、反覆斷線）

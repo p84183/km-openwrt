@@ -25,6 +25,13 @@ func (c *Client) cnUpdateLoop(ctx context.Context) {
 		if sleep(ctx, wait); ctx.Err() != nil {
 			return
 		}
+		c.cnMu.Lock()
+		using := c.cn != nil
+		c.cnMu.Unlock()
+		if !using { // smart mode on a line where it does not apply
+			wait = cnRetry
+			continue
+		}
 		l, st, err := u.Update(ctx)
 		switch {
 		case err != nil:
@@ -63,12 +70,15 @@ func (c *Client) applyCN(l *cnip.List) {
 	c.cnMu.Lock()
 	defer c.cnMu.Unlock()
 	old := c.cn
+	if old == nil {
+		return // switched to global mode while downloading
+	}
 	c.cn = l
 	if c.dns != nil {
 		c.dns.SetCN(l)
 	}
 	c.updateGuardCN(l)
-	if c.up == nil || c.cfg.Mode != "smart" || old == nil {
+	if c.up == nil || c.cfg.Mode != "smart" {
 		return
 	}
 	add, del := diffNets(old.Nets, l.Nets)

@@ -43,7 +43,8 @@ type Status struct {
 	Goroutines int    `json:"goroutines"`
 	HeapKB     uint64 `json:"heap_kb"`
 
-	Mode        string `json:"mode,omitempty"`
+	Mode        string `json:"mode,omitempty"` // in effect
+	ChosenMode  string `json:"chosen_mode,omitempty"`
 	KillSwitch  bool   `json:"kill_switch"`  // kill switch installed
 	DNSRedirect bool   `json:"dns_redirect"` // LAN DNS redirect installed
 	BlockIPv6   bool   `json:"block_ipv6"`   // LAN IPv6 block installed

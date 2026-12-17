@@ -8,6 +8,7 @@ import (
 	"net"
 	"strconv"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/p84183/km-openwrt/internal/proto"
@@ -28,16 +29,22 @@ type Conn interface {
 }
 
 func Dial(protocol, ip string, port int, timeout time.Duration) (Conn, error) {
+	return DialControl(protocol, ip, port, timeout, nil)
+}
+
+// DialControl is Dial with a net.Dialer Control function (may be nil).
+func DialControl(protocol, ip string, port int, timeout time.Duration, control func(network, address string, c syscall.RawConn) error) (Conn, error) {
+	d := net.Dialer{Timeout: timeout, Control: control}
 	addr := net.JoinHostPort(ip, strconv.Itoa(port))
 	switch protocol {
 	case "udp":
-		c, err := net.DialTimeout("udp4", addr, timeout)
+		c, err := d.Dial("udp4", addr)
 		if err != nil {
 			return nil, err
 		}
 		return &udpConn{c: c.(*net.UDPConn), buf: make([]byte, 65535)}, nil
 	case "tcp":
-		c, err := net.DialTimeout("tcp4", addr, timeout)
+		c, err := d.Dial("tcp4", addr)
 		if err != nil {
 			return nil, err
 		}

@@ -38,12 +38,48 @@ function flagSrc(img) {
 	return null;
 }
 
-function lineLabel(l) {
+// Signal bars of the app's line list (signal_*.xml) and its limits in ms
+// (SpeedStatusUiUseCase). ms: undefined = still measuring, -1 = timeout.
+var BARS = [
+	'M6,31a5,5 0,0 1,5 5v5H1v-5A5,5 0,0 1,6 31Z',
+	'M20,21a5,5 0,0 1,5 5V41H15V26A5,5 0,0 1,20 21Z',
+	'M34,11a5,5 0,0 1,5 5V41H29V16A5,5 0,0 1,34 11Z',
+	'M48,1a5,5 0,0 1,5 5V41H43V6A5,5 0,0 1,48 1Z'
+];
+
+function signalIcon(ms) {
+	var n = 0, color = '', text = _('Measuring…'), svg;
+	if (ms !== undefined) {
+		if (ms > 0 && ms <= 100) { n = 4; color = '#92ff00'; text = _('Very fast'); }
+		else if (ms > 0 && ms <= 300) { n = 3; color = '#92ff00'; text = _('Normal'); }
+		else if (ms > 0 && ms <= 500) { n = 2; color = '#fbb137'; text = _('Slow'); }
+		else if (ms > 0 && ms < 2000) { n = 1; color = '#ff0008'; text = _('Very slow'); }
+		else text = _('Timeout');
+		if (n) text += ' (%d ms)'.format(ms);
+	}
+	svg = '<svg viewBox="0 0 54 42" width="18" height="14" role="img" aria-label="%h" style="vertical-align:middle"><title>%h</title>'.format(text, text);
+	BARS.forEach(function(d, i) {
+		svg += '<path d="' + d + '" fill="' + (i < n ? color : '#6d6d83') + '">' +
+			(ms === undefined ? '<animate attributeName="fill" values="#6d6d83;#92ff00;#6d6d83" dur="1.2s" begin="' + (i * .2) + 's" repeatCount="indefinite"/>' : '') + '</path>';
+	});
+	if (ms !== undefined && !n)
+		svg += '<path d="M14,4.5L4.1,14.4M14,14.4L4.1,4.5" stroke="#6d6d83" stroke-width="2" stroke-linecap="round"/>';
+	return svg + '</svg>';
+}
+
+function pingLines() {
+	return fs.exec_direct('/usr/bin/kmvpn', ['lines', '-ping'], 'json');
+}
+
+function lineLabel(l, signal) {
 	var src = flagSrc(l.LineImage);
-	return E('span', { 'style': 'display:inline-flex;align-items:center;gap:.5em' }, [
+	return E('span', { 'style': 'display:inline-flex;align-items:center;gap:.5em' + (signal ? ';width:100%' : '') }, [
 		src ? E('img', { 'src': src, 'width': 20, 'height': 20, 'alt': '', 'style': 'border-radius:50%',
 			'onerror': function(ev) { ev.target.style.visibility = 'hidden'; } }) : E('span', { 'style': 'display:inline-block;width:20px' }),
-		lineName(l)
+		lineName(l),
+		// hide-close: only shown while the dropdown is open, like the app
+		signal ? E('span', { 'style': 'margin-left:auto;padding-left:1em' },
+			E('span', { 'class': 'hide-close', 'data-signal': l.LineId })) : ''
 	]);
 }
 
@@ -120,6 +156,9 @@ function renderStatus(node, st, lines) {
 		var line = lines.filter(function(l) { return l.LineId == st.line_id; })[0];
 		rows.push([_('Line'), line ? lineLabel(line) : '#' + st.line_id]);
 	}
+	if (st.mode && st.state != 'stopped')
+		rows.push([_('Mode'), st.mode == 'smart' ? _('Smart (only mainland China IPs through the VPN)')
+			: (st.chosen_mode == 'smart' ? _('Global (smart mode only splits on mainland lines)') : _('Global (all traffic through the VPN)'))]);
 	if (st.state == 'connected') {
 		rows.push([_('Server'), '%s (%s)'.format(st.server || '-', (st.protocol || '').toUpperCase())]);
 		rows.push([_('VPN IP'), st.tunnel_ip || '-']);
@@ -151,18 +190,19 @@ function renderStatus(node, st, lines) {
 	})));
 }
 
-// One dropdown for the line, with flags, like the app's line picker.
+// One dropdown for the line, with flags and (when open) signal bars, like the
+// app's line picker, and the reload button next to it.
 var LineValue = form.ListValue.extend({
 	__name__: 'CBI.KmvpnLineValue',
 
 	lines: [],
 
-	renderWidget: function(section_id, option_index, cfgvalue) {
+	renderDropdown: function(section_id, cfgvalue) {
 		var value = String(cfgvalue != null ? cfgvalue : '0'),
 		    choices = { '0': E('span', {}, _('Automatic (first line)')) },
 		    order = ['0'];
 		this.lines.forEach(function(l) {
-			choices[String(l.LineId)] = lineLabel(l);
+			choices[String(l.LineId)] = lineLabel(l, true);
 			order.push(String(l.LineId));
 		});
 		if (!(value in choices)) { // a stored line the list no longer has
@@ -174,7 +214,37 @@ var LineValue = form.ListValue.extend({
 			sort: order,
 			optional: false
 		});
-		return widget.render();
+		var node = widget.render();
+		node.style.minWidth = '14em';
+		// like the app: measure each time the list opens
+		new MutationObserver(L.bind(function() {
+			if (node.hasAttribute('open'))
+				this.measure(node);
+		}, this)).observe(node, { attributes: true, attributeFilter: ['open'] });
+		return node;
+	},
+
+	renderWidget: function(section_id, option_index, cfgvalue) {
+		return E('div', { 'style': 'display:flex;flex-wrap:wrap;align-items:center;gap:.5em' }, [
+			this.renderDropdown(section_id, cfgvalue),
+			E('button', {
+				'class': 'btn cbi-button cbi-button-action',
+				'click': ui.createHandlerFn(this, 'onreload')
+			}, _('Reload lines'))
+		]);
+	},
+
+	measure: function(node) {
+		var show = function(res) {
+			node.querySelectorAll('[data-signal]').forEach(function(el) {
+				el.innerHTML = signalIcon(res ? (res[el.getAttribute('data-signal')] || -1) : undefined);
+			});
+		};
+		if (node.measuring)
+			return;
+		node.measuring = true;
+		show(null);
+		return pingLines().then(show, function() { show({}); }).then(function() { node.measuring = false; });
 	},
 
 	// swap in a newer list without reloading the page (keeps the choice)
@@ -185,10 +255,8 @@ var LineValue = form.ListValue.extend({
 		var old = document.getElementById(this.cbid(section_id));
 		if (!old)
 			return;
-		var cur = this.formvalue(section_id),
-		    node = this.renderWidget(section_id, 0, cur);
-		node.addEventListener('widget-change', L.bind(this.map.checkDepends, this.map));
-		old.parentNode.replaceChild(node, old);
+		// widget-change bubbles to the wrapper, where LuCI listens
+		old.parentNode.replaceChild(this.renderDropdown(section_id, this.formvalue(section_id)), old);
 	}
 });
 
@@ -233,25 +301,23 @@ return view.extend({
 			});
 		};
 
-		o = s.taboption('basic', form.Button, '_lines', _('Line list'));
-		o.inputtitle = _('Reload lines');
-		o.inputstyle = 'action';
-		o.onclick = function() {
+		lineOpt.onreload = function() {
 			return refresh().catch(function(e) {
 				ui.addNotification(null, E('p', _('Loading lines failed: %s').format(e.message || e)), 'danger');
 			});
 		};
 
-		o = s.taboption('basic', form.ListValue, 'mode', _('Mode'));
+		o = s.taboption('basic', form.ListValue, 'mode', _('Mode'),
+			_('Smart mode works like in the app: it only splits on a mainland line (e.g. Shenzhen). On any other line (e.g. Hong Kong) all traffic goes through the VPN, same as global mode.'));
 		o.value('global', _('Global (all traffic through the VPN)'));
 		o.value('smart', _('Smart (only mainland China IPs through the VPN)'));
 
-		o = s.taboption('basic', form.Flag, 'cn_update', _('Update mainland China IP list'), cnipDesc(data[2]));
+		o = s.taboption('advanced', form.Flag, 'cn_update', _('Update mainland China IP list'), cnipDesc(data[2]));
 		o.default = '1';
 		o.rmempty = false;
 		o.depends('mode', 'smart');
 
-		o = s.taboption('basic', form.Button, '_cnip', ' ');
+		o = s.taboption('advanced', form.Button, '_cnip', ' ');
 		o.inputtitle = _('Update mainland China IP list now');
 		o.inputstyle = 'action';
 		o.depends('mode', 'smart');
@@ -271,26 +337,31 @@ return view.extend({
 			});
 		};
 
-		o = s.taboption('basic', form.Flag, 'ntp_direct', _('NTP outside the VPN'),
+		o = s.taboption('advanced', form.Flag, 'ntp_direct', _('NTP outside the VPN'),
 			_('Time sync (NTP, UDP port 123) of the router and LAN devices goes through the normal network. Routers usually have no battery clock and a wrong time makes the VPN login fail, so keep this on.'));
 		o.default = '1';
 		o.rmempty = false;
 
-		o = s.taboption('basic', form.Flag, 'kill_switch', _('Kill switch (block when disconnected)'),
-			_('While the VPN is disconnected or reconnecting, LAN traffic that should use the VPN is blocked instead of silently going through the normal network (global mode: all traffic; smart mode: mainland sites only). DNS does not fall back to the ISP DNS either. The router\'s own connections (VPN login, time sync) are not affected. Like the app, account problems and a VPN that never connects lift the block. Unticking "Enable" above also lifts it.'));
+		o = s.taboption('advanced', form.Flag, 'kill_switch', _('Kill switch (block when disconnected)'),
+			_('While the VPN is disconnected or reconnecting, LAN traffic that should use the VPN is blocked instead of silently going through the normal network (global mode: all traffic; smart mode: mainland sites only). DNS does not fall back to the ISP DNS either. The router\'s own connections (VPN login, time sync) are not affected. Like the app, account problems and a VPN that never connects lift the block. Unticking "Enable" in the basic settings also lifts it.'));
 		o.default = '1';
 		o.rmempty = false;
 
-		o = s.taboption('basic', form.Flag, 'dns_redirect', _('Force LAN DNS'),
+		o = s.taboption('advanced', form.Flag, 'block_on_crash', _('Keep blocking if kmvpn crashes'),
+			_('If kmvpn exits unexpectedly, the system restarts it after about 5 seconds. Ticked: the kill switch keeps blocking meanwhile. Unticked: like the app, nothing is blocked meanwhile and traffic uses the normal network. Only matters with the kill switch on.'));
+		o.default = '1';
+		o.rmempty = false;
+		o.depends('kill_switch', '1');
+
+		o = s.taboption('advanced', form.Flag, 'dns_redirect', _('Force LAN DNS'),
 			_('Some phones and TV boxes use their own DNS (e.g. 8.8.8.8) and so skip the VPN / split DNS. When on, DNS queries (port 53) from LAN devices to outside servers are answered by the router. Encrypted DNS (DoH, DoT) cannot be redirected.'));
 		o.default = '0';
 		o.rmempty = false;
 
-		o = s.taboption('basic', form.Flag, 'block_ipv6', _('Block IPv6'),
-			_('Global mode only. The VPN carries IPv4 only, so if your ISP provides IPv6, LAN devices could reach dual-stack sites over IPv6 and skip the VPN. When on, the router stops handing out IPv6 addresses of websites (AAAA records) and blocks LAN IPv6 to the internet, so devices use IPv4 through the VPN. Smart mode is not affected: IPv6 of mainland sites is already hidden there and other sites go direct as usual.'));
+		o = s.taboption('advanced', form.Flag, 'block_ipv6', _('Block IPv6'),
+			_('Only when all traffic goes through the VPN (global mode, or smart mode on a line outside the mainland). The VPN carries IPv4 only, so if your ISP provides IPv6, LAN devices could reach dual-stack sites over IPv6 and skip the VPN. When on, the router stops handing out IPv6 addresses of websites (AAAA records) and blocks LAN IPv6 to the internet, so devices use IPv4 through the VPN. Smart mode on a mainland line is not affected: IPv6 of mainland sites is already hidden there and other sites go direct as usual.'));
 		o.default = '1';
 		o.rmempty = false;
-		o.depends('mode', 'global');
 
 		o = s.taboption('advanced', form.ListValue, 'dns', _('DNS'),
 			_('Normally keep "Automatic": like the app, DNS follows the mode. Smart mode needs split DNS: mainland sites must use the VPN DNS to get mainland IPs (and go through the VPN), other sites use the foreign DNS to avoid poisoned answers.'));
@@ -298,12 +369,6 @@ return view.extend({
 		o.value('split', _('Split'));
 		o.value('vpn', _('Always the VPN DNS'));
 		o.value('none', _('Do not change the router DNS'));
-
-		o = s.taboption('advanced', form.Flag, 'block_on_crash', _('Keep blocking if kmvpn crashes'),
-			_('If kmvpn exits unexpectedly, the system restarts it after about 5 seconds. Ticked: the kill switch keeps blocking meanwhile. Unticked: like the app, nothing is blocked meanwhile and traffic uses the normal network. Only matters with the kill switch on.'));
-		o.default = '1';
-		o.rmempty = false;
-		o.depends('kill_switch', '1');
 
 		o = s.taboption('advanced', form.Value, 'foreign_dns', _('Foreign DNS'), _('With split DNS, non-mainland names are resolved by this server (through the normal network). With the kill switch, all DNS queries go here while the VPN is disconnected, never to the ISP DNS.'));
 		o.datatype = 'ip4addr';
@@ -322,6 +387,9 @@ return view.extend({
 		o.value('5', 'Mac');
 		o.value('1', 'Windows');
 
+		o = s.taboption('advanced', form.Value, 'app_version', _('Reported version'));
+		o.placeholder = '1.9';
+
 		o = s.taboption('advanced', form.ListValue, 'lang', _('API language'), _('Language of the messages from the KM server (account state, errors).'));
 		o.value('zh_tw', '繁體中文');
 		o.value('en', 'English');
@@ -332,23 +400,16 @@ return view.extend({
 		o = s.taboption('advanced', form.Flag, 'domain_fallback', _('Backup domains'),
 			_("When the API URL cannot be reached, also try the app's monthly backup domains (*.xyz) and kmvpn.net."));
 
-		o = s.taboption('advanced', form.Value, 'app_version', _('Reported version'));
-		o.placeholder = '1.9';
-
 		o = s.taboption('advanced', form.Value, 'mtu', _('MTU'));
 		o.datatype = 'range(576,1500)';
 		o.placeholder = '1400';
 
-		var statusNode = E('div', {}, E('em', {}, _('Loading…')));
-		renderStatus(statusNode, data[1], lines);
-		poll.add(function() {
-			return readStatus().then(function(st) { renderStatus(statusNode, st, lines); });
-		}, 3);
-
 		// update source: its own config file, so changing it does not restart the VPN
-		var fm = new form.Map('kmvpn_feed', _('Update source'),
+		m.chain('kmvpn_feed');
+		o = s.taboption('advanced', form.SectionValue, '_feed', form.NamedSection, 'feed', 'feed', _('Update source'),
 			_('The router downloads new versions from here with the <code>kmvpn-upgrade</code> command (run over SSH; the VPN drops for a few seconds while installing). It can be changed at any time.'));
-		var fs_ = fm.section(form.NamedSection, 'feed', 'feed');
+		var fs_ = o.subsection;
+		fs_.uciconfig = 'kmvpn_feed';
 		fs_.addremove = false;
 
 		o = fs_.option(form.Value, 'url', _('URL'),
@@ -359,6 +420,7 @@ return view.extend({
 		o.password = true;
 
 		o = fs_.option(form.Button, '_check', _('Check for updates'));
+		o.description = '<div id="kmvpn-feed-check"></div>';
 		o.inputtitle = _('Check');
 		o.inputstyle = 'apply';
 		o.onclick = function(ev) {
@@ -371,15 +433,19 @@ return view.extend({
 			});
 		};
 
-		return Promise.all([ m.render(), fm.render() ]).then(function(els) {
+		var statusNode = E('div', {}, E('em', {}, _('Loading…')));
+		renderStatus(statusNode, data[1], lines);
+		poll.add(function() {
+			return readStatus().then(function(st) { renderStatus(statusNode, st, lines); });
+		}, 3);
+
+		return m.render().then(function(mapNode) {
 			// like the app's home page: show the saved list at once, then
 			// fetch the newest one in the background
 			refresh().catch(function() {});
 			return E([], [
 				E('div', { 'class': 'cbi-section' }, [ E('h3', {}, _('Connection status')), statusNode ]),
-				els[0],
-				els[1],
-				E('div', { 'id': 'kmvpn-feed-check' })
+				mapNode
 			]);
 		});
 	}

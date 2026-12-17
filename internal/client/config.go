@@ -24,8 +24,11 @@ type Config struct {
 	ServerID int `json:"server_id"`
 
 	// Mode is "global" (all traffic) or "smart" (only mainland China IPs,
-	// same as the app's 智能模式 / SpeedUpMode.SMART).
-	Mode string `json:"mode"`
+	// same as the app's 智能模式 / SpeedUpMode.SMART). LoadConfig turns smart
+	// into global on a line outside the mainland (see modeFor); ChosenMode
+	// keeps the setting.
+	Mode       string `json:"mode"`
+	ChosenMode string `json:"-"`
 	// Protocol is "auto" (follow server ProtocolPriority), "udp" or "tcp".
 	Protocol string `json:"protocol"`
 
@@ -95,6 +98,7 @@ func LoadConfig(path string) (*Config, error) {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	c.setDefaults()
+	c.resolveMode()
 	// c is returned even when invalid, for "kmvpn cleanup"
 	return c, c.validate()
 }

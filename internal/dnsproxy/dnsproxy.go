@@ -66,6 +66,21 @@ func (p *Proxy) SetCN(l *cnip.List) {
 	p.verdict = map[string]verdict{}
 }
 
+// Configure changes the settings while the proxy keeps listening, so there is
+// no moment without it (dnsmasq would have nothing to ask).
+func (p *Proxy) Configure(l *cnip.List, vpnOnly, noAAAA bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.CN, p.VPNOnly, p.NoAAAA = l, vpnOnly, noAAAA
+	p.verdict = map[string]verdict{}
+}
+
+func (p *Proxy) flags() (vpnOnly, noAAAA bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.VPNOnly, p.NoAAAA
+}
+
 func (p *Proxy) cnList() *cnip.List {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -130,7 +145,8 @@ func (p *Proxy) Resolve(query []byte) []byte {
 	if err != nil {
 		return nil
 	}
-	if p.NoAAAA && q.Type == dnsmessage.TypeAAAA {
+	vpnOnly, noAAAA := p.flags()
+	if noAAAA && q.Type == dnsmessage.TypeAAAA {
 		return emptyAnswer(query)
 	}
 	vpn := p.vpnAddr()
@@ -140,7 +156,7 @@ func (p *Proxy) Resolve(query []byte) []byte {
 		resp, _ := exchange(p.Foreign, query)
 		return resp
 	}
-	if p.VPNOnly {
+	if vpnOnly {
 		resp, err := exchange(vpn, query)
 		if err != nil {
 			log.Printf("dns %s: vpn: %v", q.Name, err)

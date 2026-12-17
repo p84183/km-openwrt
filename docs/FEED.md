@@ -76,7 +76,7 @@ ipk/<架構>/kmvpn_*.ipk、luci-app-kmvpn_*.ipk、files.txt
 
 路由器上必須已經裝了「有 `kmvpn-upgrade` 的版本」（這個功能加入之後的版本），第一次還是要用以前的方式手動安裝（見 README）。
 
-LuCI：**服務 → KM VPN**，頁面下方的「更新來源」：
+LuCI：**服務 → KM VPN → 進階設定**，最下方的「更新來源」：
 
 - **網址**：留空就是預設的私有 feed。
 - **Token**：貼上第 4 步的 token。

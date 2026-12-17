@@ -28,6 +28,8 @@ func usage() {
   kmvpn run    [-c config.json]   啟動 VPN（由 /etc/init.d/kmvpn 呼叫）
   kmvpn lines  [-c config.json] [-o file]
                                   取得最新線路清單（JSON），內容有變才寫入快取 /etc/kmvpn/lines.json（或 -o 指定的檔案）
+  kmvpn lines -ping [-c config.json]
+                                  測量已存清單裡每條線路的延遲（毫秒，JSON；-1 = 逾時），不經過 VPN
   kmvpn status [-c config.json]   顯示目前狀態（JSON）
   kmvpn rules  [-c config.json]   顯示 kill switch／強制區網 DNS 的 nftables 規則（不會套用）
   kmvpn cleanup [-c config.json]  清除 kmvpn 留下的防火牆規則與 DNS 設定（停止服務時自動執行）
@@ -63,6 +65,7 @@ func main() {
 	fs := flag.NewFlagSet(cmd, flag.ExitOnError)
 	cfgPath := fs.String("c", defaultConfig, "config file")
 	outPath := fs.String("o", "", "lines: write the list here instead of the cache")
+	ping := fs.Bool("ping", false, "lines: measure the saved lines instead")
 	_ = fs.Parse(args)
 	log.SetFlags(0)
 	log.SetOutput(os.Stdout) // procd logs stdout as daemon.info, stderr as daemon.err
@@ -72,7 +75,11 @@ func main() {
 		cfg := mustConfig(*cfgPath)
 		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 		defer stop()
-		log.Printf("kmvpn %s starting, account=%d mode=%s protocol=%s", version, cfg.Account, cfg.Mode, cfg.Protocol)
+		mode := cfg.Mode
+		if cfg.ChosenMode != mode {
+			mode = fmt.Sprintf("%s (%s only splits on mainland lines)", mode, cfg.ChosenMode)
+		}
+		log.Printf("kmvpn %s starting, account=%d mode=%s protocol=%s", version, cfg.Account, mode, cfg.Protocol)
 		c := client.New(cfg)
 		hup := make(chan os.Signal, 1)
 		signal.Notify(hup, syscall.SIGHUP) // `kmvpn cnip update` changed the list
@@ -87,6 +94,16 @@ func main() {
 		// like the app: fetch the newest list and keep it as a cache that
 		// survives reboots; LuCI shows the cache (or the built-in list) first
 		cfg := client.LoadConfigLoose(*cfgPath)
+		if *ping {
+			lines, err := client.SavedLines(cfg)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "讀取線路清單失敗: %v\n", err)
+				os.Exit(1)
+			}
+			b, _ := json.Marshal(client.PingLines(cfg, lines))
+			fmt.Println(string(b))
+			return
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
 		defer cancel()
 		lines, err := client.New(cfg).API().GetLines(ctx, cfg.Account)

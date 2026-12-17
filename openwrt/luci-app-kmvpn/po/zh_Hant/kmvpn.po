@@ -152,10 +152,6 @@ msgid "Optional. Use the token from the app instead of the password."
 msgstr "可選。直接使用 App 的 token，就不需要密碼。"
 
 #: htdocs/luci-static/resources/view/kmvpn/settings.js
-msgid "Line list"
-msgstr "線路清單"
-
-#: htdocs/luci-static/resources/view/kmvpn/settings.js
 msgid "Reload lines"
 msgstr "重新載入線路"
 
@@ -364,8 +360,8 @@ msgid "Kill switch (block when disconnected)"
 msgstr "Kill switch（斷線時擋住流量）"
 
 #: htdocs/luci-static/resources/view/kmvpn/settings.js
-msgid "While the VPN is disconnected or reconnecting, LAN traffic that should use the VPN is blocked instead of silently going through the normal network (global mode: all traffic; smart mode: mainland sites only). DNS does not fall back to the ISP DNS either. The router's own connections (VPN login, time sync) are not affected. Like the app, account problems and a VPN that never connects lift the block. Unticking \"Enable\" above also lifts it."
-msgstr "VPN 斷線或重新連線時，區網裝置該走 VPN 的流量會被擋下，不會偷偷改走原本的網路（全域模式：所有對外流量；智能模式：只有大陸網站）。DNS 也不會改回電信業者的 DNS。路由器自己的連線（登入 VPN、校時）不受影響。比照 App，帳號有問題或一直連不上時會解除封鎖。取消上方「啟用」也會解除。"
+msgid "While the VPN is disconnected or reconnecting, LAN traffic that should use the VPN is blocked instead of silently going through the normal network (global mode: all traffic; smart mode: mainland sites only). DNS does not fall back to the ISP DNS either. The router's own connections (VPN login, time sync) are not affected. Like the app, account problems and a VPN that never connects lift the block. Unticking \"Enable\" in the basic settings also lifts it."
+msgstr "VPN 斷線或重新連線時，區網裝置該走 VPN 的流量會被擋下，不會偷偷改走原本的網路（全域模式：所有對外流量；智能模式：只有大陸網站）。DNS 也不會改回電信業者的 DNS。路由器自己的連線（登入 VPN、校時）不受影響。比照 App，帳號有問題或一直連不上時會解除封鎖。取消基本設定的「啟用」也會解除。"
 
 #: htdocs/luci-static/resources/view/kmvpn/settings.js
 msgid "Some phones and TV boxes use their own DNS (e.g. 8.8.8.8) and so skip the VPN / split DNS. When on, DNS queries (port 53) from LAN devices to outside servers are answered by the router. Encrypted DNS (DoH, DoT) cannot be redirected."
@@ -389,5 +385,37 @@ msgstr "擋住 IPv6"
 msgid "On (LAN devices use IPv4 through the VPN)"
 msgstr "開啟（區網裝置改用 IPv4 走 VPN）"
 
-msgid "Global mode only. The VPN carries IPv4 only, so if your ISP provides IPv6, LAN devices could reach dual-stack sites over IPv6 and skip the VPN. When on, the router stops handing out IPv6 addresses of websites (AAAA records) and blocks LAN IPv6 to the internet, so devices use IPv4 through the VPN. Smart mode is not affected: IPv6 of mainland sites is already hidden there and other sites go direct as usual."
-msgstr "只在全域模式生效。VPN 只走 IPv4，如果網路業者有提供 IPv6，區網裝置連到同時支援 IPv6 的網站時可能改走 IPv6，繞過 VPN。開啟後，路由器不再回傳網站的 IPv6 地址（AAAA 紀錄），並擋住區網裝置往外的 IPv6，裝置會改用 IPv4 走 VPN。智能模式不受影響：大陸網站的 IPv6 本來就會被隱藏，其他網站照常直連。"
+msgid "Only when all traffic goes through the VPN (global mode, or smart mode on a line outside the mainland). The VPN carries IPv4 only, so if your ISP provides IPv6, LAN devices could reach dual-stack sites over IPv6 and skip the VPN. When on, the router stops handing out IPv6 addresses of websites (AAAA records) and blocks LAN IPv6 to the internet, so devices use IPv4 through the VPN. Smart mode on a mainland line is not affected: IPv6 of mainland sites is already hidden there and other sites go direct as usual."
+msgstr "只在所有流量都走 VPN 時生效（全域模式，或非中國線路的智能模式）。VPN 只走 IPv4，如果網路業者有提供 IPv6，區網裝置連到同時支援 IPv6 的網站時可能改走 IPv6，繞過 VPN。開啟後，路由器不再回傳網站的 IPv6 地址（AAAA 紀錄），並擋住區網裝置往外的 IPv6，裝置會改用 IPv4 走 VPN。中國線路的智能模式不受影響：大陸網站的 IPv6 本來就會被隱藏，其他網站照常直連。"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Measuring…"
+msgstr "測量中…"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Very fast"
+msgstr "很快"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Normal"
+msgstr "正常"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Slow"
+msgstr "較慢"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Very slow"
+msgstr "很慢"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Timeout"
+msgstr "逾時"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Smart mode works like in the app: it only splits on a mainland line (e.g. Shenzhen). On any other line (e.g. Hong Kong) all traffic goes through the VPN, same as global mode."
+msgstr "智能模式跟 App 一樣，只有中國線路（例如深圳）才會分流。其他線路（例如香港）所有流量都走 VPN，等同全域模式。"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Global (smart mode only splits on mainland lines)"
+msgstr "全域（智能模式只在中國線路分流）"

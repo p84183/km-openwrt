@@ -128,31 +128,20 @@ func (c *Client) Run(ctx context.Context) error {
 		s.BlockIPv6 = false
 	})
 
-	if c.cfg.Mode == "smart" || c.cfg.DNSMode() == "split" {
-		cn, file, err := c.cfg.CNList()
-		if err != nil {
-			return err
-		}
-		log.Printf("mainland list %s: %d networks, date %s", file, len(cn.Nets), orDash(cn.Date))
-		c.cnMu.Lock()
-		c.cn = cn
-		c.cnMu.Unlock()
+	c.cnMu.Lock()
+	err := c.loadCN()
+	if err == nil {
+		c.setupDNS()
 	}
-	killSwitch := c.cfg.KillSwitchOn()
-	// With the kill switch, DNS "vpn" also goes through the forwarder, so
-	// dnsmasq can keep pointing at it while the tunnel reconnects instead
-	// of falling back to the ISP's DNS.
-	// The IPv6 block also needs it, to drop AAAA records.
-	blockV6 := c.cfg.BlockIPv6Effective()
-	if dm := c.cfg.DNSMode(); dm == "split" || ((killSwitch || blockV6) && dm == "vpn") {
-		c.dns = &dnsproxy.Proxy{Listen: c.cfg.DNSListen, Foreign: net.JoinHostPort(c.cfg.ForeignDNS, "53"), CN: c.cn, VPNOnly: dm == "vpn", NoAAAA: blockV6}
-		if err := c.dns.Start(); err != nil {
-			log.Printf("dns forwarder disabled: %v", err)
-			c.dns = nil
-		} else {
-			defer c.dns.Close()
-		}
+	c.cnMu.Unlock()
+	if err != nil {
+		return err
 	}
+	defer func() {
+		if c.dns != nil { // switchMode may start or stop it
+			c.dns.Close()
+		}
+	}()
 
 	// kill switch / DNS redirect: installed for the whole run, so the LAN
 	// is also covered before the first connection and while reconnecting.
@@ -161,7 +150,7 @@ func (c *Client) Run(ctx context.Context) error {
 	c.cnMu.Lock()
 	c.guard = c.guardOptions()
 	c.cnMu.Unlock()
-	c.wantKS = killSwitch
+	c.wantKS = c.cfg.KillSwitchOn()
 	c.armKillSwitch()
 	defer func() {
 		c.guardMu.Lock()
@@ -177,7 +166,9 @@ func (c *Client) Run(ctx context.Context) error {
 		}
 	}()
 
-	if c.cn != nil && c.cfg.CNAutoUpdate() {
+	if c.cfg.CNAutoUpdate() && (c.cn != nil || c.cfg.ChosenMode == "smart") {
+		ctx, cancel := context.WithCancel(ctx)
+		defer cancel()
 		go c.cnUpdateLoop(ctx)
 	}
 
@@ -250,12 +241,17 @@ func (c *Client) ensureToken(ctx context.Context) error {
 	return nil
 }
 
-// lineID returns the configured line or the first line from the API.
+// lineID returns the configured line or the first line from the API. In smart
+// mode it also checks the line's flag on the fresh list, which decides
+// whether smart mode applies.
 func (c *Client) lineID(ctx context.Context) (int, error) {
-	if c.cfg.LineID != 0 {
+	if c.cfg.LineID != 0 && c.cfg.ChosenMode != "smart" {
 		return c.cfg.LineID, nil
 	}
 	lines, err := c.api.GetLines(ctx, c.cfg.Account)
+	if c.cfg.LineID != 0 && (err != nil || len(lines) == 0) {
+		return c.cfg.LineID, nil // the saved list decided the mode
+	}
 	if err != nil {
 		return 0, fmt.Errorf("取得線路失敗：%w", err)
 	}
@@ -263,19 +259,21 @@ func (c *Client) lineID(ctx context.Context) (int, error) {
 		return 0, fatal("API 沒有回傳任何線路")
 	}
 	if b, err := json.MarshalIndent(lines, "", "  "); err == nil {
-		_ = SaveLines(c.cfg.LinesFile, append(b, '\n')) // refresh the LuCI cache too
-	}
-	// a server picked without a line: use the line it belongs to
-	if c.cfg.ServerID != 0 {
-		for _, l := range lines {
-			for _, s := range l.Servers {
-				if s.LineServerID == c.cfg.ServerID {
-					return l.LineID, nil
-				}
-			}
+		// refresh the LuCI cache too
+		if err := SaveLines(c.cfg.LinesFile, append(b, '\n')); err != nil {
+			log.Printf("line list not saved: %v", err)
 		}
 	}
-	return lines[0].LineID, nil
+	l := c.cfg.pickLine(lines)
+	if m := c.cfg.modeOn(l); m != c.cfg.Mode {
+		if err := c.switchMode(m); err != nil {
+			return 0, fmt.Errorf("切換模式失敗：%w", err)
+		}
+	}
+	if l == nil {
+		return c.cfg.LineID, nil // not on the list: let the API decide
+	}
+	return l.LineID, nil
 }
 
 type candidate struct {
@@ -808,6 +806,7 @@ func (c *Client) armKillSwitch() {
 		waitDNS(c.dnsWait)
 	}
 	c.status.update(func(s *Status) {
+		s.ChosenMode = c.cfg.ChosenMode
 		s.Mode, s.KillSwitch, s.DNSRedirect, s.KillSwitchPaused = c.cfg.Mode, c.guard.KillSwitch, c.guard.DNSRedirect, false
 		s.BlockIPv6 = c.guard.BlockIPv6
 	})
