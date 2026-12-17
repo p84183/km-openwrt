@@ -144,6 +144,7 @@ func TestReloadModeWhileConnected(t *testing.T) {
 	lines := write("lines.json", `[{"LineId":1,"LineImage":"CN"},{"LineId":2,"LineImage":"HK"}]`, 0o644)
 	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
 	defer func(f func(string, []*net.IPNet, []*net.IPNet) (int, error)) { changeRoutes = f }(changeRoutes)
+	failing := 0 // how many of the routes to add fail
 	changeRoutes = func(_ string, add, del []*net.IPNet) (int, error) {
 		f, err := os.OpenFile(events, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
 		if err != nil {
@@ -151,7 +152,7 @@ func TestReloadModeWhileConnected(t *testing.T) {
 		}
 		defer f.Close()
 		_, err = fmt.Fprintln(f, "routes", add, del)
-		return 0, err
+		return min(failing, len(add)), err
 	}
 
 	for _, tc := range []struct {
@@ -198,9 +199,24 @@ func TestReloadModeWhileConnected(t *testing.T) {
 				t.Fatalf("kill switch %v, mode %s (want %s):\n%swant\n%s", tc.ks, c.cfg.Mode, mode, b, want)
 			}
 		}
+		armed := make(chan struct{})
+		go func() { c.armKillSwitch(); close(armed) }() // for the race detector
 		reload("global", tc.global)
+		<-armed
 		reload("global", "")
 		reload("smart", tc.smart)
+
+		// one of the new routes fails: nothing changes
+		failing = 1
+		if err := c.chooseMode("global", "global"); err == nil {
+			t.Fatal("no error with a route missing")
+		}
+		failing = 0
+		b, _ := os.ReadFile(events)
+		_ = os.Remove(events)
+		if want := "routes [0.0.0.0/1 128.0.0.0/1] []\nroutes [] [0.0.0.0/1 128.0.0.0/1]\n"; string(b) != want || c.cfg.Mode != "smart" || c.cfg.ChosenMode != "smart" || c.cn == nil {
+			t.Fatalf("route failed: mode %s\n%s", c.cfg.Mode, b)
+		}
 
 		// the kill switch table cannot be replaced: back to the old routes
 		write("fail", "", 0o644)
@@ -208,7 +224,7 @@ func TestReloadModeWhileConnected(t *testing.T) {
 			t.Fatal("no error")
 		}
 		_ = os.Remove(filepath.Join(dir, "fail"))
-		b, _ := os.ReadFile(events)
+		b, _ = os.ReadFile(events)
 		if want := "routes [0.0.0.0/1 128.0.0.0/1] []\nroutes [] [0.0.0.0/1 128.0.0.0/1]\n"; tc.ks && (string(b) != want || c.cfg.Mode != "smart" || c.cfg.ChosenMode != "smart" || c.cn == nil) {
 			t.Fatalf("after a failure: mode %s\n%s", c.cfg.Mode, b)
 		}

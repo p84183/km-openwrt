@@ -2,7 +2,7 @@ package client
 
 import (
 	"context"
-	"errors"
+	"fmt"
 	"log"
 	"net"
 	"strings"
@@ -147,6 +147,14 @@ func (c *Client) chosenMode() string {
 	return c.cfg.ChosenMode
 }
 
+// setChosenMode: written under both locks, so holding either is enough to
+// read it. The caller holds cnMu.
+func (c *Client) setChosenMode(mode string) {
+	c.guardMu.Lock()
+	defer c.guardMu.Unlock()
+	c.cfg.ChosenMode = mode
+}
+
 // ReloadMode applies the mode of a changed config without a restart (SIGHUP
 // from the init script, which restarts kmvpn for any other change). A
 // connected tunnel stays up.
@@ -179,9 +187,9 @@ func (c *Client) chooseMode(chosen, saved string) error {
 		mode = modeFor(chosen, c.line)
 	}
 	old := c.cfg.ChosenMode
-	c.cfg.ChosenMode = chosen
+	c.setChosenMode(chosen)
 	if err := c.switchMode(mode); err != nil {
-		c.cfg.ChosenMode = old
+		c.setChosenMode(old)
 		return err
 	}
 	c.status.update(func(s *Status) { s.ChosenMode = chosen })
@@ -218,10 +226,13 @@ func (c *Client) switchMode(mode string) (err error) {
 		if err != nil {
 			return err
 		}
-		if failed == len(add) {
-			return errors.New("無法加入任何路由")
+		if failed > 0 {
+			// with a route missing, its traffic would leave through the WAN
+			// once the old routes are gone
+			_, _ = changeRoutes(c.up.tun.Name, nil, add)
+			return fmt.Errorf("%d 條路由中有 %d 條加入失敗", len(add), failed)
 		}
-		log.Printf("%d routes for %s mode (%d failed)", len(add), mode, failed)
+		log.Printf("%d routes added for %s mode", len(add), mode)
 	}
 	g := c.guardOptions()
 	g.KillSwitch = c.guard.KillSwitch
