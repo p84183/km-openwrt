@@ -70,12 +70,15 @@ func (c *Client) applyCN(l *cnip.List) {
 	c.cnMu.Lock()
 	defer c.cnMu.Unlock()
 	old := c.cn
+	if old == nil {
+		return // switched to global mode while downloading
+	}
 	c.cn = l
 	if c.dns != nil {
 		c.dns.SetCN(l)
 	}
 	c.updateGuardCN(l)
-	if c.up == nil || c.cfg.Mode != "smart" || old == nil {
+	if c.up == nil || c.cfg.Mode != "smart" {
 		return
 	}
 	add, del := diffNets(old.Nets, l.Nets)

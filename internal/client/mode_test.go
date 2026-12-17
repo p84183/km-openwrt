@@ -77,7 +77,8 @@ func TestSwitchMode(t *testing.T) {
 		if err := c.loadCN(); err != nil {
 			t.Fatal(err)
 		}
-		c.startDNS()
+		c.setupDNS()
+		proxy := c.dns
 		c.guard, c.wantKS = c.guardOptions(), true
 		c.dnsWait = 0
 		c.armKillSwitch()
@@ -94,7 +95,7 @@ func TestSwitchMode(t *testing.T) {
 			if n := strings.Count(string(b), "---"); n != 1 || !strings.Contains(string(b), "reject with tcp reset") || strings.Contains(string(b), "@cn") != cnSet {
 				t.Fatalf("%s: %d nft calls:\n%s", want, n, b)
 			}
-			if c.dns == nil || c.dns.VPNOnly != (want == "global") || c.dns.NoAAAA != (want == "global") {
+			if c.dns == nil || c.dns != proxy || !c.dnsPinned || (c.cn != nil) != cnSet || c.dns.VPNOnly != (want == "global") || c.dns.NoAAAA != (want == "global") {
 				t.Fatalf("%s: dns forwarder %+v", want, c.dns)
 			}
 		}

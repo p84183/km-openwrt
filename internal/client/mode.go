@@ -81,21 +81,27 @@ func (c *Client) loadCN() error {
 	return nil
 }
 
-// startDNS (re)starts the DNS forwarder for the current mode. Caller holds
-// cnMu.
+// setupDNS starts the DNS forwarder the current mode needs, or changes the
+// running one in place: dnsmasq may be pinned to it, and closing it first
+// could end with the LAN's DNS back at the ISP. Caller holds cnMu.
 //
 // With the kill switch, DNS "vpn" also goes through the forwarder, so
 // dnsmasq can keep pointing at it while the tunnel reconnects instead of
 // falling back to the ISP's DNS. The IPv6 block also needs it, to drop AAAA
 // records.
-func (c *Client) startDNS() {
-	if c.dns != nil {
-		c.dns.Close()
-		c.dns = nil
-	}
+func (c *Client) setupDNS() {
 	blockV6 := c.cfg.BlockIPv6Effective()
 	dm := c.cfg.DNSMode()
 	if dm != "split" && (dm != "vpn" || !(c.cfg.KillSwitchOn() || blockV6)) {
+		// never with the kill switch on, so dnsmasq is not pinned to it
+		if c.dns != nil {
+			c.dns.Close()
+			c.dns = nil
+		}
+		return
+	}
+	if c.dns != nil {
+		c.dns.Configure(c.cn, dm == "vpn", blockV6)
 		return
 	}
 	p := &dnsproxy.Proxy{Listen: c.cfg.DNSListen, Foreign: net.JoinHostPort(c.cfg.ForeignDNS, "53"), CN: c.cn, VPNOnly: dm == "vpn", NoAAAA: blockV6}
@@ -115,7 +121,7 @@ func (c *Client) switchMode(mode string) error {
 	defer c.cnMu.Unlock()
 	c.guardMu.Lock()
 	defer c.guardMu.Unlock()
-	old := c.cfg.Mode
+	old, oldCN := c.cfg.Mode, c.cn
 	c.cfg.Mode = mode
 	if err := c.loadCN(); err != nil {
 		c.cfg.Mode = old
@@ -124,15 +130,14 @@ func (c *Client) switchMode(mode string) error {
 	g := c.guardOptions()
 	g.KillSwitch = c.guard.KillSwitch
 	if err := guardUp(g); err != nil {
-		c.cfg.Mode = old
+		c.cfg.Mode, c.cn = old, oldCN
 		return err
 	}
 	c.guard = g
-	c.startDNS()
-	if c.dns == nil && c.dnsPinned {
-		c.dnsPinned = false
-		c.setDNS("")
+	if mode != "smart" && c.cfg.DNSMode() != "split" {
+		c.cn = nil // not needed; also stops the daily update
 	}
+	c.setupDNS()
 	log.Printf("the line's country changed: %s mode now (%s chosen)", mode, c.cfg.ChosenMode)
 	c.status.update(func(s *Status) { s.Mode, s.BlockIPv6, s.DNSRedirect = mode, g.BlockIPv6, g.DNSRedirect })
 	return nil

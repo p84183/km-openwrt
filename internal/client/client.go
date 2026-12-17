@@ -131,14 +131,14 @@ func (c *Client) Run(ctx context.Context) error {
 	c.cnMu.Lock()
 	err := c.loadCN()
 	if err == nil {
-		c.startDNS()
+		c.setupDNS()
 	}
 	c.cnMu.Unlock()
 	if err != nil {
 		return err
 	}
 	defer func() {
-		if c.dns != nil { // switchMode may have replaced it
+		if c.dns != nil { // switchMode may start or stop it
 			c.dns.Close()
 		}
 	}()
