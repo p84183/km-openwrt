@@ -25,6 +25,13 @@ func (c *Client) cnUpdateLoop(ctx context.Context) {
 		if sleep(ctx, wait); ctx.Err() != nil {
 			return
 		}
+		c.cnMu.Lock()
+		using := c.cn != nil
+		c.cnMu.Unlock()
+		if !using { // smart mode on a line where it does not apply
+			wait = cnRetry
+			continue
+		}
 		l, st, err := u.Update(ctx)
 		switch {
 		case err != nil:

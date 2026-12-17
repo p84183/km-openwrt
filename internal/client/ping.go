@@ -22,6 +22,8 @@ var (
 
 type control = func(network, address string, c syscall.RawConn) error
 
+const pingAtOnce = 32 // servers measured at the same time
+
 const defaultLinesFile = "/usr/share/kmvpn/lines.json"
 
 // SavedLines returns the cached line list, or the one from the package.
@@ -58,13 +60,18 @@ func pingLines(bind control, lines []api.Line) map[string]int {
 	out := make(map[string]int, len(lines))
 	var mu sync.Mutex
 	var wg sync.WaitGroup
+	for _, l := range lines { // before any goroutine writes
+		out[strconv.Itoa(l.LineID)] = -1
+	}
+	slots := make(chan struct{}, pingAtOnce)
 	for _, l := range lines {
 		id := strconv.Itoa(l.LineID)
-		out[id] = -1
 		for _, s := range l.Servers {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
+				slots <- struct{}{}
+				defer func() { <-slots }()
 				ms := pingServer(bind, s)
 				mu.Lock()
 				defer mu.Unlock()
