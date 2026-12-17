@@ -315,6 +315,7 @@ return view.extend({
 		o = s.taboption('advanced', form.Flag, 'cn_update', _('Update mainland China IP list'), cnipDesc(data[2]));
 		o.default = '1';
 		o.rmempty = false;
+		o.retain = true; // keep it in global mode: a mode change alone needs no VPN restart
 		o.depends('mode', 'smart');
 
 		o = s.taboption('advanced', form.Button, '_cnip', ' ');

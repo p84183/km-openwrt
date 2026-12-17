@@ -72,6 +72,11 @@ func main() {
 
 	switch cmd {
 	case "run":
+		// first of all: an early SIGHUP waits in the channel instead of killing
+		// kmvpn. Sent when the list changed (`kmvpn cnip update`) or only the
+		// mode did (init script).
+		hup := make(chan os.Signal, 1)
+		signal.Notify(hup, syscall.SIGHUP)
 		cfg := mustConfig(*cfgPath)
 		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 		defer stop()
@@ -81,11 +86,10 @@ func main() {
 		}
 		log.Printf("kmvpn %s starting, account=%d mode=%s protocol=%s", version, cfg.Account, mode, cfg.Protocol)
 		c := client.New(cfg)
-		hup := make(chan os.Signal, 1)
-		signal.Notify(hup, syscall.SIGHUP) // `kmvpn cnip update` changed the list
 		go func() {
 			for range hup {
 				c.ReloadCN()
+				c.ReloadMode(ctx, *cfgPath)
 			}
 		}()
 		_ = c.Run(ctx)

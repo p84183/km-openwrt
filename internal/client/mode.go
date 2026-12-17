@@ -1,12 +1,17 @@
 package client
 
 import (
+	"context"
+	"fmt"
 	"log"
 	"net"
 	"strings"
+	"time"
 
 	"github.com/p84183/km-openwrt/internal/api"
+	"github.com/p84183/km-openwrt/internal/cnip"
 	"github.com/p84183/km-openwrt/internal/dnsproxy"
+	"github.com/p84183/km-openwrt/internal/netcfg"
 )
 
 // pickLine returns the line kmvpn uses: the configured one, else the line of
@@ -88,57 +93,213 @@ func (c *Client) loadCN() error {
 // With the kill switch, DNS "vpn" also goes through the forwarder, so
 // dnsmasq can keep pointing at it while the tunnel reconnects instead of
 // falling back to the ISP's DNS. The IPv6 block also needs it, to drop AAAA
-// records.
-func (c *Client) setupDNS() {
+// records. A forwarder that is no longer needed is only let go: the caller
+// closes it once dnsmasq has stopped asking it.
+func (c *Client) setupDNS() error {
 	blockV6 := c.cfg.BlockIPv6Effective()
 	dm := c.cfg.DNSMode()
 	if dm != "split" && (dm != "vpn" || !(c.cfg.KillSwitchOn() || blockV6)) {
-		// never with the kill switch on, so dnsmasq is not pinned to it
-		if c.dns != nil {
-			c.dns.Close()
-			c.dns = nil
-		}
-		return
+		c.dns = nil // never with the kill switch on, so dnsmasq is not pinned to it
+		return nil
 	}
 	if c.dns != nil {
 		c.dns.Configure(c.cn, dm == "vpn", blockV6)
-		return
+		return nil
 	}
 	p := &dnsproxy.Proxy{Listen: c.cfg.DNSListen, Foreign: net.JoinHostPort(c.cfg.ForeignDNS, "53"), CN: c.cn, VPNOnly: dm == "vpn", NoAAAA: blockV6}
 	if err := p.Start(); err != nil {
-		log.Printf("dns forwarder disabled: %v", err)
-		return
+		return fmt.Errorf("dns forwarder: %w", err)
 	}
 	c.dns = p
+	return nil
 }
 
-// switchMode changes the mode while the tunnel is down, because the fresh
-// line list shows another flag than the saved one. The kill switch table is
-// replaced in one transaction, so the LAN is never unblocked; a paused kill
-// switch stays paused. On an error the old mode stays.
-func (c *Client) switchMode(mode string) error {
+// modeNets are the networks a mode sends into the tunnel.
+func modeNets(mode string, cn *cnip.List, serverIP net.IP) []*net.IPNet {
+	if mode != "smart" {
+		_, a, _ := net.ParseCIDR("0.0.0.0/1")
+		_, b, _ := net.ParseCIDR("128.0.0.0/1")
+		return []*net.IPNet{a, b}
+	}
+	out := make([]*net.IPNet, 0, len(cn.Nets))
+	for _, n := range cn.Nets {
+		if !n.Contains(serverIP) { // keep the tunnel itself on the WAN
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+// checkLine remembers the line from the fresh list and changes the mode when
+// its country is not the one the mode was chosen for.
+func (c *Client) checkLine(l *api.Line) error {
 	c.cnMu.Lock()
 	defer c.cnMu.Unlock()
+	if l != nil {
+		c.line = l
+	}
+	return c.switchMode(c.cfg.modeOn(l))
+}
+
+func (c *Client) chosenMode() string {
+	c.cnMu.Lock()
+	defer c.cnMu.Unlock()
+	return c.cfg.ChosenMode
+}
+
+// setChosenMode: written under both locks, so holding either is enough to
+// read it. The caller holds cnMu.
+func (c *Client) setChosenMode(mode string) {
 	c.guardMu.Lock()
 	defer c.guardMu.Unlock()
-	old, oldCN := c.cfg.Mode, c.cn
-	c.cfg.Mode = mode
-	if err := c.loadCN(); err != nil {
-		c.cfg.Mode = old
+	c.cfg.ChosenMode = mode
+}
+
+// ReloadMode applies the mode of a changed config without a restart (SIGHUP
+// from the init script, which restarts kmvpn for any other change). A
+// connected tunnel stays up.
+func (c *Client) ReloadMode(ctx context.Context, path string) {
+	cfg, err := LoadConfig(path)
+	if err != nil {
+		log.Printf("config not reloaded: %v", err)
+		return
+	}
+	for try := 1; ctx.Err() == nil; try++ {
+		if err = c.chooseMode(cfg.ChosenMode, cfg.Mode); err == nil {
+			return
+		}
+		log.Printf("mode not changed: %v", err)
+		if try == 3 {
+			c.status.update(func(s *Status) { s.Message = "切換模式失敗，仍使用原本的模式：" + err.Error() })
+			return
+		}
+		sleep(ctx, 5*time.Second)
+	}
+}
+
+// chooseMode: saved is the mode in effect according to the saved line list,
+// used until a fresh one was seen.
+func (c *Client) chooseMode(chosen, saved string) error {
+	c.cnMu.Lock()
+	defer c.cnMu.Unlock()
+	mode := saved
+	if c.line != nil {
+		mode = modeFor(chosen, c.line)
+	}
+	old := c.cfg.ChosenMode
+	c.setChosenMode(chosen)
+	if err := c.switchMode(mode); err != nil {
+		c.setChosenMode(old)
 		return err
+	}
+	c.status.update(func(s *Status) { s.ChosenMode = chosen })
+	return nil
+}
+
+// switchMode changes the mode in effect, with the tunnel up or down. The
+// caller holds cnMu. On an error the old mode stays.
+//
+// The order leaves no moment in which traffic that belongs in the tunnel in
+// both modes can get out: routes of the new mode first, then the kill switch
+// table (replaced in one transaction; a paused one stays paused), then DNS,
+// and the old routes last.
+func (c *Client) switchMode(mode string) (err error) {
+	if mode == c.cfg.Mode {
+		return nil
+	}
+	c.guardMu.Lock()
+	defer c.guardMu.Unlock()
+	oldMode, oldCN, oldDNS := c.cfg.Mode, c.cn, c.dns
+	c.cfg.Mode = mode
+	defer func() {
+		if err != nil {
+			if oldDNS == nil && c.dns != nil {
+				c.dns.Close()
+				c.dns = nil
+			}
+			c.cfg.Mode, c.cn = oldMode, oldCN
+		}
+	}()
+	if err := c.loadCN(); err != nil {
+		return err
+	}
+	if oldDNS == nil {
+		// nobody asks it yet; without it dnsmasq would go to the ISP's DNS,
+		// so find out before anything else changes
+		if err := c.setupDNS(); err != nil {
+			return err
+		}
+	}
+	var add, del []*net.IPNet
+	if c.up != nil {
+		add, del = modeNets(mode, c.cn, c.up.serverIP), modeNets(oldMode, oldCN, c.up.serverIP)
+		failed, err := changeRoutes(c.up.tun.Name, add, nil)
+		if err != nil {
+			return err
+		}
+		if failed > 0 {
+			// with a route missing, its traffic would leave through the WAN
+			// once the old routes are gone
+			_, _ = changeRoutes(c.up.tun.Name, nil, add)
+			return fmt.Errorf("%d 條路由中有 %d 條加入失敗", len(add), failed)
+		}
+		log.Printf("%d routes added for %s mode", len(add), mode)
 	}
 	g := c.guardOptions()
 	g.KillSwitch = c.guard.KillSwitch
 	if err := guardUp(g); err != nil {
-		c.cfg.Mode, c.cn = old, oldCN
+		if c.up != nil {
+			_, _ = changeRoutes(c.up.tun.Name, nil, add)
+		}
 		return err
 	}
 	c.guard = g
 	if mode != "smart" && c.cfg.DNSMode() != "split" {
 		c.cn = nil // not needed; also stops the daily update
 	}
-	c.setupDNS()
-	log.Printf("the line's country changed: %s mode now (%s chosen)", mode, c.cfg.ChosenMode)
+	if oldDNS != nil {
+		_ = c.setupDNS() // already running: cannot fail
+	}
+	if c.up != nil {
+		c.up.pointDNS()
+		c.runHook("flush", nil) // answers cached for the old mode
+		// what is left over still goes through the tunnel: slower, not a leak
+		msg := ""
+		failed, err := changeRoutes(c.up.tun.Name, nil, del)
+		if err != nil || failed > 0 {
+			failed, err = changeRoutes(c.up.tun.Name, nil, del)
+		}
+		if err != nil || failed > 0 {
+			log.Printf("old routes not removed: %d of %d failed, err %v", failed, len(del), err)
+			msg = "模式已切換，但舊路由沒有刪乾淨，部分流量仍會走 VPN；重新連線後會恢復正常"
+		}
+		c.status.update(func(s *Status) { s.Message = msg })
+	}
+	if oldDNS != nil && c.dns == nil {
+		oldDNS.Close()
+	}
+	log.Printf("%s mode now (%s chosen)", mode, c.cfg.ChosenMode)
 	c.status.update(func(s *Status) { s.Mode, s.BlockIPv6, s.DNSRedirect = mode, g.BlockIPv6, g.DNSRedirect })
 	return nil
+}
+
+// changeRoutes adds and deletes routes through the tunnel and returns how
+// many could not be changed. A variable for the tests.
+var changeRoutes = func(dev string, add, del []*net.IPNet) (failed int, err error) {
+	rb, err := netcfg.NewRouteBatch()
+	if err != nil {
+		return 0, err
+	}
+	defer rb.Close()
+	for _, n := range add {
+		if rb.Add(netcfg.Route{Dst: n, Dev: dev}) != nil {
+			failed++
+		}
+	}
+	for _, n := range del {
+		if rb.Del(netcfg.Route{Dst: n, Dev: dev}) != nil {
+			failed++
+		}
+	}
+	return failed, nil
 }

@@ -39,6 +39,7 @@
 - 帳號用「帳號 + 密碼」（呼叫 `/Member/Login` 換 token），或直接填 token。
 - 兩種模式：全域、智能（只有中國大陸 IP 走 VPN）。
 - **智能模式只在中國線路分流**（2026-12-17 修正，使用者指出）：比照 Android `BaseFragment.startVpnConnectService` 與 iOS `VPN.swift` 的 `isChina()`，線路的 `LineImage` 是 `CN` 才分流，其他線路（香港等）等同全域：路由、DNS、kill switch、IPv6 封鎖都照全域。線路清單讀 `/etc/kmvpn/lines.json`，沒有就讀套件內建的；清單裡找不到線路時維持使用者選的模式。選了智能模式時，每次連線前會向 API 取最新清單核對旗幟（指定線路時取不到就沿用已存的清單）；旗幟變了就在同一個程序內切換模式：kill switch 的規則一次換掉，中間不放行；DNS 轉發器不關掉，直接換設定，dnsmasq 全程指向它，查詢不會改走 ISP 的 DNS；換到全域時丟掉大陸 IP 清單並停止每日更新。換不成就維持舊模式並重試。清單存檔失敗只記 log，不影響判斷。LuCI 狀態表多一列「模式」顯示實際生效的模式。
+- **只改模式不重啟**（2026-12-17 使用者提出）：只有「模式」變更時，Save & Apply 不會重啟 kmvpn，VPN 連線保持著。init script 把模式以外的設定算成雜湊（`/var/etc/kmvpn.restart`）交給 procd 判斷要不要重啟；只有模式不同時改送 SIGHUP，kmvpn 重讀設定後切換。順序是：先加新模式的路由、換 kill switch 規則（一次換掉）、換 DNS 並清掉 dnsmasq 快取、最後才刪舊路由，所以兩種模式都該走 VPN 的流量中途不會外洩。新路由只要有一條沒加成功就整個放棄（缺的那條在刪掉舊路由後會直接走 WAN，kill switch 關著時就會外洩）；DNS 轉發器開不起來也一樣放棄，不讓 dnsmasq 退回 ISP 的 DNS。失敗時退回原本的模式，每 5 秒重試，3 次都失敗就在 LuCI 顯示訊息。換了出口的既有連線會中斷，要由程式自己重連。改線路、帳號等其他設定照舊會重啟。
 - 大陸 IP 清單用 `scripts/gen-cn-ip.sh` 從 APNIC 公開資料產生，不直接複製 App 內的檔案。
 - LAN 流量透過防火牆區域 `kmvpn`（綁定 `kmvpn0`、masquerade、MSS clamping）轉出。
 
@@ -183,6 +184,7 @@
 6. [ ] **自訂分流規則**：讓使用者在 LuCI 指定某些網域／IP 一定走 VPN 或一定直連（智能模式補強）。
 7. [ ] 確定目標機型；若有低階機（≤16MB flash / ≤64MB RAM）需求，評估改寫成 C，或用 UPX 壓縮 Go 執行檔。
 8. [ ] 加上 OpenWrt SDK 用的 `Makefile`（golang-package.mk），讓套件可以進正式 feed、對應精確的 Architecture（自建 feed 做好後優先度低）。
+9. [ ] **路由衝突**：加路由用 replace，若路由器上已有相同網段的路由（例如另一個 VPN 的 `0.0.0.0/1`），會蓋掉它，切換模式失敗退回或斷線時也不會還原。kmvpn 一開始就是這樣，不是 PR #16 造成的；真的要跟其他 VPN 並存時再處理。
 
 ### 不做
 

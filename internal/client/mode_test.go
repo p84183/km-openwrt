@@ -3,6 +3,7 @@ package client
 import (
 	"context"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -10,6 +11,9 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/p84183/km-openwrt/internal/api"
+	"github.com/p84183/km-openwrt/internal/netcfg"
 )
 
 func TestSmartModeOnlyOnMainlandLines(t *testing.T) {
@@ -77,7 +81,9 @@ func TestSwitchMode(t *testing.T) {
 		if err := c.loadCN(); err != nil {
 			t.Fatal(err)
 		}
-		c.setupDNS()
+		if err := c.setupDNS(); err != nil {
+			t.Fatal(err)
+		}
 		proxy := c.dns
 		c.guard, c.wantKS = c.guardOptions(), true
 		c.dnsWait = 0
@@ -116,5 +122,183 @@ func TestSwitchMode(t *testing.T) {
 	}
 	if calls != 8 {
 		t.Errorf("%d line requests", calls)
+	}
+}
+
+// Only the mode changes in the config (SIGHUP) while connected: the tunnel
+// stays, new routes come before the kill switch and old ones go last.
+func TestReloadModeWhileConnected(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs sh")
+	}
+	dir := t.TempDir()
+	write := func(name, s string, perm os.FileMode) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte(s), perm); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	events := filepath.Join(dir, "events")
+	write("nft", "#!/bin/sh\n[ -e "+dir+"/fail ] && exit 1\ncat >/dev/null; echo guard >> "+events+"\n", 0o755)
+	hook := write("hook", "#!/bin/sh\necho hook $1 $DNS_SERVER >> "+events+"\n", 0o755)
+	cn := write("cn.txt", "1.0.1.0/24\n9.9.9.0/24\n", 0o644)
+	lines := write("lines.json", `[{"LineId":1,"LineImage":"CN"},{"LineId":2,"LineImage":"HK"}]`, 0o644)
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	defer func(f func(string, []*net.IPNet, []*net.IPNet) (int, error)) { changeRoutes = f }(changeRoutes)
+	failing := 0 // how many of the routes to add fail
+	stuck := 0   // how many times deleting fails
+	changeRoutes = func(_ string, add, del []*net.IPNet) (int, error) {
+		f, err := os.OpenFile(events, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+		if err != nil {
+			return 0, err
+		}
+		defer f.Close()
+		_, err = fmt.Fprintln(f, "routes", add, del)
+		if len(del) > 0 && stuck > 0 {
+			stuck--
+			return 1, err
+		}
+		return min(failing, len(add)), err
+	}
+
+	for _, tc := range []struct {
+		ks            bool
+		smart, global string
+	}{
+		// kill switch: dnsmasq stays on the forwarder the whole time
+		{ks: true,
+			global: "routes [0.0.0.0/1 128.0.0.0/1] []\nguard\nhook flush\nroutes [] [1.0.1.0/24]\n",
+			smart:  "routes [1.0.1.0/24] []\nguard\nhook flush\nroutes [] [0.0.0.0/1 128.0.0.0/1]\n"},
+		// without it dnsmasq moves between the forwarder and the VPN's DNS
+		{ks: false,
+			global: "routes [0.0.0.0/1 128.0.0.0/1] []\nguard\nhook dns 8.8.8.8\nhook flush\nroutes [] [1.0.1.0/24]\n",
+			smart:  "routes [1.0.1.0/24] []\nguard\nhook dns 127.0.0.1#0\nhook flush\nroutes [] [0.0.0.0/1 128.0.0.0/1]\n"},
+	} {
+		conf := func(mode string) string {
+			return write("config.json", fmt.Sprintf(`{"account":1,"token":"t","line_id":1,"mode":%q,"kill_switch":%v,"block_ipv6":false,
+				"hook":%q,"state_dir":%q,"cn_route_file":%q,"cn_update_file":%q,"lines_file":%q,"dns_listen":"127.0.0.1:0"}`,
+				mode, tc.ks, hook, dir, cn, dir+"/none", lines), 0o644)
+		}
+		cfg, err := LoadConfig(conf("smart"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		c := New(cfg)
+		c.dnsWait = 0
+		if err := c.loadCN(); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.setupDNS(); err != nil {
+			t.Fatal(err)
+		}
+		c.guard, c.wantKS = c.guardOptions(), tc.ks
+		c.armKillSwitch()
+		up := &upState{c: c, serverIP: net.IPv4(9, 9, 9, 9), tun: &netcfg.Tun{Name: "kmvpn0"}, vpnDNS: net.IPv4(8, 8, 8, 8)}
+		up.pointDNS()
+		c.setUp(up)
+		_ = os.Remove(events)
+
+		reload := func(mode, want string) {
+			t.Helper()
+			c.ReloadMode(context.Background(), conf(mode))
+			b, _ := os.ReadFile(events)
+			_ = os.Remove(events)
+			if c.cfg.Mode != mode || string(b) != want || (c.cn != nil) != (mode == "smart") {
+				t.Fatalf("kill switch %v, mode %s (want %s):\n%swant\n%s", tc.ks, c.cfg.Mode, mode, b, want)
+			}
+		}
+		armed := make(chan struct{})
+		go func() { c.armKillSwitch(); close(armed) }() // for the race detector
+		reload("global", tc.global)
+		<-armed
+		reload("global", "")
+		reload("smart", tc.smart)
+
+		// old routes cannot be deleted: one retry, then it shows in the status
+		for n, want := range []bool{1: false, 2: true} {
+			if n == 0 {
+				continue
+			}
+			mode := []string{1: "global", 2: "smart"}[n]
+			stuck = n
+			if err := c.chooseMode(mode, mode); err != nil || c.cfg.Mode != mode {
+				t.Fatalf("mode %s err %v", c.cfg.Mode, err)
+			}
+			b, _ := os.ReadFile(events)
+			_ = os.Remove(events)
+			if got := strings.Count(string(b), "routes [] ["); got != 2 || (c.status.s.Message != "") != want {
+				t.Fatalf("%d deletes, message %q\n%s", got, c.status.s.Message, b)
+			}
+		}
+
+		// one of the new routes fails: nothing changes
+		failing = 1
+		if err := c.chooseMode("global", "global"); err == nil {
+			t.Fatal("no error with a route missing")
+		}
+		failing = 0
+		b, _ := os.ReadFile(events)
+		_ = os.Remove(events)
+		if want := "routes [0.0.0.0/1 128.0.0.0/1] []\nroutes [] [0.0.0.0/1 128.0.0.0/1]\n"; string(b) != want || c.cfg.Mode != "smart" || c.cfg.ChosenMode != "smart" || c.cn == nil {
+			t.Fatalf("route failed: mode %s\n%s", c.cfg.Mode, b)
+		}
+
+		// the kill switch table cannot be replaced: back to the old routes
+		write("fail", "", 0o644)
+		if err := c.chooseMode("global", "global"); err == nil && tc.ks {
+			t.Fatal("no error")
+		}
+		_ = os.Remove(filepath.Join(dir, "fail"))
+		b, _ = os.ReadFile(events)
+		if want := "routes [0.0.0.0/1 128.0.0.0/1] []\nroutes [] [0.0.0.0/1 128.0.0.0/1]\n"; tc.ks && (string(b) != want || c.cfg.Mode != "smart" || c.cfg.ChosenMode != "smart" || c.cn == nil) {
+			t.Fatalf("after a failure: mode %s\n%s", c.cfg.Mode, b)
+		}
+		_ = os.Remove(events)
+
+		// another line in use (Hong Kong): smart and global are the same
+		if tc.ks {
+			if err := c.checkLine(&api.Line{LineID: 2, LineImage: "HK"}); err != nil || c.cfg.Mode != "global" {
+				t.Fatalf("mode %s err %v", c.cfg.Mode, err)
+			}
+			_ = os.Remove(events)
+			reload("global", "")
+			c.ReloadMode(context.Background(), conf("smart"))
+			if b, _ := os.ReadFile(events); c.cfg.Mode != "global" || c.cfg.ChosenMode != "smart" || len(b) > 0 {
+				t.Fatalf("mode %s chosen %s\n%s", c.cfg.Mode, c.cfg.ChosenMode, b)
+			}
+		}
+		if c.dns != nil {
+			c.dns.Close()
+		}
+	}
+}
+
+// The DNS forwarder cannot start: stay in the old mode, or dnsmasq would end
+// up at the ISP's DNS.
+func TestSwitchModeNeedsDNSForwarder(t *testing.T) {
+	busy, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer busy.Close()
+	defer func(f func(string, []*net.IPNet, []*net.IPNet) (int, error)) { changeRoutes = f }(changeRoutes)
+	changeRoutes = func(string, []*net.IPNet, []*net.IPNet) (int, error) {
+		t.Error("routes changed")
+		return 0, nil
+	}
+	cn := filepath.Join(t.TempDir(), "cn.txt")
+	_ = os.WriteFile(cn, []byte("1.0.1.0/24\n"), 0o644)
+	off := false
+	cfg := &Config{Account: 1, Token: "t", Mode: "global", ChosenMode: "global", KillSwitch: &off, BlockIPv6: &off,
+		StateDir: t.TempDir(), CNRouteFile: cn, CNUpdateFile: cn + ".none", DNSListen: busy.LocalAddr().String()}
+	cfg.setDefaults()
+	c := New(cfg)
+	c.setUp(&upState{c: c, serverIP: net.IPv4(9, 9, 9, 9), tun: &netcfg.Tun{Name: "kmvpn0"}, vpnDNS: net.IPv4(8, 8, 8, 8)})
+	if err := c.chooseMode("smart", "smart"); err == nil {
+		t.Fatal("no error")
+	}
+	if c.cfg.Mode != "global" || c.cfg.ChosenMode != "global" || c.dns != nil || c.cn != nil {
+		t.Fatalf("mode %s chosen %s dns %v", c.cfg.Mode, c.cfg.ChosenMode, c.dns)
 	}
 }
