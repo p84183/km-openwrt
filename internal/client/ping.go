@@ -45,13 +45,17 @@ func SavedLines(cfg *Config) ([]api.Line, error) {
 // none answers. It needs no login. The sockets bypass the tunnel, otherwise
 // global mode would measure the way through the current VPN server.
 func PingLines(cfg *Config, lines []api.Line) map[string]int {
-	out := make(map[string]int, len(lines))
 	// look the WAN up once: with the mainland routes it takes 0.1 s, which
 	// must not count as latency
 	var bind control
 	if wan, err := netcfg.DefaultRoute(cfg.Device); err == nil {
 		bind = netcfg.BindDevice(wan.Dev)
 	}
+	return pingLines(bind, lines)
+}
+
+func pingLines(bind control, lines []api.Line) map[string]int {
+	out := make(map[string]int, len(lines))
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	for _, l := range lines {

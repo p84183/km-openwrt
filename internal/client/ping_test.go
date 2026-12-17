@@ -49,7 +49,7 @@ func TestPingLines(t *testing.T) {
 	l2.Close()
 
 	srv := func(u, tc int) api.Server { return api.Server{ServerIP: "127.0.0.1", UDPPort: u, TCPPort: tc} }
-	got := PingLines(&Config{Device: "kmvpn0"}, []api.Line{
+	got := pingLines(nil, []api.Line{
 		{LineID: 1, Servers: []api.Server{srv(udp(true), tcpClosed)}},
 		{LineID: 2, Servers: []api.Server{srv(udp(false), tcpOpen)}}, // UDP silent: TCP
 		{LineID: 3, Servers: []api.Server{srv(udp(false), tcpClosed)}},
