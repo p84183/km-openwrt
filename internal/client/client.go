@@ -10,7 +10,6 @@ import (
 	"log"
 	"net"
 	"os"
-	"os/exec"
 	"strconv"
 	"strings"
 	"sync"
@@ -501,7 +500,12 @@ func (c *Client) login(conn tunnel.Conn, memberIP string, tries int, timeout tim
 					if c.freshToken {
 						// a token the API has just issued: asking for
 						// another one will not help
-						return li, fatal("登入被拒：%s（剛取得的 token 也不被接受，伺服器可能還不支援用戶端類型 %d）", li.Result, c.cfg.ClientType)
+						hint := ""
+						if c.cfg.ClientType == 7 {
+							// the VPN servers refuse this type so far
+							hint = "，伺服器可能還不支援用戶端類型 7"
+						}
+						return li, fatal("登入被拒：%s（剛取得的 token 也不被接受%s）", li.Result, hint)
 					}
 					return li, errTokenRejected // refresh it through the API next cycle
 				}
@@ -773,20 +777,6 @@ func (c *Client) dnsListenServer() string {
 // setDNS makes dnsmasq forward to server ("" = back to the normal upstream).
 func (c *Client) setDNS(server string) {
 	c.runHook("dns", []string{"DNS_SERVER=" + server})
-}
-
-func (c *Client) runHook(action string, env []string) {
-	if c.cfg.Hook == "" {
-		return
-	}
-	if _, err := os.Stat(c.cfg.Hook); err != nil {
-		return
-	}
-	cmd := exec.Command(c.cfg.Hook, action)
-	cmd.Env = append(os.Environ(), env...)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		log.Printf("hook %s: %v %s", action, err, strings.TrimSpace(string(out)))
-	}
 }
 
 func hostNet(ip net.IP) *net.IPNet {

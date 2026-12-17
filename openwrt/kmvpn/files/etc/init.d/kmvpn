@@ -106,8 +106,9 @@ start_service() {
 	procd_set_param file /etc/config/kmvpn
 	procd_set_param respawn 3600 5 0
 	# on stop kmvpn restarts dnsmasq before it lifts the kill switch, which
-	# takes 4 s or more on slow routers; procd's default is SIGKILL after 5 s
-	procd_set_param term_timeout 20
+	# takes 4 s or more on slow routers; procd's default is SIGKILL after 5 s.
+	# Longer than hookTimeout (30 s) in Go, so kmvpn can end a stuck hook.
+	procd_set_param term_timeout 40
 	procd_set_param stdout 1
 	procd_set_param stderr 1
 	procd_close_instance

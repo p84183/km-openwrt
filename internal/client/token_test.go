@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -87,6 +88,21 @@ func TestTokenRejected(t *testing.T) {
 	}
 	if logins.Load() != 1 || tcp.Load() != 0 {
 		t.Fatalf("logins=%d tcp=%d", logins.Load(), tcp.Load())
+	}
+	if strings.Contains(fe.Error(), "用戶端類型") {
+		t.Fatalf("client type %d: %v", c.cfg.ClientType, fe)
+	}
+}
+
+// Only type 7 is known to be refused by the VPN servers.
+func TestTokenRejectedClientType7(t *testing.T) {
+	c, _, _ := tokenServer(t)
+	c.cfg.ClientType = 7
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var fe *fatalError
+	if err := c.cycle(ctx); !errors.As(err, &fe) || !strings.Contains(fe.Error(), "用戶端類型 7") {
+		t.Fatalf("got %v", err)
 	}
 }
 

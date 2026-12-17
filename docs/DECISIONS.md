@@ -52,9 +52,11 @@
 
 - **實測後的修正（2026-12-15）**：
   - 每次啟動都會誤解除 kill switch：hook 重啟 dnsmasq 後、尚未開始聽 53 埠，第一次 API 登入就失敗，被當成「從沒連上」。改成重啟後等 dnsmasq 有回應（最多 10 秒）。
-  - 儲存並套用時，舊程序先解除擋住、再花約 4 秒重啟 dnsmasq，這段時間會漏。改成先還原 DNS、最後才解除擋住；procd `term_timeout` 改 20 秒；hook 加 lock。實測 reload 完全沒漏、手動 restart 剩不到 1 秒。
+  - 儲存並套用時，舊程序先解除擋住、再花約 4 秒重啟 dnsmasq，這段時間會漏。改成先還原 DNS、最後才解除擋住；procd `term_timeout` 加長（現為 40 秒）；hook 加 lock。實測 reload 完全沒漏、手動 restart 剩不到 1 秒。
   - 路由器關機／重開時，kmvpn 停止後 Wi-Fi 還會運作約 2 秒而漏出流量。改成 init 腳本的 `shutdown()` 留下 `/var/run/kmvpn/shutdown` 標記，kmvpn 會登出但不解除擋住；實測沒有漏。
-  - token 被拒時，不再拿空 token 去試其他伺服器；API 剛發的 token 也被拒就當帳號錯誤（同 App：result 2 直接停止），10 分鐘後重試。
+  - hook 最多跑 30 秒（`hookTimeout`），逾時就結束整個 process group。`lock` 是用背景程序持有鎖，只殺 shell 的話鎖不會放開，之後的 hook 和停止服務都會卡住。`term_timeout` 要比它長，kmvpn 才來得及自己收拾。
+  - token 被拒（LOGIN result 2）時，不再拿空 token 去試其他伺服器，改成跟 API 重新拿一次 token；新的也被拒才當帳號錯誤，10 分鐘後重試。**這裡跟 App 不同**：Android（`KmVpnService.kt`）和 iOS（`LoginResultPayload.swift`）收到 result 2 就直接停止，由使用者在畫面上重新登入或重試。路由器沒有人在旁邊操作，而且 UCI 裡存著密碼，token 過期或失效時可以自己換新的，所以多試這一次。直接填 token（沒有用密碼）時沒辦法換，會直接停止。
+  - 「伺服器可能還不支援用戶端類型 7」的提示只在 `client_type` 是 7 時顯示，其他類型被拒通常是帳號或 token 的問題。
   - `block_on_crash=0` 時先刪 `kmvpn_guard` 表再做 cleanup，因為 cleanup 現在最後才解除擋住。
 
 - UCI `kmvpn.main.kill_switch`（預設 1，舊設定檔沒有也視為 1），LuCI 基本設定「Kill switch（斷線時擋住流量）」。
