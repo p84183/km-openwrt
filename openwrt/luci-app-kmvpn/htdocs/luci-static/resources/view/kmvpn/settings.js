@@ -246,12 +246,12 @@ return view.extend({
 		o.value('global', _('Global (all traffic through the VPN)'));
 		o.value('smart', _('Smart (only mainland China IPs through the VPN)'));
 
-		o = s.taboption('basic', form.Flag, 'cn_update', _('Update mainland China IP list'), cnipDesc(data[2]));
+		o = s.taboption('advanced', form.Flag, 'cn_update', _('Update mainland China IP list'), cnipDesc(data[2]));
 		o.default = '1';
 		o.rmempty = false;
 		o.depends('mode', 'smart');
 
-		o = s.taboption('basic', form.Button, '_cnip', ' ');
+		o = s.taboption('advanced', form.Button, '_cnip', ' ');
 		o.inputtitle = _('Update mainland China IP list now');
 		o.inputstyle = 'action';
 		o.depends('mode', 'smart');
@@ -271,22 +271,28 @@ return view.extend({
 			});
 		};
 
-		o = s.taboption('basic', form.Flag, 'ntp_direct', _('NTP outside the VPN'),
+		o = s.taboption('advanced', form.Flag, 'ntp_direct', _('NTP outside the VPN'),
 			_('Time sync (NTP, UDP port 123) of the router and LAN devices goes through the normal network. Routers usually have no battery clock and a wrong time makes the VPN login fail, so keep this on.'));
 		o.default = '1';
 		o.rmempty = false;
 
-		o = s.taboption('basic', form.Flag, 'kill_switch', _('Kill switch (block when disconnected)'),
-			_('While the VPN is disconnected or reconnecting, LAN traffic that should use the VPN is blocked instead of silently going through the normal network (global mode: all traffic; smart mode: mainland sites only). DNS does not fall back to the ISP DNS either. The router\'s own connections (VPN login, time sync) are not affected. Like the app, account problems and a VPN that never connects lift the block. Unticking "Enable" above also lifts it.'));
+		o = s.taboption('advanced', form.Flag, 'kill_switch', _('Kill switch (block when disconnected)'),
+			_('While the VPN is disconnected or reconnecting, LAN traffic that should use the VPN is blocked instead of silently going through the normal network (global mode: all traffic; smart mode: mainland sites only). DNS does not fall back to the ISP DNS either. The router\'s own connections (VPN login, time sync) are not affected. Like the app, account problems and a VPN that never connects lift the block. Unticking "Enable" in the basic settings also lifts it.'));
 		o.default = '1';
 		o.rmempty = false;
 
-		o = s.taboption('basic', form.Flag, 'dns_redirect', _('Force LAN DNS'),
+		o = s.taboption('advanced', form.Flag, 'block_on_crash', _('Keep blocking if kmvpn crashes'),
+			_('If kmvpn exits unexpectedly, the system restarts it after about 5 seconds. Ticked: the kill switch keeps blocking meanwhile. Unticked: like the app, nothing is blocked meanwhile and traffic uses the normal network. Only matters with the kill switch on.'));
+		o.default = '1';
+		o.rmempty = false;
+		o.depends('kill_switch', '1');
+
+		o = s.taboption('advanced', form.Flag, 'dns_redirect', _('Force LAN DNS'),
 			_('Some phones and TV boxes use their own DNS (e.g. 8.8.8.8) and so skip the VPN / split DNS. When on, DNS queries (port 53) from LAN devices to outside servers are answered by the router. Encrypted DNS (DoH, DoT) cannot be redirected.'));
 		o.default = '0';
 		o.rmempty = false;
 
-		o = s.taboption('basic', form.Flag, 'block_ipv6', _('Block IPv6'),
+		o = s.taboption('advanced', form.Flag, 'block_ipv6', _('Block IPv6'),
 			_('Global mode only. The VPN carries IPv4 only, so if your ISP provides IPv6, LAN devices could reach dual-stack sites over IPv6 and skip the VPN. When on, the router stops handing out IPv6 addresses of websites (AAAA records) and blocks LAN IPv6 to the internet, so devices use IPv4 through the VPN. Smart mode is not affected: IPv6 of mainland sites is already hidden there and other sites go direct as usual.'));
 		o.default = '1';
 		o.rmempty = false;
@@ -298,12 +304,6 @@ return view.extend({
 		o.value('split', _('Split'));
 		o.value('vpn', _('Always the VPN DNS'));
 		o.value('none', _('Do not change the router DNS'));
-
-		o = s.taboption('advanced', form.Flag, 'block_on_crash', _('Keep blocking if kmvpn crashes'),
-			_('If kmvpn exits unexpectedly, the system restarts it after about 5 seconds. Ticked: the kill switch keeps blocking meanwhile. Unticked: like the app, nothing is blocked meanwhile and traffic uses the normal network. Only matters with the kill switch on.'));
-		o.default = '1';
-		o.rmempty = false;
-		o.depends('kill_switch', '1');
 
 		o = s.taboption('advanced', form.Value, 'foreign_dns', _('Foreign DNS'), _('With split DNS, non-mainland names are resolved by this server (through the normal network). With the kill switch, all DNS queries go here while the VPN is disconnected, never to the ISP DNS.'));
 		o.datatype = 'ip4addr';
@@ -339,16 +339,12 @@ return view.extend({
 		o.datatype = 'range(576,1500)';
 		o.placeholder = '1400';
 
-		var statusNode = E('div', {}, E('em', {}, _('Loading…')));
-		renderStatus(statusNode, data[1], lines);
-		poll.add(function() {
-			return readStatus().then(function(st) { renderStatus(statusNode, st, lines); });
-		}, 3);
-
 		// update source: its own config file, so changing it does not restart the VPN
-		var fm = new form.Map('kmvpn_feed', _('Update source'),
+		m.chain('kmvpn_feed');
+		o = s.taboption('advanced', form.SectionValue, '_feed', form.NamedSection, 'feed', 'feed', _('Update source'),
 			_('The router downloads new versions from here with the <code>kmvpn-upgrade</code> command (run over SSH; the VPN drops for a few seconds while installing). It can be changed at any time.'));
-		var fs_ = fm.section(form.NamedSection, 'feed', 'feed');
+		var fs_ = o.subsection;
+		fs_.uciconfig = 'kmvpn_feed';
 		fs_.addremove = false;
 
 		o = fs_.option(form.Value, 'url', _('URL'),
@@ -359,6 +355,7 @@ return view.extend({
 		o.password = true;
 
 		o = fs_.option(form.Button, '_check', _('Check for updates'));
+		o.description = '<div id="kmvpn-feed-check"></div>';
 		o.inputtitle = _('Check');
 		o.inputstyle = 'apply';
 		o.onclick = function(ev) {
@@ -371,15 +368,19 @@ return view.extend({
 			});
 		};
 
-		return Promise.all([ m.render(), fm.render() ]).then(function(els) {
+		var statusNode = E('div', {}, E('em', {}, _('Loading…')));
+		renderStatus(statusNode, data[1], lines);
+		poll.add(function() {
+			return readStatus().then(function(st) { renderStatus(statusNode, st, lines); });
+		}, 3);
+
+		return m.render().then(function(mapNode) {
 			// like the app's home page: show the saved list at once, then
 			// fetch the newest one in the background
 			refresh().catch(function() {});
 			return E([], [
 				E('div', { 'class': 'cbi-section' }, [ E('h3', {}, _('Connection status')), statusNode ]),
-				els[0],
-				els[1],
-				E('div', { 'id': 'kmvpn-feed-check' })
+				mapNode
 			]);
 		});
 	}

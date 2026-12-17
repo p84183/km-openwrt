@@ -3,7 +3,7 @@
 #   kmvpn-upgrade          有新版就下載並安裝
 #   kmvpn-upgrade check    只檢查有沒有新版
 #   kmvpn-upgrade -f       不管版本，重新下載並安裝 feed 上的版本
-# 來源網址和 token 在 /etc/config/kmvpn_feed，或 LuCI：服務 → KM VPN → 更新來源。
+# 來源網址和 token 在 /etc/config/kmvpn_feed，或 LuCI：服務 → KM VPN → 進階設定 → 更新來源。
 # 安裝新版時 VPN 會重新啟動（中斷幾秒）。
 
 DIR=/tmp/kmvpn-feed

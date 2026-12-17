@@ -81,7 +81,7 @@ opkg install /tmp/kmvpn_*.ipk /tmp/luci-app-kmvpn_*.ipk
 
 ### 之後升級
 
-裝過一次之後，可以讓路由器自己從私有的更新來源（feed）下載新版：在 LuCI「服務 → KM VPN」下方的「更新來源」填上唯讀 token，然後在路由器上執行 `kmvpn-upgrade`。來源網址隨時可以改。設定步驟見 [docs/FEED.md](docs/FEED.md)。
+裝過一次之後，可以讓路由器自己從私有的更新來源（feed）下載新版：在 LuCI「服務 → KM VPN → 進階設定」最下方的「更新來源」填上唯讀 token，然後在路由器上執行 `kmvpn-upgrade`。來源網址隨時可以改。設定步驟見 [docs/FEED.md](docs/FEED.md)。
 
 ## 設定
 

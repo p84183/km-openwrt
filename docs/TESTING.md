@@ -115,7 +115,7 @@ scripts/vm.sh ssh 25 'wget -qO- https://api.ipify.org; echo'
 
 ### 確認 NTP 校時不走 VPN（預設開啟）
 
-LuCI 的 **Services → KM VPN → 基本設定**有「NTP 校時不走 VPN」，預設打勾。打勾時，路由器自己和區網裝置的校時封包（UDP 123 埠）會直接走原本的網路，不經過 VPN。VPN 連線中可以這樣確認（SSH 進路由器）：
+LuCI 的 **Services → KM VPN → 進階設定**有「NTP 校時不走 VPN」，預設打勾。打勾時，路由器自己和區網裝置的校時封包（UDP 123 埠）會直接走原本的網路，不經過 VPN。VPN 連線中可以這樣確認（SSH 進路由器）：
 
 ```bash
 ip rule | grep 7123                 # 有一行 "fwmark 0x10000000/0x10000000 lookup 7123"
@@ -217,7 +217,7 @@ nft add rule ip kmtest out ip daddr 1.2.3.4 drop
 
 #### 強制區網 DNS（預設關閉）
 
-有些裝置會自己指定 DNS（例如手機手動設成 8.8.8.8、部分電視盒寫死在系統裡），它們的 DNS 查詢不經過路由器，就不會照 VPN／分流 DNS 走。在 LuCI 基本設定勾選「強制區網 DNS」後，區網裝置送往外部 DNS（53 埠）的查詢都會改由路由器回答。
+有些裝置會自己指定 DNS（例如手機手動設成 8.8.8.8、部分電視盒寫死在系統裡），它們的 DNS 查詢不經過路由器，就不會照 VPN／分流 DNS 走。在 LuCI 進階設定勾選「強制區網 DNS」後，區網裝置送往外部 DNS（53 埠）的查詢都會改由路由器回答。
 
 虛擬機上確認（沿用上面的假電腦 `pc`）：
 
@@ -268,7 +268,7 @@ head -1 /etc/kmvpn/cn_ip.txt            # "# apnic 2026xxxx, 8xxx networks"
 logread -e kmvpn | grep 'mainland list' # 啟動時用哪個檔案、更新了幾筆路由
 ```
 
-全域模式也要能下載（APNIC 在澳洲，VPN 伺服器不放行）：把模式切到全域、DNS 設成「分流」再跑一次 `kmvpn cnip update`，應該一樣成功。LuCI 的基本設定在智能模式下會顯示「目前清單」與「立即更新大陸 IP 清單」按鈕。
+全域模式也要能下載（APNIC 在澳洲，VPN 伺服器不放行）：把模式切到全域、DNS 設成「分流」再跑一次 `kmvpn cnip update`，應該一樣成功。LuCI 的進階設定在智能模式下會顯示「目前清單」與「立即更新大陸 IP 清單」按鈕。
 
 ### 確認 LuCI 線路選單與語言
 

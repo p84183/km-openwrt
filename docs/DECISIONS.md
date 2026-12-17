@@ -44,7 +44,7 @@
 ### D4c. NTP 不走 VPN（2026-12-09，預設開啟）
 
 - 路由器多半沒有電池時鐘，開機時時間不對，VPN 登入的 HTTPS 會失敗；而 VPN 伺服器看來只放行大陸流量，國外的 NTP 伺服器（pool.ntp.org）經過 VPN 也可能不通。所以預設讓 NTP 直接走 WAN。
-- UCI `kmvpn.main.ntp_direct`（預設 1，舊設定檔沒有這個選項也視為 1），LuCI 基本設定的「NTP 校時不走 VPN」。
+- UCI `kmvpn.main.ntp_direct`（預設 1，舊設定檔沒有這個選項也視為 1），LuCI 進階設定的「NTP 校時不走 VPN」。
 - 做法（全域、智能模式都一樣，VPN 連上時設定、斷線時清掉）：nftables 表 `ip kmvpn_ntp` 把 UDP 目的埠 123、目的地不是私有位址的封包加上 fwmark `0x10000000`（路由器自己的在 output、LAN 的在 prerouting），policy rule（priority 7123）把它們送到 table 7123，裡面只有 WAN 的預設路由；出 WAN 時 masquerade，修正路由器自己封包原本用的 VPN 來源位址。rule 與路由用 netlink 加，不需要 `ip-full`。
 - fwmark 選 `0x10000000`，避開 mwan3（0x3f00）與 pbr（0x00ff0000）。
 
@@ -59,7 +59,7 @@
   - 「伺服器可能還不支援用戶端類型 7」的提示只在 `client_type` 是 7 時顯示，其他類型被拒通常是帳號或 token 的問題。
   - `block_on_crash=0` 時先刪 `kmvpn_guard` 表再做 cleanup，因為 cleanup 現在最後才解除擋住。
 
-- UCI `kmvpn.main.kill_switch`（預設 1，舊設定檔沒有也視為 1），LuCI 基本設定「Kill switch（斷線時擋住流量）」。
+- UCI `kmvpn.main.kill_switch`（預設 1，舊設定檔沒有也視為 1），LuCI 進階設定「Kill switch（斷線時擋住流量）」。
 - 範圍：kmvpn 執行期間（從啟動、第一次連線前、重新連線中、到帳號錯誤等待重試）都生效，停止服務才解除。只擋「區網轉送出去」的流量（nftables forward hook），路由器自己的連線（API 登入、NTP、通道本身）不擋，否則會連不回去。
   - 全域模式：區網 → 非私有位址、且出口不是 `kmvpn0` 的封包一律 reject。
   - 智能模式：只擋目的地在大陸 IP 清單（nft interval set，約 8800 筆）的封包；其他流量本來就設計成直連。
@@ -115,6 +115,7 @@
 - **國旗**：`LineImage` 是兩個字母的國碼（App 用它挑內建國旗圖）或 `http` 開頭的圖片網址。國旗圖取自 App 的 `drawable-xhdpi/*_flag_img.png`，縮成 40×40、64 色，共 70 張約 56KB，放在 `/www/luci-static/resources/kmvpn/flags/`。沒用 emoji，因為 Windows 上的 Chrome／Edge 不顯示國旗 emoji。瀏覽器原生的 `<select>` 放不了圖片，所以線路選單改用 LuCI 的 `ui.Dropdown`。
 - **語言**：頁面文字改成 LuCI 標準的多語系，原始碼是英文，繁體中文翻譯在 `openwrt/luci-app-kmvpn/po/zh_Hant/kmvpn.po`，建置時用 `tools/po2lmo`（Go 版，輸出與 luci-base 的 po2lmo 逐位元組相同）編成 `/usr/lib/lua/luci/i18n/kmvpn.zh-tw.lmo`。語言跟著 LuCI「系統 → 系統 → 語言」切換；luci-app 安裝時會把「正體中文」加進語言清單（沒裝 `luci-i18n-base-zh-tw` 也能選）。線路名稱也跟著語言顯示 `LineName` 或 `LineNameEN`。
   - kmvpn 自己產生的訊息（狀態區的「訊息」、帳號狀態、錯誤原因）仍是中文；帳號狀態以外的伺服器訊息依「API 語言」設定。
+- **基本設定只留帳號、線路、模式**（2026-12-17 使用者決定）：大陸 IP 清單自動更新（含立即更新按鈕）、NTP 校時不走 VPN、Kill switch、強制區網 DNS、更新來源都移到進階設定；「擋住 IPv6」跟它們同類，一起移過去。只改位置，預設值不變。更新來源仍存在自己的設定檔 `kmvpn_feed`，用 `form.SectionValue` 加 `uciconfig` 放進分頁，改了不會重啟 VPN。
 - **DNS 選項移到進階設定**：App 只有「模式」，DNS 跟著模式自動決定；路由器版預設「自動」效果相同，只在排除問題時才需要改。
 
 ### D4b. API 網域（2026-10-21）
