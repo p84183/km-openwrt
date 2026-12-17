@@ -194,6 +194,8 @@ func (c *Client) Run(ctx context.Context) error {
 		}
 		var fe *fatalError
 		switch {
+		case errors.Is(err, ErrModeChanged):
+			return err
 		case err == nil:
 			backoff = 2 * time.Second
 			continue
@@ -265,17 +267,11 @@ func (c *Client) lineID(ctx context.Context) (int, error) {
 	if b, err := json.MarshalIndent(lines, "", "  "); err == nil {
 		_ = SaveLines(c.cfg.LinesFile, append(b, '\n')) // refresh the LuCI cache too
 	}
-	// a server picked without a line: use the line it belongs to
-	if c.cfg.ServerID != 0 {
-		for _, l := range lines {
-			for _, s := range l.Servers {
-				if s.LineServerID == c.cfg.ServerID {
-					return l.LineID, nil
-				}
-			}
-		}
+	l := c.cfg.pickLine(lines)
+	if c.cfg.ChosenMode != "" && modeFor(c.cfg.ChosenMode, l) != c.cfg.Mode {
+		return 0, ErrModeChanged
 	}
-	return lines[0].LineID, nil
+	return l.LineID, nil
 }
 
 type candidate struct {
@@ -808,6 +804,7 @@ func (c *Client) armKillSwitch() {
 		waitDNS(c.dnsWait)
 	}
 	c.status.update(func(s *Status) {
+		s.ChosenMode = c.cfg.ChosenMode
 		s.Mode, s.KillSwitch, s.DNSRedirect, s.KillSwitchPaused = c.cfg.Mode, c.guard.KillSwitch, c.guard.DNSRedirect, false
 		s.BlockIPv6 = c.guard.BlockIPv6
 	})

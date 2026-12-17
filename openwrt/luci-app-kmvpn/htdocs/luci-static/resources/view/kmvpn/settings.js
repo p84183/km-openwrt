@@ -156,6 +156,9 @@ function renderStatus(node, st, lines) {
 		var line = lines.filter(function(l) { return l.LineId == st.line_id; })[0];
 		rows.push([_('Line'), line ? lineLabel(line) : '#' + st.line_id]);
 	}
+	if (st.mode && st.state != 'stopped')
+		rows.push([_('Mode'), st.mode == 'smart' ? _('Smart (only mainland China IPs through the VPN)')
+			: (st.chosen_mode == 'smart' ? _('Global (smart mode only splits on mainland lines)') : _('Global (all traffic through the VPN)'))]);
 	if (st.state == 'connected') {
 		rows.push([_('Server'), '%s (%s)'.format(st.server || '-', (st.protocol || '').toUpperCase())]);
 		rows.push([_('VPN IP'), st.tunnel_ip || '-']);
@@ -304,7 +307,8 @@ return view.extend({
 			});
 		};
 
-		o = s.taboption('basic', form.ListValue, 'mode', _('Mode'));
+		o = s.taboption('basic', form.ListValue, 'mode', _('Mode'),
+			_('Smart mode works like in the app: it only splits on a mainland line (e.g. Shenzhen). On any other line (e.g. Hong Kong) all traffic goes through the VPN, same as global mode.'));
 		o.value('global', _('Global (all traffic through the VPN)'));
 		o.value('smart', _('Smart (only mainland China IPs through the VPN)'));
 
@@ -355,10 +359,9 @@ return view.extend({
 		o.rmempty = false;
 
 		o = s.taboption('advanced', form.Flag, 'block_ipv6', _('Block IPv6'),
-			_('Global mode only. The VPN carries IPv4 only, so if your ISP provides IPv6, LAN devices could reach dual-stack sites over IPv6 and skip the VPN. When on, the router stops handing out IPv6 addresses of websites (AAAA records) and blocks LAN IPv6 to the internet, so devices use IPv4 through the VPN. Smart mode is not affected: IPv6 of mainland sites is already hidden there and other sites go direct as usual.'));
+			_('Only when all traffic goes through the VPN (global mode, or smart mode on a line outside the mainland). The VPN carries IPv4 only, so if your ISP provides IPv6, LAN devices could reach dual-stack sites over IPv6 and skip the VPN. When on, the router stops handing out IPv6 addresses of websites (AAAA records) and blocks LAN IPv6 to the internet, so devices use IPv4 through the VPN. Smart mode on a mainland line is not affected: IPv6 of mainland sites is already hidden there and other sites go direct as usual.'));
 		o.default = '1';
 		o.rmempty = false;
-		o.depends('mode', 'global');
 
 		o = s.taboption('advanced', form.ListValue, 'dns', _('DNS'),
 			_('Normally keep "Automatic": like the app, DNS follows the mode. Smart mode needs split DNS: mainland sites must use the VPN DNS to get mainland IPs (and go through the VPN), other sites use the foreign DNS to avoid poisoned answers.'));

@@ -4,11 +4,13 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"log"
 	"os"
 	"os/signal"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -75,16 +77,34 @@ func main() {
 		cfg := mustConfig(*cfgPath)
 		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 		defer stop()
-		log.Printf("kmvpn %s starting, account=%d mode=%s protocol=%s", version, cfg.Account, cfg.Mode, cfg.Protocol)
-		c := client.New(cfg)
+		var cur atomic.Pointer[client.Client]
 		hup := make(chan os.Signal, 1)
 		signal.Notify(hup, syscall.SIGHUP) // `kmvpn cnip update` changed the list
 		go func() {
 			for range hup {
-				c.ReloadCN()
+				if c := cur.Load(); c != nil {
+					c.ReloadCN()
+				}
 			}
 		}()
-		_ = c.Run(ctx)
+		for {
+			mode := cfg.Mode
+			if cfg.ChosenMode != mode {
+				mode = fmt.Sprintf("%s (%s only splits on mainland lines)", mode, cfg.ChosenMode)
+			}
+			log.Printf("kmvpn %s starting, account=%d mode=%s protocol=%s", version, cfg.Account, mode, cfg.Protocol)
+			c := client.New(cfg)
+			cur.Store(c)
+			err := c.Run(ctx)
+			if !errors.Is(err, client.ErrModeChanged) {
+				break
+			}
+			log.Printf("%v", err)
+			if !sleepCtx(ctx, 2*time.Second) { // in case the list could not be saved
+				break
+			}
+			cfg = mustConfig(*cfgPath)
+		}
 		log.Printf("kmvpn stopped")
 	case "lines":
 		// like the app: fetch the newest list and keep it as a cache that
@@ -157,6 +177,15 @@ func main() {
 	default:
 		usage()
 		os.Exit(2)
+	}
+}
+
+func sleepCtx(ctx context.Context, d time.Duration) bool {
+	select {
+	case <-ctx.Done():
+		return false
+	case <-time.After(d):
+		return true
 	}
 }
 

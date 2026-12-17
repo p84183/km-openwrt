@@ -38,6 +38,7 @@
 - **實測（2026-12-15）**：UZ801（OpenWrt 25.12，aarch64）用真實帳號連正式伺服器，ClientType 7 的 API 登入和 CheckAvailable 都成功；但深圳（47.86.31.43）、香港（47.83.213.154）兩台 VPN 伺服器的 UDP、TCP LOGIN 都回「帳號或 token 錯誤」（result 2）。同一帳號改成 2（Android）立即成功。TCP 那次因程式錯誤送出空的 token（已修），所以只有 UDP 的結果能確定是類型被拒。伺服器支援後再考慮改成 7。
 - 帳號用「帳號 + 密碼」（呼叫 `/Member/Login` 換 token），或直接填 token。
 - 兩種模式：全域、智能（只有中國大陸 IP 走 VPN）。
+- **智能模式只在中國線路分流**（2026-12-17 修正，使用者指出）：比照 Android `BaseFragment.startVpnConnectService` 與 iOS `VPN.swift` 的 `isChina()`，線路的 `LineImage` 是 `CN` 才分流，其他線路（香港等）等同全域：路由、DNS、kill switch、IPv6 封鎖都照全域。線路清單讀 `/etc/kmvpn/lines.json`，沒有就讀套件內建的；清單裡找不到線路時維持使用者選的模式。線路設「自動」時，若 API 的最新清單讓模式改變，kmvpn 會自己重新開始。LuCI 狀態表多一列「模式」顯示實際生效的模式。
 - 大陸 IP 清單用 `scripts/gen-cn-ip.sh` 從 APNIC 公開資料產生，不直接複製 App 內的檔案。
 - LAN 流量透過防火牆區域 `kmvpn`（綁定 `kmvpn0`、masquerade、MSS clamping）轉出。
 

@@ -61,7 +61,7 @@ scripts/vm.sh ssh 25 'kmvpn status; ping -c 3 8.8.8.8'
 可以再試試：
 
 - 進階設定把傳輸協定改成 **TCP**，Save & Apply 後狀態的伺服器後面會顯示（TCP）。
-- 模式改成 **智能**，Save & Apply 後 `scripts/vm.sh ssh 25 'ip route | wc -l'` 會變成 8000 多條。
+- 模式改成 **智能**、線路選**深圳**（中國線路才會分流；香港等同全域），Save & Apply 後 `scripts/vm.sh ssh 25 'ip route | wc -l'` 會變成 8000 多條。
 - 在模擬伺服器的視窗按 `Ctrl+C` 關掉它：約 13 秒後狀態變成「重新連線中」，重新執行 `go run ./tools/mockserver` 後會自己連回來。
 
 ## B. 虛擬機 + 真實帳號
