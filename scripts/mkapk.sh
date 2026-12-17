@@ -5,19 +5,25 @@
 #   APK=... scripts/mkapk.sh <version> luci
 # Set APK_SIGN_KEY to an ECDSA (prime256v1) private key in PEM format to sign
 # the packages (see scripts/genkey.sh); without it they are unsigned and the
-# router needs "apk add --allow-untrusted".
+# router needs "apk add --allow-untrusted". Uses sudo when not run as root.
 set -e
 : "${APK:?set APK to an apk-tools v3 binary}"
 ver=$1 label=$2 bin=$3
 root=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+as_root=
+[ "$(id -u)" = 0 ] || as_root=sudo
+trap '$as_root rm -rf "$work"' EXIT
 
 meta() {
 	set -- --info "version:$ver" --info "arch:noarch" --info "license:Proprietary" \
 		--info "origin:km-openwrt" --info "url:https://github.com/p84183/km-openwrt" \
 		--info "maintainer:km-openwrt" "$@"
 	[ -z "$APK_SIGN_KEY" ] || set -- --sign "$APK_SIGN_KEY" "$@"
+	# apk records the owner of each file. Without root that is the build user,
+	# which the router does not know, so everything would belong to "nobody".
+	# (fakeroot does not work with the SDK's apk, which brings its own libc.)
+	$as_root chown -R 0:0 "$work/files"
 	"$APK" mkpkg "$@"
 }
 

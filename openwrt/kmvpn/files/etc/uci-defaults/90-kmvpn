@@ -19,10 +19,4 @@ if ! uci -q get firewall.kmvpn >/dev/null; then
 	uci commit firewall
 	/etc/init.d/firewall reload >/dev/null 2>&1
 fi
-# Older versions defaulted to client_type 2 (Android). The server now has a
-# dedicated OpenWrt type (7), so move installs still on the old default.
-if [ "$(uci -q get kmvpn.main.client_type)" = "2" ]; then
-	uci set kmvpn.main.client_type='7'
-	uci commit kmvpn
-fi
 exit 0

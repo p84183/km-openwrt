@@ -21,7 +21,7 @@ gen_config() {
 	config_get server_id main server_id 0
 	config_get mode main mode global
 	config_get protocol main protocol auto
-	config_get client_type main client_type 7
+	config_get client_type main client_type 2
 	config_get lang main lang zh_tw
 	config_get app_version main app_version 1.9
 	config_get api_url main api_url https://kmvpn.net
@@ -81,6 +81,7 @@ gen_config() {
 }
 
 start_service() {
+	rm -f /var/run/kmvpn/shutdown
 	config_load kmvpn
 	local enabled
 	config_get_bool enabled main enabled 0
@@ -104,6 +105,10 @@ start_service() {
 	# restart the daemon whenever the UCI config changes
 	procd_set_param file /etc/config/kmvpn
 	procd_set_param respawn 3600 5 0
+	# on stop kmvpn restarts dnsmasq before it lifts the kill switch, which
+	# takes 4 s or more on slow routers; procd's default is SIGKILL after 5 s.
+	# Longer than hookTimeout (30 s) in Go, so kmvpn can end a stuck hook.
+	procd_set_param term_timeout 40
 	procd_set_param stdout 1
 	procd_set_param stderr 1
 	procd_close_instance
@@ -113,6 +118,14 @@ start_service() {
 # this also covers a daemon that was killed
 service_stopped() {
 	"$PROG" cleanup -c "$CONF" >/dev/null 2>&1
+}
+
+# reboot / power off: log out from the VPN server, but leave the kill switch
+# in place, the LAN is still up for a few seconds (see shuttingDown in Go)
+shutdown() {
+	mkdir -p /var/run/kmvpn
+	touch /var/run/kmvpn/shutdown
+	stop
 }
 
 service_triggers() {

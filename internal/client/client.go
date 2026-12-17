@@ -10,7 +10,6 @@ import (
 	"log"
 	"net"
 	"os"
-	"os/exec"
 	"strconv"
 	"strings"
 	"sync"
@@ -72,6 +71,9 @@ type fatalError struct{ msg string }
 
 func (e *fatalError) Error() string { return e.msg }
 
+// errTokenRejected: the server refused a token that used to work.
+var errTokenRejected = errors.New("登入被拒：帳號或 token 錯誤，將重新取得 token")
+
 func fatal(format string, a ...any) error { return &fatalError{fmt.Sprintf(format, a...)} }
 
 type Client struct {
@@ -80,6 +82,7 @@ type Client struct {
 	status *statusWriter
 
 	token      string
+	freshToken bool // token came from the API and no server has accepted it yet
 	identity   int
 	wasUp      bool // a session came up since the last cycle
 	everUp     bool // a session came up since kmvpn started
@@ -100,6 +103,8 @@ type Client struct {
 	guard    guardOptions // what is installed now
 	wantKS   bool         // kill switch enabled in the config
 	guardSet bool
+
+	dnsWait time.Duration // how long to wait for dnsmasq after restarting it
 }
 
 func New(cfg *Config) *Client {
@@ -108,6 +113,8 @@ func New(cfg *Config) *Client {
 		api:    api.New(cfg.APIURL, cfg.DomainFallback, cfg.ClientType, cfg.Lang, cfg.AppVersion),
 		status: newStatusWriter(cfg.StateDir),
 		token:  cfg.Token,
+
+		dnsWait: dnsRestartWait,
 	}
 }
 
@@ -159,11 +166,14 @@ func (c *Client) Run(ctx context.Context) error {
 	defer func() {
 		c.guardMu.Lock()
 		defer c.guardMu.Unlock()
-		if c.isOwner() {
-			guardDown()
+		if c.isOwner() && !c.cfg.shuttingDown() {
+			// DNS first: the hook restarts dnsmasq, which takes seconds
+			// on some routers, and on a restart (LuCI "Save & Apply")
+			// the LAN must stay blocked until the next kmvpn takes over
 			if c.dnsPinned {
 				c.setDNS("")
 			}
+			guardDown()
 		}
 	}()
 
@@ -235,7 +245,7 @@ func (c *Client) ensureToken(ctx context.Context) error {
 		}
 		return fmt.Errorf("登入 API 失敗：%w", err)
 	}
-	c.token = a.Token
+	c.token, c.freshToken = a.Token, true
 	log.Printf("api login ok, account=%d", a.ID)
 	return nil
 }
@@ -369,6 +379,8 @@ func (c *Client) cycle(ctx context.Context) error {
 		switch {
 		case errors.As(res.err, &fe):
 			return res.err
+		case errors.Is(res.err, errTokenRejected):
+			return res.err // the other servers need a new token too
 		case res.changeServer:
 			c.identity++
 			return nil
@@ -421,6 +433,7 @@ func (c *Client) session(ctx context.Context, cand candidate, memberIP string, t
 		return
 	}
 	log.Printf("[%s] login ok ip=%s dns=%s gw=%s", label, li.IP, li.DNS, li.Gateway)
+	c.freshToken = false
 	c.armKillSwitch() // after an account error paused it
 
 	up, err := c.bringUp(conn.RemoteIP(), li)
@@ -483,8 +496,18 @@ func (c *Client) login(conn tunnel.Conn, memberIP string, tries int, timeout tim
 					return li, nil
 				}
 				if li.Result == proto.ResultAccountPasswordErr && c.cfg.Password != "" && c.cfg.Token == "" {
-					c.token = "" // refresh the token through the API next cycle
-					return li, fmt.Errorf("登入被拒：%s，將重新取得 token", li.Result)
+					c.token = ""
+					if c.freshToken {
+						// a token the API has just issued: asking for
+						// another one will not help
+						hint := ""
+						if c.cfg.ClientType == 7 {
+							// the VPN servers refuse this type so far
+							hint = "，伺服器可能還不支援用戶端類型 7"
+						}
+						return li, fatal("登入被拒：%s（剛取得的 token 也不被接受%s）", li.Result, hint)
+					}
+					return li, errTokenRejected // refresh it through the API next cycle
 				}
 				if li.Result.Fatal() {
 					return li, fatal("登入被拒：%s", li.Result)
@@ -756,20 +779,6 @@ func (c *Client) setDNS(server string) {
 	c.runHook("dns", []string{"DNS_SERVER=" + server})
 }
 
-func (c *Client) runHook(action string, env []string) {
-	if c.cfg.Hook == "" {
-		return
-	}
-	if _, err := os.Stat(c.cfg.Hook); err != nil {
-		return
-	}
-	cmd := exec.Command(c.cfg.Hook, action)
-	cmd.Env = append(os.Environ(), env...)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		log.Printf("hook %s: %v %s", action, err, strings.TrimSpace(string(out)))
-	}
-}
-
 func hostNet(ip net.IP) *net.IPNet {
 	return &net.IPNet{IP: ip.To4(), Mask: net.CIDRMask(32, 32)}
 }
@@ -796,6 +805,7 @@ func (c *Client) armKillSwitch() {
 		// the forwarder answers from the foreign DNS, never the ISP's
 		c.dnsPinned = true
 		c.setDNS(c.dnsListenServer())
+		waitDNS(c.dnsWait)
 	}
 	c.status.update(func(s *Status) {
 		s.Mode, s.KillSwitch, s.DNSRedirect, s.KillSwitchPaused = c.cfg.Mode, c.guard.KillSwitch, c.guard.DNSRedirect, false
@@ -824,6 +834,7 @@ func (c *Client) pauseKillSwitch() {
 	if c.dnsPinned {
 		c.dnsPinned = false
 		c.setDNS("")
+		waitDNS(c.dnsWait)
 	}
 	c.status.update(func(s *Status) { s.KillSwitch, s.KillSwitchPaused = c.guard.KillSwitch, true })
 }

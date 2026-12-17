@@ -107,6 +107,10 @@ func (f *fakeAPNIC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		fmt.Fprintf(w, "MD5 (delegated-apnic-latest) = %s\n", hex.EncodeToString(sum[:]))
 	case "/delegated-apnic-latest":
+		if strings.HasPrefix(r.UserAgent(), "Go-http-client") { // like APNIC
+			http.Error(w, "", http.StatusTooManyRequests)
+			return
+		}
 		f.downloads.Add(1)
 		fmt.Fprint(w, data)
 	default:

@@ -212,6 +212,26 @@ func TestKillSwitchPauseOnAccountError(t *testing.T) {
 	}
 }
 
+// On reboot "kmvpn cleanup" leaves the kill switch alone.
+func TestCleanupOnShutdown(t *testing.T) {
+	dir := t.TempDir()
+	log := dir + "/log"
+	_ = os.WriteFile(dir+"/nft", []byte("#!/bin/sh\ncat >> "+log+"\n"), 0o755)
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	c := testClient()
+	c.cfg.StateDir, c.cfg.Hook = dir, ""
+	_ = os.WriteFile(dir+"/shutdown", nil, 0o644)
+	Cleanup(c.cfg)
+	if b, _ := os.ReadFile(log); strings.Contains(string(b), guardNftTable) {
+		t.Fatalf("kill switch removed while shutting down:\n%s", b)
+	}
+	_ = os.Remove(dir + "/shutdown")
+	Cleanup(c.cfg)
+	if b, _ := os.ReadFile(log); !strings.Contains(string(b), "delete table ip "+guardNftTable) {
+		t.Fatalf("kill switch not removed:\n%s", b)
+	}
+}
+
 // A VPN that never connects since start lifts the kill switch after the
 // grace period (the apps give up after one failed pass).
 func TestKillSwitchPauseWhenNeverConnected(t *testing.T) {

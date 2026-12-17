@@ -82,7 +82,7 @@ scripts/vm.sh ssh 25 'wget -qO- https://api.ipify.org; echo'
 
 在 LuCI 把「啟用」取消再 Save & Apply，同一個指令應該顯示你家原本的 IP。
 
-注意：路由器會以 OpenWrt 裝置（ClientType=7）的身分登入（可在進階設定改），會佔用帳號 1 個裝置名額。
+注意：路由器會以 Android 裝置（ClientType=2）的身分登入（可在進階設定改），會佔用帳號 1 個裝置名額。
 
 ## C. 實體路由器
 
@@ -393,5 +393,6 @@ scripts/vm.sh reset 25       # 整台丟掉，下次 start 是全新的 OpenWrt
 - **LuCI 顯示「No password set」**：測試用虛擬機可以忽略；實體路由器請到 System → Administration 設定密碼。
 - **狀態一直是「重新連線中」**：看 `logread -e kmvpn`。`connection refused` 代表模擬伺服器沒開；`登入逾時` 代表伺服器沒回應（防火牆或伺服器 IP、port 不對）。
 - **狀態是「已停止（錯誤）」**：帳號問題（不存在、到期、裝置數上限），訊息欄會寫原因；修正後在 LuCI 按 Save & Apply 或執行 `/etc/init.d/kmvpn restart`。
+- 訊息寫「剛取得的 token 也不被接受，伺服器可能還不支援用戶端類型 7」時，到進階設定把「用戶端類型」改成 Android 再儲存並套用。
 - **安裝時 `UNTRUSTED signature`**：路由器還沒有我們的公鑰，照 C 的第 3 步把 `km-openwrt.pem` 放進 `/etc/apk/keys/`。如果已經放了還是出現，代表套件是用別把金鑰簽的（或沒簽章），請確認公鑰和套件來自同一個 Release。
 - **`scripts/vm.sh start` 卡住**：執行 `scripts/vm.sh reset 25` 再重來。

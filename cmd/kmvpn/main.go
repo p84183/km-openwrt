@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/p84183/km-openwrt/internal/client"
+	"github.com/p84183/km-openwrt/internal/cnip"
 	"github.com/p84183/km-openwrt/internal/feed"
 )
 
@@ -49,6 +50,7 @@ func main() {
 		usage()
 		os.Exit(2)
 	}
+	cnip.UserAgent = "kmvpn/" + version
 	cmd, args := os.Args[1], os.Args[2:]
 	if cmd == "feed" {
 		feedCmd(args)

@@ -248,8 +248,12 @@ msgid "The device type reported to the server at login; it counts towards simult
 msgstr "登入時告訴伺服器的裝置類型，會計入同時連線裝置數。"
 
 #: htdocs/luci-static/resources/view/kmvpn/settings.js
-msgid "OpenWrt (recommended)"
-msgstr "OpenWrt（建議）"
+msgid "Android (recommended)"
+msgstr "Android（建議）"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "OpenWrt (not accepted by the VPN servers yet)"
+msgstr "OpenWrt（VPN 伺服器尚未支援）"
 
 #: htdocs/luci-static/resources/view/kmvpn/settings.js
 msgid "API language"
