@@ -147,6 +147,7 @@ func TestReloadModeWhileConnected(t *testing.T) {
 	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
 	defer func(f func(string, []*net.IPNet, []*net.IPNet) (int, error)) { changeRoutes = f }(changeRoutes)
 	failing := 0 // how many of the routes to add fail
+	stuck := 0   // how many times deleting fails
 	changeRoutes = func(_ string, add, del []*net.IPNet) (int, error) {
 		f, err := os.OpenFile(events, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
 		if err != nil {
@@ -154,6 +155,10 @@ func TestReloadModeWhileConnected(t *testing.T) {
 		}
 		defer f.Close()
 		_, err = fmt.Fprintln(f, "routes", add, del)
+		if len(del) > 0 && stuck > 0 {
+			stuck--
+			return 1, err
+		}
 		return min(failing, len(add)), err
 	}
 
@@ -209,6 +214,23 @@ func TestReloadModeWhileConnected(t *testing.T) {
 		<-armed
 		reload("global", "")
 		reload("smart", tc.smart)
+
+		// old routes cannot be deleted: one retry, then it shows in the status
+		for n, want := range []bool{1: false, 2: true} {
+			if n == 0 {
+				continue
+			}
+			mode := []string{1: "global", 2: "smart"}[n]
+			stuck = n
+			if err := c.chooseMode(mode, mode); err != nil || c.cfg.Mode != mode {
+				t.Fatalf("mode %s err %v", c.cfg.Mode, err)
+			}
+			b, _ := os.ReadFile(events)
+			_ = os.Remove(events)
+			if got := strings.Count(string(b), "routes [] ["); got != 2 || (c.status.s.Message != "") != want {
+				t.Fatalf("%d deletes, message %q\n%s", got, c.status.s.Message, b)
+			}
+		}
 
 		// one of the new routes fails: nothing changes
 		failing = 1

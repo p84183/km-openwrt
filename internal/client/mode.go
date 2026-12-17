@@ -263,9 +263,17 @@ func (c *Client) switchMode(mode string) (err error) {
 	if c.up != nil {
 		c.up.pointDNS()
 		c.runHook("flush", nil) // answers cached for the old mode
-		if _, err := changeRoutes(c.up.tun.Name, nil, del); err != nil {
-			log.Printf("old routes not removed: %v", err)
+		// what is left over still goes through the tunnel: slower, not a leak
+		msg := ""
+		failed, err := changeRoutes(c.up.tun.Name, nil, del)
+		if err != nil || failed > 0 {
+			failed, err = changeRoutes(c.up.tun.Name, nil, del)
 		}
+		if err != nil || failed > 0 {
+			log.Printf("old routes not removed: %d of %d failed, err %v", failed, len(del), err)
+			msg = "模式已切換，但舊路由沒有刪乾淨，部分流量仍會走 VPN；重新連線後會恢復正常"
+		}
+		c.status.update(func(s *Status) { s.Message = msg })
 	}
 	if oldDNS != nil && c.dns == nil {
 		oldDNS.Close()
