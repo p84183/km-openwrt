@@ -95,23 +95,23 @@ func (c *Client) loadCN() error {
 // falling back to the ISP's DNS. The IPv6 block also needs it, to drop AAAA
 // records. A forwarder that is no longer needed is only let go: the caller
 // closes it once dnsmasq has stopped asking it.
-func (c *Client) setupDNS() {
+func (c *Client) setupDNS() error {
 	blockV6 := c.cfg.BlockIPv6Effective()
 	dm := c.cfg.DNSMode()
 	if dm != "split" && (dm != "vpn" || !(c.cfg.KillSwitchOn() || blockV6)) {
 		c.dns = nil // never with the kill switch on, so dnsmasq is not pinned to it
-		return
+		return nil
 	}
 	if c.dns != nil {
 		c.dns.Configure(c.cn, dm == "vpn", blockV6)
-		return
+		return nil
 	}
 	p := &dnsproxy.Proxy{Listen: c.cfg.DNSListen, Foreign: net.JoinHostPort(c.cfg.ForeignDNS, "53"), CN: c.cn, VPNOnly: dm == "vpn", NoAAAA: blockV6}
 	if err := p.Start(); err != nil {
-		log.Printf("dns forwarder disabled: %v", err)
-		return
+		return fmt.Errorf("dns forwarder: %w", err)
 	}
 	c.dns = p
+	return nil
 }
 
 // modeNets are the networks a mode sends into the tunnel.
@@ -213,11 +213,22 @@ func (c *Client) switchMode(mode string) (err error) {
 	c.cfg.Mode = mode
 	defer func() {
 		if err != nil {
+			if oldDNS == nil && c.dns != nil {
+				c.dns.Close()
+				c.dns = nil
+			}
 			c.cfg.Mode, c.cn = oldMode, oldCN
 		}
 	}()
 	if err := c.loadCN(); err != nil {
 		return err
+	}
+	if oldDNS == nil {
+		// nobody asks it yet; without it dnsmasq would go to the ISP's DNS,
+		// so find out before anything else changes
+		if err := c.setupDNS(); err != nil {
+			return err
+		}
 	}
 	var add, del []*net.IPNet
 	if c.up != nil {
@@ -246,7 +257,9 @@ func (c *Client) switchMode(mode string) (err error) {
 	if mode != "smart" && c.cfg.DNSMode() != "split" {
 		c.cn = nil // not needed; also stops the daily update
 	}
-	c.setupDNS()
+	if oldDNS != nil {
+		_ = c.setupDNS() // already running: cannot fail
+	}
 	if c.up != nil {
 		c.up.pointDNS()
 		c.runHook("flush", nil) // answers cached for the old mode

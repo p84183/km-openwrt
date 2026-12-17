@@ -132,7 +132,9 @@ func (c *Client) Run(ctx context.Context) error {
 	c.cnMu.Lock()
 	err := c.loadCN()
 	if err == nil {
-		c.setupDNS()
+		if err := c.setupDNS(); err != nil {
+			log.Printf("%v (disabled)", err)
+		}
 	}
 	c.cnMu.Unlock()
 	if err != nil {

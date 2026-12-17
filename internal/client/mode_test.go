@@ -81,7 +81,9 @@ func TestSwitchMode(t *testing.T) {
 		if err := c.loadCN(); err != nil {
 			t.Fatal(err)
 		}
-		c.setupDNS()
+		if err := c.setupDNS(); err != nil {
+			t.Fatal(err)
+		}
 		proxy := c.dns
 		c.guard, c.wantKS = c.guardOptions(), true
 		c.dnsWait = 0
@@ -182,7 +184,9 @@ func TestReloadModeWhileConnected(t *testing.T) {
 		if err := c.loadCN(); err != nil {
 			t.Fatal(err)
 		}
-		c.setupDNS()
+		if err := c.setupDNS(); err != nil {
+			t.Fatal(err)
+		}
 		c.guard, c.wantKS = c.guardOptions(), tc.ks
 		c.armKillSwitch()
 		up := &upState{c: c, serverIP: net.IPv4(9, 9, 9, 9), tun: &netcfg.Tun{Name: "kmvpn0"}, vpnDNS: net.IPv4(8, 8, 8, 8)}
@@ -245,5 +249,34 @@ func TestReloadModeWhileConnected(t *testing.T) {
 		if c.dns != nil {
 			c.dns.Close()
 		}
+	}
+}
+
+// The DNS forwarder cannot start: stay in the old mode, or dnsmasq would end
+// up at the ISP's DNS.
+func TestSwitchModeNeedsDNSForwarder(t *testing.T) {
+	busy, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer busy.Close()
+	defer func(f func(string, []*net.IPNet, []*net.IPNet) (int, error)) { changeRoutes = f }(changeRoutes)
+	changeRoutes = func(string, []*net.IPNet, []*net.IPNet) (int, error) {
+		t.Error("routes changed")
+		return 0, nil
+	}
+	cn := filepath.Join(t.TempDir(), "cn.txt")
+	_ = os.WriteFile(cn, []byte("1.0.1.0/24\n"), 0o644)
+	off := false
+	cfg := &Config{Account: 1, Token: "t", Mode: "global", ChosenMode: "global", KillSwitch: &off, BlockIPv6: &off,
+		StateDir: t.TempDir(), CNRouteFile: cn, CNUpdateFile: cn + ".none", DNSListen: busy.LocalAddr().String()}
+	cfg.setDefaults()
+	c := New(cfg)
+	c.setUp(&upState{c: c, serverIP: net.IPv4(9, 9, 9, 9), tun: &netcfg.Tun{Name: "kmvpn0"}, vpnDNS: net.IPv4(8, 8, 8, 8)})
+	if err := c.chooseMode("smart", "smart"); err == nil {
+		t.Fatal("no error")
+	}
+	if c.cfg.Mode != "global" || c.cfg.ChosenMode != "global" || c.dns != nil || c.cn != nil {
+		t.Fatalf("mode %s chosen %s dns %v", c.cfg.Mode, c.cfg.ChosenMode, c.dns)
 	}
 }
