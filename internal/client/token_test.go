@@ -114,11 +114,11 @@ func TestWaitDNS(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dnsmasqAddr = l.LocalAddr().String()
+	a := l.LocalAddr().(*net.UDPAddr)
+	dnsmasqAddr = a.String()
 	l.Close() // "restarting"
 	go func() {
 		time.Sleep(400 * time.Millisecond)
-		a, _ := net.ResolveUDPAddr("udp4", dnsmasqAddr)
 		s, err := net.ListenUDP("udp4", a)
 		if err != nil {
 			return
