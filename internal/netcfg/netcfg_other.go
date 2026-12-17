@@ -45,4 +45,6 @@ type Route struct {
 
 func (r Route) String() string { return r.Dst.String() + " dev " + r.Dev }
 
+func BindDevice(dev string) func(network, address string, c syscall.RawConn) error { return nil }
+
 func BindWAN(exclude string) func(network, address string, c syscall.RawConn) error { return nil }

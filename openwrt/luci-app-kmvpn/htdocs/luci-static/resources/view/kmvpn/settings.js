@@ -38,12 +38,48 @@ function flagSrc(img) {
 	return null;
 }
 
-function lineLabel(l) {
+// Signal bars of the app's line list (signal_*.xml) and its limits in ms
+// (SpeedStatusUiUseCase). ms: undefined = still measuring, -1 = timeout.
+var BARS = [
+	'M6,31a5,5 0,0 1,5 5v5H1v-5A5,5 0,0 1,6 31Z',
+	'M20,21a5,5 0,0 1,5 5V41H15V26A5,5 0,0 1,20 21Z',
+	'M34,11a5,5 0,0 1,5 5V41H29V16A5,5 0,0 1,34 11Z',
+	'M48,1a5,5 0,0 1,5 5V41H43V6A5,5 0,0 1,48 1Z'
+];
+
+function signalIcon(ms) {
+	var n = 0, color = '', text = _('Measuring…'), svg;
+	if (ms !== undefined) {
+		if (ms > 0 && ms <= 100) { n = 4; color = '#92ff00'; text = _('Very fast'); }
+		else if (ms > 0 && ms <= 300) { n = 3; color = '#92ff00'; text = _('Normal'); }
+		else if (ms > 0 && ms <= 500) { n = 2; color = '#fbb137'; text = _('Slow'); }
+		else if (ms > 0 && ms < 2000) { n = 1; color = '#ff0008'; text = _('Very slow'); }
+		else text = _('Timeout');
+		if (n) text += ' (%d ms)'.format(ms);
+	}
+	svg = '<svg viewBox="0 0 54 42" width="18" height="14" role="img" aria-label="%h" style="vertical-align:middle"><title>%h</title>'.format(text, text);
+	BARS.forEach(function(d, i) {
+		svg += '<path d="' + d + '" fill="' + (i < n ? color : '#6d6d83') + '">' +
+			(ms === undefined ? '<animate attributeName="fill" values="#6d6d83;#92ff00;#6d6d83" dur="1.2s" begin="' + (i * .2) + 's" repeatCount="indefinite"/>' : '') + '</path>';
+	});
+	if (ms !== undefined && !n)
+		svg += '<path d="M14,4.5L4.1,14.4M14,14.4L4.1,4.5" stroke="#6d6d83" stroke-width="2" stroke-linecap="round"/>';
+	return svg + '</svg>';
+}
+
+function pingLines() {
+	return fs.exec_direct('/usr/bin/kmvpn', ['lines', '-ping'], 'json');
+}
+
+function lineLabel(l, signal) {
 	var src = flagSrc(l.LineImage);
-	return E('span', { 'style': 'display:inline-flex;align-items:center;gap:.5em' }, [
+	return E('span', { 'style': 'display:inline-flex;align-items:center;gap:.5em' + (signal ? ';width:100%' : '') }, [
 		src ? E('img', { 'src': src, 'width': 20, 'height': 20, 'alt': '', 'style': 'border-radius:50%',
 			'onerror': function(ev) { ev.target.style.visibility = 'hidden'; } }) : E('span', { 'style': 'display:inline-block;width:20px' }),
-		lineName(l)
+		lineName(l),
+		// hide-close: only shown while the dropdown is open, like the app
+		signal ? E('span', { 'style': 'margin-left:auto;padding-left:1em' },
+			E('span', { 'class': 'hide-close', 'data-signal': l.LineId })) : ''
 	]);
 }
 
@@ -151,18 +187,19 @@ function renderStatus(node, st, lines) {
 	})));
 }
 
-// One dropdown for the line, with flags, like the app's line picker.
+// One dropdown for the line, with flags and (when open) signal bars, like the
+// app's line picker, and the reload button next to it.
 var LineValue = form.ListValue.extend({
 	__name__: 'CBI.KmvpnLineValue',
 
 	lines: [],
 
-	renderWidget: function(section_id, option_index, cfgvalue) {
+	renderDropdown: function(section_id, cfgvalue) {
 		var value = String(cfgvalue != null ? cfgvalue : '0'),
 		    choices = { '0': E('span', {}, _('Automatic (first line)')) },
 		    order = ['0'];
 		this.lines.forEach(function(l) {
-			choices[String(l.LineId)] = lineLabel(l);
+			choices[String(l.LineId)] = lineLabel(l, true);
 			order.push(String(l.LineId));
 		});
 		if (!(value in choices)) { // a stored line the list no longer has
@@ -174,7 +211,37 @@ var LineValue = form.ListValue.extend({
 			sort: order,
 			optional: false
 		});
-		return widget.render();
+		var node = widget.render();
+		node.style.minWidth = '14em';
+		// like the app: measure each time the list opens
+		new MutationObserver(L.bind(function() {
+			if (node.hasAttribute('open'))
+				this.measure(node);
+		}, this)).observe(node, { attributes: true, attributeFilter: ['open'] });
+		return node;
+	},
+
+	renderWidget: function(section_id, option_index, cfgvalue) {
+		return E('div', { 'style': 'display:flex;flex-wrap:wrap;align-items:center;gap:.5em' }, [
+			this.renderDropdown(section_id, cfgvalue),
+			E('button', {
+				'class': 'btn cbi-button cbi-button-action',
+				'click': ui.createHandlerFn(this, 'onreload')
+			}, _('Reload lines'))
+		]);
+	},
+
+	measure: function(node) {
+		var show = function(res) {
+			node.querySelectorAll('[data-signal]').forEach(function(el) {
+				el.innerHTML = signalIcon(res ? (res[el.getAttribute('data-signal')] || -1) : undefined);
+			});
+		};
+		if (node.measuring)
+			return;
+		node.measuring = true;
+		show(null);
+		return pingLines().then(show, function() { show({}); }).then(function() { node.measuring = false; });
 	},
 
 	// swap in a newer list without reloading the page (keeps the choice)
@@ -185,10 +252,8 @@ var LineValue = form.ListValue.extend({
 		var old = document.getElementById(this.cbid(section_id));
 		if (!old)
 			return;
-		var cur = this.formvalue(section_id),
-		    node = this.renderWidget(section_id, 0, cur);
-		node.addEventListener('widget-change', L.bind(this.map.checkDepends, this.map));
-		old.parentNode.replaceChild(node, old);
+		// widget-change bubbles to the wrapper, where LuCI listens
+		old.parentNode.replaceChild(this.renderDropdown(section_id, this.formvalue(section_id)), old);
 	}
 });
 
@@ -233,10 +298,7 @@ return view.extend({
 			});
 		};
 
-		o = s.taboption('basic', form.Button, '_lines', _('Line list'));
-		o.inputtitle = _('Reload lines');
-		o.inputstyle = 'action';
-		o.onclick = function() {
+		lineOpt.onreload = function() {
 			return refresh().catch(function(e) {
 				ui.addNotification(null, E('p', _('Loading lines failed: %s').format(e.message || e)), 'danger');
 			});
@@ -322,6 +384,9 @@ return view.extend({
 		o.value('5', 'Mac');
 		o.value('1', 'Windows');
 
+		o = s.taboption('advanced', form.Value, 'app_version', _('Reported version'));
+		o.placeholder = '1.9';
+
 		o = s.taboption('advanced', form.ListValue, 'lang', _('API language'), _('Language of the messages from the KM server (account state, errors).'));
 		o.value('zh_tw', '繁體中文');
 		o.value('en', 'English');
@@ -331,9 +396,6 @@ return view.extend({
 
 		o = s.taboption('advanced', form.Flag, 'domain_fallback', _('Backup domains'),
 			_("When the API URL cannot be reached, also try the app's monthly backup domains (*.xyz) and kmvpn.net."));
-
-		o = s.taboption('advanced', form.Value, 'app_version', _('Reported version'));
-		o.placeholder = '1.9';
 
 		o = s.taboption('advanced', form.Value, 'mtu', _('MTU'));
 		o.datatype = 'range(576,1500)';

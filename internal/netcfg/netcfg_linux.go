@@ -313,9 +313,16 @@ func BindWAN(exclude string) func(network, address string, c syscall.RawConn) er
 		if err != nil {
 			return nil // no WAN default route: use normal routing
 		}
+		return BindDevice(wan.Dev)(network, address, c)
+	}
+}
+
+// BindDevice is BindWAN for a device that is already known.
+func BindDevice(dev string) func(network, address string, c syscall.RawConn) error {
+	return func(_, _ string, c syscall.RawConn) error {
 		var serr error
 		if err := c.Control(func(fd uintptr) {
-			serr = unix.BindToDevice(int(fd), wan.Dev)
+			serr = unix.BindToDevice(int(fd), dev)
 		}); err != nil {
 			return err
 		}
