@@ -80,19 +80,19 @@ collect() {
 	done
 }
 
-# Runs on the router: drop packets to the VPN server for BLOCK seconds, then wait until kmvpn reports
+# Runs on the router: drop all packets to the VPN server (every port, so kmvpn cannot just switch
+# between UDP and TCP) for BLOCK seconds, then wait until kmvpn reports
 # "connected" again and print how long that took. The router removes the block by itself even if
 # this ssh connection dies, so it can never stay blocked.
 # shellcheck disable=SC2016
 BLOCKER='
-ip=$1 port=$2 secs=$3
+ip=$1 secs=$3
 nft delete table inet kmvpn_soak 2>/dev/null
 nft -f - <<EOF || exit 1
 table inet kmvpn_soak {
 	chain out {
 		type filter hook output priority 0; policy accept;
-		ip daddr $ip tcp dport $port drop
-		ip daddr $ip udp dport $port drop
+		ip daddr $ip drop
 	}
 }
 EOF

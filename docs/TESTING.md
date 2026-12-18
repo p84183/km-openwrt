@@ -320,6 +320,7 @@ caffeinate -i scripts/soak.sh disconnect vm25
 
 - 實體路由器把 `vm25` 換成 `root@192.168.1.1`（ssh 埠不是 22 的話寫成 `root@192.168.1.1:2222`）。腳本不會問密碼，所以要先設定 ssh 金鑰登入：把 Mac 上 `~/.ssh/id_ed25519.pub` 的內容貼到 LuCI 的 **System → Administration → SSH-Keys**（沒有這個檔案就先執行 `ssh-keygen -t ed25519`，一路按 Enter）。
 - 想改間隔：`INTERVAL=30 scripts/soak.sh collect vm25`；斷線頻率與長度：`EVERY=600 BLOCK=60 scripts/soak.sh disconnect vm25`。
+- 封鎖時會擋住整台 VPN 伺服器，不是只擋目前用的埠；只擋一個埠的話，kmvpn 會馬上在 UDP 和 TCP 之間切換，等於沒斷線。
 - 建議第 1 天只跑視窗 2（不故意斷線），當作「平常狀態」的基準；第 2 天起三個視窗都開。
 
 ### 故意斷線是怎麼做的
