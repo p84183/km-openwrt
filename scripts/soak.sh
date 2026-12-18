@@ -82,9 +82,10 @@ collect() {
 
 # Runs on the router: drop the packets it sends to the VPN server for BLOCK seconds, on every port, so
 # kmvpn cannot just switch between UDP and TCP. Then wait until kmvpn reports "connected" again and
-# print how long that took. Replies to connections made to the router still pass: with the mock
-# server, ssh and LuCI come from that same IP. The router removes the block by itself even if this
-# ssh connection dies, so it can never stay blocked.
+# print how long that took. TCP replies from the router's own services still pass: with the mock
+# server, ssh and LuCI come from that same IP. kmvpn itself uses UDP or a TCP port from 32768 up, so
+# it stays blocked even when conntrack takes a late server packet for a new incoming connection.
+# The router removes the block by itself even if this ssh connection dies, so it can never stay blocked.
 # shellcheck disable=SC2016
 BLOCKER='
 ip=$1 secs=$2
@@ -93,7 +94,7 @@ nft -f - <<EOF || exit 1
 table inet kmvpn_soak {
 	chain out {
 		type filter hook output priority 0; policy accept;
-		ct direction reply accept
+		tcp sport < 32768 ct direction reply accept
 		ip daddr $ip drop
 	}
 }
