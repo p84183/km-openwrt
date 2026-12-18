@@ -320,14 +320,14 @@ caffeinate -i scripts/soak.sh disconnect vm25
 
 - 實體路由器把 `vm25` 換成 `root@192.168.1.1`（ssh 埠不是 22 的話寫成 `root@192.168.1.1:2222`）。腳本不會問密碼，所以要先設定 ssh 金鑰登入：把 Mac 上 `~/.ssh/id_ed25519.pub` 的內容貼到 LuCI 的 **System → Administration → SSH-Keys**（沒有這個檔案就先執行 `ssh-keygen -t ed25519`，一路按 Enter）。
 - 想改間隔：`INTERVAL=30 scripts/soak.sh collect vm25`；斷線頻率與長度：`EVERY=600 BLOCK=60 scripts/soak.sh disconnect vm25`。
-- 封鎖時會擋住整台 VPN 伺服器，不是只擋目前用的埠；只擋一個埠的話，kmvpn 會馬上在 UDP 和 TCP 之間切換，等於沒斷線。
 - 建議第 1 天只跑視窗 2（不故意斷線），當作「平常狀態」的基準；第 2 天起三個視窗都開。
 
 ### 故意斷線是怎麼做的
 
-腳本在路由器上加一條防火牆規則，把「送往 VPN 伺服器那個 IP 和埠」的封包丟掉 30 秒，對 kmvpn 來說就像網路突然斷了。30 秒後規則移除，腳本每秒看一次 `kmvpn status`，記錄過了幾秒才回到「已連線」。
+腳本在路由器上加一條防火牆規則，把路由器「送往 VPN 伺服器那個 IP」的封包（不分埠）丟掉 30 秒，對 kmvpn 來說就像網路突然斷了。30 秒後規則移除，腳本每秒看一次 `kmvpn status`，記錄過了幾秒才回到「已連線」。
 
-- 只擋 VPN 伺服器的那個埠，所以 ssh、LuCI 都不受影響。
+- 擋整個 IP，不是只擋目前用的埠：只擋一個埠的話，kmvpn 會馬上在 UDP 和 TCP 之間切換，等於沒斷線。
+- 只擋路由器主動送往 VPN 伺服器的封包，別人連進路由器的連線照常回應，所以 ssh、LuCI 都不受影響（模擬伺服器跟 ssh 來自同一個 IP 時也一樣）。
 - 解除封鎖是路由器自己倒數執行的，就算 Mac 睡著或 ssh 斷掉，30 秒後一樣會解除；路由器重開機也會清掉。萬一還是想手動解除：`scripts/soak.sh unblock vm25`。
 - kmvpn 不是「已連線」狀態時，這一輪會略過（記錄為 skipped）。
 

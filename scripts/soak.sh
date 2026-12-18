@@ -80,18 +80,20 @@ collect() {
 	done
 }
 
-# Runs on the router: drop all packets to the VPN server (every port, so kmvpn cannot just switch
-# between UDP and TCP) for BLOCK seconds, then wait until kmvpn reports
-# "connected" again and print how long that took. The router removes the block by itself even if
-# this ssh connection dies, so it can never stay blocked.
+# Runs on the router: drop the packets it sends to the VPN server for BLOCK seconds, on every port, so
+# kmvpn cannot just switch between UDP and TCP. Then wait until kmvpn reports "connected" again and
+# print how long that took. Replies to connections made to the router still pass: with the mock
+# server, ssh and LuCI come from that same IP. The router removes the block by itself even if this
+# ssh connection dies, so it can never stay blocked.
 # shellcheck disable=SC2016
 BLOCKER='
-ip=$1 secs=$3
+ip=$1 secs=$2
 nft delete table inet kmvpn_soak 2>/dev/null
 nft -f - <<EOF || exit 1
 table inet kmvpn_soak {
 	chain out {
 		type filter hook output priority 0; policy accept;
+		ct direction reply accept
 		ip daddr $ip drop
 	}
 }
@@ -128,7 +130,7 @@ disconnect() {
 			case "$ip$sport" in *[!0-9.]*) echo "unexpected status: $info" >&2; exit 1 ;; esac
 			echo "$(now) blocking $proto $ip:$sport for ${BLOCK}s"
 			t0=$(now)
-			res=$(printf '%s\n' "$BLOCKER" | rssh "sh -s $ip $sport $BLOCK" 2>/dev/null | tail -1)
+			res=$(printf '%s\n' "$BLOCKER" | rssh "sh -s $ip $BLOCK" 2>/dev/null | tail -1)
 			rec=${res%%,*} st=${res#*,}
 			if [ "$st" = connected ]; then result=ok; else result="fail:${st:-ssh}"; rec=; fi
 			row="$t0,$ip,$sport,$proto,$BLOCK,$rec,$result"
