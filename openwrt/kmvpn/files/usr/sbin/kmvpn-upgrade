@@ -204,9 +204,14 @@ recover_service() {
 	[ -x /usr/bin/kmvpn ] && [ -x /etc/init.d/kmvpn ] || return 0
 	/etc/init.d/kmvpn enable 2>/dev/null
 	/etc/init.d/kmvpn start >/dev/null 2>&1
-	# prerm also ran "kmvpn-feed stop", which removed the cron entry
-	[ -x /etc/init.d/kmvpn-feed ] && /etc/init.d/kmvpn-feed enable 2>/dev/null
-	sync_cron
+	# prerm also ran "kmvpn-feed stop", which removed the cron entry and
+	# procd's reload trigger: start puts back both
+	if [ -x /etc/init.d/kmvpn-feed ]; then
+		/etc/init.d/kmvpn-feed enable 2>/dev/null
+		/etc/init.d/kmvpn-feed start >/dev/null 2>&1
+	else
+		sync_cron
+	fi
 	return 0
 }
 
@@ -322,6 +327,9 @@ check_and_install() {
 }
 
 locked_check_and_install() {
+	# a hold left by an install that was killed (lock held, no install
+	# running now): end it before anything else
+	drop_hold >/dev/null
 	if ! do_check; then
 		save_install failed "檢查失敗：$error"
 		echo "kmvpn-upgrade: $I_message" >&2
@@ -354,7 +362,8 @@ sync_cron() {
 		new=$(printf '%s\n%s\n' "$new" "$line")
 	fi
 	new=$(printf '%s\n' "$new" | sed '/^$/d')
-	[ "$new" = "$old" ] && return 0
+	# only the entry counts: where it stands and blank lines do not
+	[ "$(printf '%s\n' "$old" | grep -F "$MARK")" = "${line:-}" ] && return 0
 	mkdir -p "${CRONTAB%/*}"
 	if [ -n "$new" ]; then
 		printf '%s\n' "$new" > "$CRONTAB"

@@ -10,6 +10,9 @@ fi
 # automatic updates (cron entry from /etc/config/kmvpn_feed)
 # (cron is restarted only when the entry really changes, so an install run
 # by cron or LuCI is not cut short)
+# start, not only enable: procd registers the kmvpn_feed reload trigger
+# (LuCI "auto update" on/off, time) when the service starts, and
+# start_service adds the cron entry
 /etc/init.d/kmvpn-feed enable
-/usr/sbin/kmvpn-upgrade cron >/dev/null 2>&1
+/etc/init.d/kmvpn-feed start >/dev/null 2>&1
 exit 0
