@@ -121,6 +121,18 @@ fix_interrupted() {
 	release_lock "$LOCKFILE" 9
 }
 
+# "start" saved the record of the last install before it wrote
+# "upgrading"; put it back when nothing gets installed
+restore_install() {
+	load_install
+	[ "$I_state" = upgrading ] || { rm -f "$STATE.prev"; return 0; }
+	if [ -s "$STATE.prev" ]; then
+		mv "$STATE.prev" "$STATE"
+	else
+		rm -f "$STATE" "$STATE.prev"
+	fi
+}
+
 # a background install was just launched and has not locked yet
 just_started() {
 	load_install
@@ -138,6 +150,31 @@ feed_config() {
 	export KMVPN_FEED_TOKEN="$token"
 }
 
+# build.sh versions: X.Y.Z, X.Y.Z-N-g<hash> (N commits after the tag),
+# optionally -dirty. Prints a key that sorts like the version; fails for
+# anything else
+ver_key() {
+	echo "$1" | awk '
+		match($0, /^[0-9]+\.[0-9]+\.[0-9]+(-[0-9]+-g[0-9a-f]+)?(-dirty)?$/) {
+			split($0, p, /[.-]/)
+			n = ($0 ~ /^[0-9]+\.[0-9]+\.[0-9]+-[0-9]+-g/) ? p[4] : 0
+			printf "%09d%09d%09d%09d\n", p[1], p[2], p[3], n
+			ok = 1
+		}
+		END { exit !ok }'
+}
+
+# is $latest newer than $current? Versions it cannot read: any difference
+is_newer() {
+	local a b
+	[ -n "$latest" ] && [ "$latest" != "$current" ] || return 1
+	if a=$(ver_key "$latest") && b=$(ver_key "$current"); then
+		[ "$(printf '%s\n%s\n' "$a" "$b" | sort | tail -n 1)" = "$a" ] && [ "$a" != "$b" ]
+	else
+		return 0
+	fi
+}
+
 # sets current/latest/error, saves $CHECK; fails when the feed cannot be read
 do_check() {
 	local out
@@ -152,6 +189,7 @@ do_check() {
 	json_add_string current "$current"
 	json_add_string latest "$latest"
 	json_add_string error "$error"
+	json_add_boolean newer "$(is_newer && echo 1 || echo 0)"
 	write_json "$CHECK"
 	[ -z "$error" ]
 }
@@ -337,9 +375,14 @@ locked_check_and_install() {
 	fi
 	echo "目前版本: $current"
 	echo "最新版本: $latest"
-	if [ "$current" = "$latest" ] && [ -z "$force" ]; then
-		save_install done "已經是最新版"
-		echo "已經是最新版。"
+	if [ -z "$force" ] && ! is_newer; then
+		# not an update: keep the record of the last real one
+		restore_install
+		if [ "$current" = "$latest" ]; then
+			echo "已經是最新版。"
+		else
+			echo "feed 上的版本比目前的舊，不安裝（要裝請用 -f）。"
+		fi
 		return 0
 	fi
 	do_install
@@ -389,7 +432,7 @@ main() {
 		do_check || die "$error"
 		echo "目前版本: $current"
 		echo "最新版本: $latest"
-		[ "$current" = "$latest" ] && echo "已經是最新版。"
+		is_newer || echo "沒有更新的版本。"
 		exit 0
 		;;
 	"" | -f)
@@ -404,6 +447,7 @@ main() {
 			release_lock "$LOCKFILE.start" 7
 			die "已經在更新中"
 		fi
+		cp "$STATE" "$STATE.prev" 2>/dev/null || rm -f "$STATE.prev"
 		save_install upgrading "準備中"
 		# detached, so it survives the rpcd restart that installing
 		# luci-app-kmvpn causes. The pid file stops start-stop-daemon from

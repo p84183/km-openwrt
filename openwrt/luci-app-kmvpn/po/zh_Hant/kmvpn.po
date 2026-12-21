@@ -511,3 +511,7 @@ msgstr "完成，重新整理中…"
 #: htdocs/luci-static/resources/view/kmvpn/settings.js
 msgid "Still not finished after 5 minutes. Reload the page later, or check the system log (logread -e kmvpn-upgrade)."
 msgstr "5 分鐘還沒完成。請稍後重新整理頁面，或查看系統記錄（logread -e kmvpn-upgrade）。"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "The update source has an older version"
+msgstr "更新來源的版本比目前舊"

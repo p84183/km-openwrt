@@ -225,7 +225,8 @@ function fmtTime(t) {
 }
 
 function canUpgrade(u) {
-	return u.latest && !u.error && u.latest != u.current && u.state != 'upgrading';
+	// newer: kmvpn-upgrade compares the versions (an older feed is no update)
+	return u.latest && !u.error && u.newer && u.state != 'upgrading';
 }
 
 // node: the container; note: optional line shown at the bottom (in progress, errors).
@@ -237,10 +238,12 @@ function renderUpgrade(node, u, note, busy) {
 		result = '-';
 	else if (u.error)
 		result = E('span', { 'style': 'color:red' }, [ u.error ]);
+	else if (u.newer)
+		result = E('strong', {}, _('New version available'));
 	else if (u.latest == u.current)
 		result = _('Up to date');
 	else
-		result = E('strong', {}, _('New version available'));
+		result = _('The update source has an older version');
 
 	var rows = [
 		[ _('Installed version'), [ u.current || '-' ] ],
@@ -332,7 +335,8 @@ function waitUpgrade(node) {
 					window.setTimeout(function() { location.reload(); }, 2000);
 					return resolve();
 				}
-				if (u.state == 'failed') {
+				// failed, or nothing to install (the last record is back)
+				if (u.state != 'upgrading') {
 					renderUpgrade(node, u);
 					return resolve();
 				}
