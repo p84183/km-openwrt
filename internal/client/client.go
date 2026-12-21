@@ -156,6 +156,7 @@ func (c *Client) Run(ctx context.Context) error {
 	c.cnMu.Unlock()
 	c.wantKS = c.cfg.KillSwitchOn()
 	c.armKillSwitch()
+	c.takeOverHold()
 	defer func() {
 		c.guardMu.Lock()
 		defer c.guardMu.Unlock()

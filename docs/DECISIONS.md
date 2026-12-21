@@ -106,7 +106,7 @@
 - 來源網址與 token 在獨立的 `/etc/config/kmvpn_feed`，可隨時換。
 - opkg 索引用 usign 簽章（`tools/opkgfeed`），公鑰裝到 `/etc/opkg/keys/`。細節見 [FEED.md](FEED.md)。
 - 2026-12-21 使用者決定的 LuCI 更新介面：進頁面自動檢查；「刷新」「更新」兩個按鈕，有新版才能按更新，按下先確認（提醒 VPN 會斷幾秒），在背景安裝（`kmvpn-upgrade start`，不受 rpcd 重啟影響），完成後自動重新整理；顯示上次檢查的時間與結果。自動更新可勾選，預設不勾，時間預設 03:00（路由器時區），旁邊註明 VPN 會斷幾秒；用 cron 執行；安裝失敗時重新啟用並啟動 VPN、補回 cron 排程（24.10 的 opkg 會先跑舊版 prerm 停掉服務並移除排程，失敗也不會復原），隔天再試。
-- 2026-12-21 使用者決定：**更新期間 kill switch 繼續封鎖**，寧可區網斷網幾秒也不漏。做法：apk/opkg 執行前留下關機用的 `/var/run/kmvpn/shutdown` 標記，舊 kmvpn 停止與 `kmvpn cleanup` 都不解除封鎖，新 kmvpn 啟動時刪掉標記接手；裝完若沒有 kmvpn 在跑（安裝失敗又起不來），才刪標記並解除封鎖，避免區網一直斷網。
+- 2026-12-21 使用者決定：**更新期間 kill switch 繼續封鎖**，寧可區網斷網幾秒也不漏。做法：apk/opkg 執行前留下 `/var/run/kmvpn/upgrade-hold` 與關機用的 `shutdown` 標記，舊 kmvpn 停止與 `kmvpn cleanup` 都不解除封鎖；有 `upgrade-hold` 時 init 腳本不刪 `shutdown`（apk 的 postinst restart 會先跑新 init）。新 kmvpn 取得擁有權並重新封鎖後才刪掉兩個標記。`kmvpn-upgrade` 最多等 60 秒（舊 kmvpn 最多 40 秒才停）；沒人接手就刪標記，若也沒有 kmvpn 在跑（新版起不來、安裝失敗）就解除封鎖與 DNS 轉向，連程式檔都不見時直接刪 nft 表和 dnsmasq 設定，避免區網一直斷網。中斷的更新留下的標記，下次執行 `kmvpn-upgrade` 時清掉。
 
 ### D7. IPv6：全域模式擋住（2026-12-15）
 

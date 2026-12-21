@@ -241,11 +241,33 @@ func Cleanup(cfg *Config) {
 }
 
 // shuttingDown: the router is rebooting or powering off (the init script
-// leaves this file, in RAM). The kill switch then stays until the very end:
-// the LAN keeps working for a few seconds after kmvpn has stopped.
+// leaves this file, in RAM), or kmvpn-upgrade is replacing the package
+// (upgrade-hold). The kill switch then stays: on reboot until the very end,
+// on an upgrade until the next kmvpn has armed its own (takeOverHold).
 func (c *Config) shuttingDown() bool {
-	_, err := os.Stat(filepath.Join(c.StateDir, "shutdown"))
-	return err == nil
+	for _, f := range []string{"shutdown", upgradeHold} {
+		if _, err := os.Stat(filepath.Join(c.StateDir, f)); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
+// upgradeHold is set by kmvpn-upgrade before the package manager stops the
+// old kmvpn; the init script then keeps the shutdown marker too.
+const upgradeHold = "upgrade-hold"
+
+// takeOverHold: called once this kmvpn owns and has armed the kill switch.
+// The block no longer depends on the markers, so remove them; kmvpn-upgrade
+// waits for this to know the new version took over.
+func (c *Client) takeOverHold() {
+	hold := filepath.Join(c.cfg.StateDir, upgradeHold)
+	if _, err := os.Stat(hold); err != nil {
+		return
+	}
+	_ = os.Remove(filepath.Join(c.cfg.StateDir, "shutdown"))
+	_ = os.Remove(hold)
+	log.Printf("took over the kill switch after an upgrade")
 }
 
 // On "/etc/init.d/kmvpn restart" the new kmvpn can start before the old one

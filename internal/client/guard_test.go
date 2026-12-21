@@ -232,6 +232,37 @@ func TestCleanupOnShutdown(t *testing.T) {
 	}
 }
 
+// During a package upgrade (upgrade-hold) the old kmvpn and "kmvpn cleanup"
+// leave the kill switch alone; the next kmvpn removes both markers.
+func TestUpgradeHold(t *testing.T) {
+	dir := t.TempDir()
+	log := dir + "/log"
+	_ = os.WriteFile(dir+"/nft", []byte("#!/bin/sh\ncat >> "+log+"\n"), 0o755)
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	c := testClient()
+	c.cfg.StateDir, c.cfg.Hook = dir, ""
+	_ = os.WriteFile(dir+"/"+upgradeHold, nil, 0o644)
+	_ = os.WriteFile(dir+"/shutdown", nil, 0o644)
+	_ = os.Remove(dir + "/shutdown") // a pre-hold init script removed it
+	Cleanup(c.cfg)
+	if b, _ := os.ReadFile(log); strings.Contains(string(b), guardNftTable) {
+		t.Fatalf("kill switch removed during an upgrade:\n%s", b)
+	}
+	_ = os.WriteFile(dir+"/shutdown", nil, 0o644)
+	c.takeOverHold()
+	for _, f := range []string{upgradeHold, "shutdown"} {
+		if _, err := os.Stat(dir + "/" + f); err == nil {
+			t.Fatalf("%s left after takeover", f)
+		}
+	}
+	// no hold: a reboot's shutdown marker is not touched
+	_ = os.WriteFile(dir+"/shutdown", nil, 0o644)
+	c.takeOverHold()
+	if _, err := os.Stat(dir + "/shutdown"); err != nil {
+		t.Fatal("shutdown marker removed without an upgrade")
+	}
+}
+
 // A VPN that never connects since start lifts the kill switch after the
 // grace period (the apps give up after one failed pass).
 func TestKillSwitchPauseWhenNeverConnected(t *testing.T) {
