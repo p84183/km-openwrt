@@ -429,8 +429,8 @@ msgid "Automatic update"
 msgstr "自動更新"
 
 #: htdocs/luci-static/resources/view/kmvpn/settings.js
-msgid "Every day at the time below, install a new version if there is one. <strong>The VPN disconnects for a few seconds while updating.</strong> If the update fails, the VPN is started again and it tries again the next day."
-msgstr "每天在下面的時間檢查，有新版就自動安裝。<strong>更新時 VPN 會中斷幾秒。</strong>更新失敗時會重新啟動 VPN，隔天再試。"
+msgid "Every day at the time below, install a new version if there is one. <strong>The VPN disconnects for a few seconds while updating</strong>; with the kill switch on, LAN devices have no internet during that time instead of bypassing the VPN. If the update fails, the VPN is started again and it tries again the next day."
+msgstr "每天在下面的時間檢查，有新版就自動安裝。<strong>更新時 VPN 會中斷幾秒</strong>；開啟 kill switch 時，這段時間區網裝置會暫時無法上網，不會繞過 VPN。更新失敗時會重新啟動 VPN，隔天再試。"
 
 #: htdocs/luci-static/resources/view/kmvpn/settings.js
 msgid "Update time"
@@ -493,8 +493,8 @@ msgid "Install version %s (now %s)?"
 msgstr "要安裝 %s 版嗎？（目前是 %s）"
 
 #: htdocs/luci-static/resources/view/kmvpn/settings.js
-msgid "The VPN disconnects for a few seconds while the new version is installed."
-msgstr "安裝新版時 VPN 會中斷幾秒。"
+msgid "The VPN disconnects for a few seconds while the new version is installed (with the kill switch on, LAN devices have no internet during that time)."
+msgstr "安裝新版時 VPN 會中斷幾秒（開啟 kill switch 時，這段時間區網裝置會暫時無法上網）。"
 
 #: htdocs/luci-static/resources/view/kmvpn/settings.js
 msgid "Cancel"

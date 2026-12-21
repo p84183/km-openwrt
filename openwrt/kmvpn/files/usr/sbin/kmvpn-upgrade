@@ -59,35 +59,47 @@ save_install() { # state message
 	write_json "$STATE"
 }
 
-# ---- lock: one install at a time ------------------------------------------
-# flock (released by the kernel when the holder exits, so never stale);
-# mkdir with a pid file where busybox has no flock
+# ---- locks -----------------------------------------------------------------
+# $LOCKFILE: one install at a time. $LOCKFILE.start: one "start" at a time,
+# so two clicks cannot both publish "upgrading" and launch an install.
+# flock is released by the kernel when the holder exits, so it never goes
+# stale. Without flock (busybox built without it): a directory with a pid;
+# breaking a stale one is serialised by a second directory, so two callers
+# cannot both break it and both end up holding the lock. No traps: ash runs
+# them in command substitutions too, which would drop the lock early.
 
 if command -v flock >/dev/null 2>&1; then
-	take_lock() {
-		mkdir -p "${LOCKFILE%/*}"
-		exec 9>>"$LOCKFILE"
-		flock -n 9
+	take_lock() { # file fd
+		mkdir -p "${1%/*}"
+		eval "exec $2>>\"\$1\""
+		flock -n "$2"
 	}
-	release_lock() { exec 9>&-; }
-	lock_busy() { ! (flock -n 8) 8>>"$LOCKFILE"; }
+	release_lock() { eval "exec $2>&-"; }
+	lock_busy() { ! (flock -n 8) 8>>"$1"; }
 else
-	# no traps: ash runs them in command substitutions too, which would drop
-	# the lock early. A killed holder leaves the directory; its dead pid
-	# marks it stale.
-	take_lock() {
-		if ! mkdir "$LOCKFILE.d" 2>/dev/null; then
-			lock_busy && return 1
-			rm -rf "$LOCKFILE.d"
-			mkdir "$LOCKFILE.d" 2>/dev/null || return 1
+	take_lock() { # file
+		if ! mkdir "$1.d" 2>/dev/null; then
+			lock_busy "$1" && return 1
+			break_stale_lock "$1" || return 1
+			mkdir "$1.d" 2>/dev/null || return 1
 		fi
-		echo $$ > "$LOCKFILE.d/pid"
+		echo $$ > "$1.d/pid"
 	}
-	release_lock() { rm -rf "$LOCKFILE.d"; }
+	break_stale_lock() {
+		mkdir "$1.gc" 2>/dev/null || return 1
+		# re-check under the guard: someone may have taken it meanwhile
+		if lock_busy "$1"; then
+			rmdir "$1.gc"
+			return 1
+		fi
+		rm -rf "$1.d"
+		rmdir "$1.gc"
+	}
+	release_lock() { rm -rf "$1.d"; }
 	lock_busy() {
 		local pid
-		[ -d "$LOCKFILE.d" ] || return 1
-		pid=$(cat "$LOCKFILE.d/pid" 2>/dev/null)
+		[ -d "$1.d" ] || return 1
+		pid=$(cat "$1.d/pid" 2>/dev/null)
 		# no pid yet: someone is between mkdir and writing it
 		[ -z "$pid" ] || kill -0 "$pid" 2>/dev/null
 	}
@@ -99,10 +111,16 @@ fix_interrupted() {
 	load_install
 	[ "$I_state" = upgrading ] || return 0
 	[ $(($(now) - ${I_started:-0})) -gt $GRACE ] || return 0
-	take_lock || return 0
+	take_lock "$LOCKFILE" 9 || return 0
 	load_install
 	[ "$I_state" = upgrading ] && save_install failed "更新中斷"
-	release_lock
+	release_lock "$LOCKFILE" 9
+}
+
+# a background install was just launched and has not locked yet
+just_started() {
+	load_install
+	[ "$I_state" = upgrading ] && [ $(($(now) - ${I_started:-0})) -le $GRACE ]
 }
 
 # ---- check ------------------------------------------------------------------
@@ -144,6 +162,8 @@ upgrade_apk() {
 		set -- "$@" "$DIR"/apk/luci-app-kmvpn-*.apk
 	fi
 	# apk checks each package's signature against /etc/apk/keys
+	hold_kill_switch
+	: > "$LOG.ran"
 	apk add --upgrade "$@"
 }
 
@@ -167,6 +187,8 @@ upgrade_opkg() {
 		esac
 		set -- "$@" "$f"
 	done
+	hold_kill_switch
+	: > "$LOG.ran"
 	opkg install ${force:+--force-reinstall} "$@"
 }
 
@@ -174,10 +196,38 @@ upgrade_opkg() {
 # does not undo it when the install fails: bring the service back, also for
 # the next boot
 recover_service() {
+	[ -e "$LOG.ran" ] || return 0   # failed before touching any package
 	[ -x /usr/bin/kmvpn ] && [ -x /etc/init.d/kmvpn ] || return 0
 	/etc/init.d/kmvpn enable 2>/dev/null
 	/etc/init.d/kmvpn start >/dev/null 2>&1
+	# prerm also ran "kmvpn-feed stop", which removed the cron entry
 	[ -x /etc/init.d/kmvpn-feed ] && /etc/init.d/kmvpn-feed enable 2>/dev/null
+	sync_cron
+	return 0
+}
+
+# With the kill switch on, keep LAN traffic blocked while the old kmvpn is
+# stopped and the new one not yet running (opkg prerm, postinst restart):
+# the reboot marker makes "kmvpn cleanup" and the exiting kmvpn leave the
+# block in place, and the new kmvpn's start removes the marker.
+SHUTDOWN_MARK=/var/run/kmvpn/shutdown
+
+hold_kill_switch() {
+	[ "$(uci -q get kmvpn.main.enabled)" = 1 ] || return 0
+	case "$(uci -q get kmvpn.main.kill_switch)" in 0 | false | off | no) return 0 ;; esac
+	mkdir -p "${SHUTDOWN_MARK%/*}"
+	touch "$SHUTDOWN_MARK"
+}
+
+# after the install (runs in a subshell, so the marker itself says whether
+# it was set): if no kmvpn took over (install failed and the service could
+# not start), lift the block rather than leave the LAN offline
+release_kill_switch() {
+	[ -e "$SHUTDOWN_MARK" ] || return 0
+	rm -f "$SHUTDOWN_MARK"
+	sleep 2
+	pidof kmvpn >/dev/null 2>&1 && return 0
+	[ -x /usr/bin/kmvpn ] && /usr/bin/kmvpn cleanup -c /var/etc/kmvpn.json >/dev/null 2>&1
 	return 0
 }
 
@@ -192,6 +242,7 @@ do_install() {
 	save_install upgrading "$current → $latest"
 	mkdir -p "${LOG%/*}"
 	: > "$LOG"
+	rm -f "$LOG.ran"
 	{
 		if command -v apk >/dev/null 2>&1; then
 			upgrade_apk "$url" "$arch"
@@ -203,9 +254,11 @@ do_install() {
 	rc=$(cat "$LOG.rc" 2>/dev/null || echo 1)
 	current=$(/usr/bin/kmvpn version 2>/dev/null)
 	if [ "$rc" = 0 ] && { [ "$current" = "$latest" ] || [ -n "$force" ]; }; then
+		release_kill_switch
 		save_install done "已更新到 $current"
 	else
 		recover_service
+		release_kill_switch
 		save_install failed "安裝失敗（目前版本 ${current:-不明}）：$(grep -v '^$' "$LOG" | tail -n 1)"
 	fi
 	echo "$I_message"
@@ -215,10 +268,10 @@ do_install() {
 # check, then install when the feed has another version (or always with -f)
 check_and_install() {
 	local rc
-	take_lock || die "已經在更新中"
+	take_lock "$LOCKFILE" 9 || die "已經在更新中"
 	locked_check_and_install
 	rc=$?
-	release_lock
+	release_lock "$LOCKFILE" 9
 	return $rc
 }
 
@@ -282,6 +335,7 @@ main() {
 		echo "目前版本: $current"
 		echo "最新版本: $latest"
 		[ "$current" = "$latest" ] && echo "已經是最新版。"
+		exit 0
 		;;
 	"" | -f)
 		[ "$1" = -f ] && force=1
@@ -289,19 +343,26 @@ main() {
 		;;
 	start)
 		fix_interrupted
-		lock_busy && die "已經在更新中"
+		# held until this script exits, i.e. until the install is launched
+		take_lock "$LOCKFILE.start" 7 || die "已經在更新中"
+		if lock_busy "$LOCKFILE" || just_started; then
+			release_lock "$LOCKFILE.start" 7
+			die "已經在更新中"
+		fi
 		save_install upgrading "準備中"
 		# detached, so it survives the rpcd restart that installing
 		# luci-app-kmvpn causes. The pid file stops start-stop-daemon from
 		# taking other running shells (this one included) as "already running"
 		if command -v start-stop-daemon >/dev/null 2>&1; then
-			start-stop-daemon -S -b -m -p "$PIDFILE" -x /usr/sbin/kmvpn-upgrade -- background
+			start-stop-daemon -S -b -m -p "$PIDFILE" -x /usr/sbin/kmvpn-upgrade -- background 7>&-
 		else
-			/usr/sbin/kmvpn-upgrade background </dev/null >/dev/null 2>&1 &
+			/usr/sbin/kmvpn-upgrade background </dev/null >/dev/null 2>&1 7>&- &
 		fi || {
 			save_install failed "無法在背景啟動更新"
+			release_lock "$LOCKFILE.start" 7
 			die "$I_message"
 		}
+		release_lock "$LOCKFILE.start" 7
 		echo started
 		;;
 	background)

@@ -292,7 +292,7 @@ function checkUpgrade(node) {
 function confirmUpgrade(node, u) {
 	ui.showModal(_('Update KM VPN'), [
 		E('p', {}, [ _('Install version %s (now %s)?').format(u.latest, u.current || '-') ]),
-		E('p', {}, E('strong', {}, _('The VPN disconnects for a few seconds while the new version is installed.'))),
+		E('p', {}, E('strong', {}, _('The VPN disconnects for a few seconds while the new version is installed (with the kill switch on, LAN devices have no internet during that time).'))),
 		E('div', { 'class': 'right' }, [
 			E('button', { 'class': 'cbi-button cbi-button-neutral', 'click': ui.hideModal }, _('Cancel')),
 			' ',
@@ -624,7 +624,7 @@ return view.extend({
 		o.password = true;
 
 		o = fs_.option(form.Flag, 'auto_upgrade', _('Automatic update'),
-			_('Every day at the time below, install a new version if there is one. <strong>The VPN disconnects for a few seconds while updating.</strong> If the update fails, the VPN is started again and it tries again the next day.'));
+			_('Every day at the time below, install a new version if there is one. <strong>The VPN disconnects for a few seconds while updating</strong>; with the kill switch on, LAN devices have no internet during that time instead of bypassing the VPN. If the update fails, the VPN is started again and it tries again the next day.'));
 
 		o = fs_.option(form.Value, 'upgrade_time', _('Update time'),
 			_('HH:MM, in the router\'s time zone (System → System → Timezone).'));
