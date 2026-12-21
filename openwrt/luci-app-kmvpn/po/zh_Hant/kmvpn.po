@@ -419,3 +419,19 @@ msgstr "智能模式跟 App 一樣，只有中國線路（例如深圳）才會�
 #: htdocs/luci-static/resources/view/kmvpn/settings.js
 msgid "Global (smart mode only splits on mainland lines)"
 msgstr "全域（智能模式只在中國線路分流）"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Line %d"
+msgstr "線路%d"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Country lines"
+msgstr "國家線路"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Specific lines"
+msgstr "指定線路"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Country line: the server is picked for you and changed when it is busy. Specific line: only that server is used. If it leaves the line list, this menu switches back to its country line (takes effect after Save); until then the VPN stops and retries every 10 minutes."
+msgstr "國家線路：自動挑伺服器，滿載時會自動換。指定線路：只連那一台。那台從線路清單消失時，選單會改回同一條國家線路（儲存後生效）；在那之前 VPN 會停止，每 10 分鐘重試。"

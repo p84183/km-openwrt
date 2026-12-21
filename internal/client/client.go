@@ -291,11 +291,8 @@ func (c *Client) candidates(av api.Available) []candidate {
 			servers = append(servers, s)
 		}
 	}
-	if len(servers) == 0 && c.cfg.ServerID != 0 {
-		// the chosen server is not on this line (stale setting): use the line's servers
-		log.Printf("server %d is not on this line, using all of its servers", c.cfg.ServerID)
-		servers = av.Servers
-	}
+	// a chosen server that is not on the list gives no candidates, like the
+	// apps (iOS filteredServers, Android KmVpnService.checkAvailable)
 	protos := func(s api.Server) []string {
 		if c.cfg.Protocol != "auto" {
 			return []string{c.cfg.Protocol}
@@ -363,6 +360,11 @@ func (c *Client) cycle(ctx context.Context) error {
 	}
 	cands := c.candidates(av)
 	if len(cands) == 0 {
+		if c.cfg.ServerID != 0 {
+			// Android stops with connect_failed_try_other_line; a fatal error
+			// also stops (kill switch paused) but retries slowly
+			return fatal("當前線路繁忙，請嘗試其它線路（指定的伺服器 %d 不在線路 %d 的清單中）", c.cfg.ServerID, line)
+		}
 		return fmt.Errorf("線路 %d 沒有可用的伺服器", line)
 	}
 

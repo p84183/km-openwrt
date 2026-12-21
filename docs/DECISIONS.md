@@ -85,12 +85,15 @@
 ### D4f. LuCI（2026-12-15、12-17）
 
 - **線路清單三層**（比照 Android `PreferenceUtil.getLocalLines`）：套件內建 `/usr/share/kmvpn/lines.json`（`scripts/update-lines.sh` 以 `Account=0` 抓 `/Member/GetLines`，CI 每次重抓；**不用 App 的 `local_line_config`**，使用者決定）→ 快取 `/etc/kmvpn/lines.json`（內容變了才寫）→ 頁面打開後背景更新、直接換選單。沒登入也能抓。「重新載入線路」按鈕保留（使用者要求），放在選單右側。
-- 只有一個線路選單：伺服器交給 API 決定（App 沒有伺服器選單）。安裝時把舊的 `server_id` 設回 0。
+- **一個線路選單，分「國家線路」「指定線路」兩段**（2026-12-21 使用者要求的版面；App 是「分組／線路／分組與線路」切換，內容相同）。國家線路：`server_id=0`，伺服器交給 API。指定線路：列出每台伺服器，存成 `line_id` + `server_id`，CheckAvailable 帶 `LineServerId`，候選清單只留那一台，不退回整條線路（同 iOS `filteredServers`、Android `KmVpnService`）。
+  - 名稱：伺服器名稱空白（null 或空字串）時顯示「線路N」；iOS 只處理 null，空字串會只剩線路名。中英文名稱互相 fallback（iOS 不會）。
+  - 指定的伺服器不在 CheckAvailable 清單：顯示「當前線路繁忙，請嘗試其它線路」並停止（kill switch 放開）。**與 App 不同**：App 停止後不重試（例外：iOS tunnel 已登入過時會立刻重打 API，無延遲無上限，不照抄）；路由器旁沒人，照帳號錯誤的方式每 10 分鐘重試。
+  - 線路清單更新後指定的伺服器不見了：從 API 抓到新清單後，選單改選同一條線路的國家線路，存檔時寫回 `server_id=0`；頁面先畫的已存／內建清單可能過舊，不做這個判斷，抓取失敗也不改（同 iOS `Subjects`、Android `HomePageViewModel`）。12-15 曾以「App 沒有伺服器選單」為由拿掉並在安裝時清成 0，那是誤判，已還原。
 - 國旗：取自 App 的 `*_flag_img.png`，縮成 40×40、64 色，約 56KB。不用 emoji（Windows 的 Chrome/Edge 不顯示）。選單改用 `ui.Dropdown` 才放得了圖。
 - 語言：LuCI 標準 i18n，原文英文，繁中在 `po/zh_Hant/kmvpn.po`，建置時用 `tools/po2lmo`（Go 版，輸出與 luci-base 相同）編譯。安裝時把「正體中文」加進語言清單。kmvpn 自己產生的訊息仍是中文。
 - 基本設定只留帳號、線路、模式（2026-12-17 使用者決定）；其他（清單更新、NTP、kill switch、強制 DNS、IPv6、DNS 模式、更新來源）都在進階設定。DNS 放進階的理由：App 沒有 DNS 選項、跟著模式走，路由器預設「自動」效果相同。更新來源存在 `kmvpn_feed`，改了不重啟 VPN。
 - 「回報版本」排在「用戶端類型」下面（使用者決定）。
-- 訊號格：比照 App，展開選單時 `kmvpn lines -ping` 量每台伺服器（UDP 測速最多 2 次、各 2 秒，沒回應改量 TCP 連線），每條線路取最快；分級同 App（≤100ms 4 格、≤300 3 格、≤500 2 格、≤2000 1 格、其餘打叉）。量測綁 WAN 介面。
+- 訊號格：比照 App，展開選單時 `kmvpn lines -ping` 量每台伺服器（UDP 測速最多 2 次、各 2 秒，沒回應改量 TCP 連線），每條線路取最快，指定線路顯示該台（鍵 `s<LineServerId>`）；分級同 App（≤100ms 4 格、≤300 3 格、≤500 2 格、≤2000 1 格、其餘打叉）。量測綁 WAN 介面。
 
 ### D5. 程式碼放在 GitHub private repo
 

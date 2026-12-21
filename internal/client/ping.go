@@ -43,8 +43,8 @@ func SavedLines(cfg *Config) ([]api.Line, error) {
 }
 
 // PingLines measures every line at the same time, like the app does when its
-// line list opens: milliseconds to the fastest server of each line, -1 when
-// none answers. It needs no login. The sockets bypass the tunnel, otherwise
+// line list opens: milliseconds to the fastest server of each line (key
+// LineId) and to each server (key "s" + LineServerId), -1 when none answers. It needs no login. The sockets bypass the tunnel, otherwise
 // global mode would measure the way through the current VPN server.
 func PingLines(cfg *Config, lines []api.Line) map[string]int {
 	// look the WAN up once: with the mainland routes it takes 0.1 s, which
@@ -62,6 +62,9 @@ func pingLines(bind control, lines []api.Line) map[string]int {
 	var wg sync.WaitGroup
 	for _, l := range lines { // before any goroutine writes
 		out[strconv.Itoa(l.LineID)] = -1
+		for _, s := range l.Servers {
+			out["s"+strconv.Itoa(s.LineServerID)] = -1
+		}
 	}
 	slots := make(chan struct{}, pingAtOnce)
 	for _, l := range lines {
@@ -77,6 +80,9 @@ func pingLines(bind control, lines []api.Line) map[string]int {
 				defer mu.Unlock()
 				if ms > 0 && (out[id] < 0 || ms < out[id]) {
 					out[id] = ms
+				}
+				if ms > 0 {
+					out["s"+strconv.Itoa(s.LineServerID)] = ms
 				}
 			}()
 		}

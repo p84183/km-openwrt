@@ -5,6 +5,7 @@
 'require ui';
 'require poll';
 'require dom';
+'require uci';
 
 // Text is English in the source and translated by LuCI (po/zh_Hant ->
 // /usr/lib/lua/luci/i18n/kmvpn.zh-tw.lmo); the page follows the LuCI
@@ -71,16 +72,22 @@ function pingLines() {
 	return fs.exec_direct('/usr/bin/kmvpn', ['lines', '-ping'], 'json');
 }
 
-function lineLabel(l, signal) {
+// signal: key of the ping result (LineId, or "s" + LineServerId) or nothing
+function lineLabel(l, signal, server, index) {
 	var src = flagSrc(l.LineImage);
 	return E('span', { 'style': 'display:inline-flex;align-items:center;gap:.5em' + (signal ? ';width:100%' : '') }, [
 		src ? E('img', { 'src': src, 'width': 20, 'height': 20, 'alt': '', 'style': 'border-radius:50%',
 			'onerror': function(ev) { ev.target.style.visibility = 'hidden'; } }) : E('span', { 'style': 'display:inline-block;width:20px' }),
-		lineName(l),
+		server ? '%s %s'.format(lineName(l), serverName(server, index)) : lineName(l),
 		// hide-close: only shown while the dropdown is open, like the app
 		signal ? E('span', { 'style': 'margin-left:auto;padding-left:1em' },
-			E('span', { 'class': 'hide-close', 'data-signal': l.LineId })) : ''
+			E('span', { 'class': 'hide-close', 'data-signal': signal })) : ''
 	]);
+}
+
+// like iOS Line.DisplayItem: the server's name, else "Line N" (N from 1)
+function serverName(s, index) {
+	return (zh ? (s.ServerName || s.ServerNameEN) : (s.ServerNameEN || s.ServerName)) || _('Line %d').format(index + 1);
 }
 
 function parseLines(raw) {
@@ -191,19 +198,47 @@ function renderStatus(node, st, lines) {
 }
 
 // One dropdown for the line, with flags and (when open) signal bars, like the
-// app's line picker, and the reload button next to it.
+// app's line picker (iOS "group and line"), and the reload button next to it.
+// Values: "0" automatic, "<LineId>" a country line (the API picks the
+// server), "<LineId>-<LineServerId>" a specific line (only that server).
+// They are stored as line_id + server_id.
 var LineValue = form.ListValue.extend({
 	__name__: 'CBI.KmvpnLineValue',
 
 	lines: [],
 
+	cfgvalue: function(section_id) {
+		var line = uci.get('kmvpn', section_id, 'line_id') || '0',
+		    server = +(uci.get('kmvpn', section_id, 'server_id') || 0);
+		return server ? line + '-' + server : line;
+	},
+
+	write: function(section_id, value) {
+		var p = String(value).split('-');
+		uci.set('kmvpn', section_id, 'line_id', p[0]);
+		uci.set('kmvpn', section_id, 'server_id', p[1] || '0');
+	},
+
 	renderDropdown: function(section_id, cfgvalue) {
 		var value = String(cfgvalue != null ? cfgvalue : '0'),
 		    choices = { '0': E('span', {}, _('Automatic (first line)')) },
-		    order = ['0'];
+		    order = ['0'],
+		    header = function(key, text) {
+			choices[key] = E('strong', {}, text);
+			order.push(key);
+		    };
+		header('h-lines', _('Country lines'));
 		this.lines.forEach(function(l) {
-			choices[String(l.LineId)] = lineLabel(l, true);
+			choices[String(l.LineId)] = lineLabel(l, String(l.LineId));
 			order.push(String(l.LineId));
+		});
+		header('h-servers', _('Specific lines'));
+		this.lines.forEach(function(l) {
+			(l.Servers || []).forEach(function(srv, i) {
+				var key = l.LineId + '-' + srv.LineServerId;
+				choices[key] = lineLabel(l, 's' + srv.LineServerId, srv, i);
+				order.push(key);
+			});
 		});
 		if (!(value in choices)) { // a stored line the list no longer has
 			choices[value] = E('span', {}, '#' + value);
@@ -216,6 +251,11 @@ var LineValue = form.ListValue.extend({
 		});
 		var node = widget.render();
 		node.style.minWidth = '14em';
+		// section titles: shown in the open list, cannot be picked
+		node.querySelectorAll('li[data-value^="h-"]').forEach(function(li) {
+			li.setAttribute('unselectable', '');
+			li.style.cursor = 'default';
+		});
 		// like the app: measure each time the list opens
 		new MutationObserver(L.bind(function() {
 			if (node.hasAttribute('open'))
@@ -247,16 +287,24 @@ var LineValue = form.ListValue.extend({
 		return pingLines().then(show, function() { show({}); }).then(function() { node.measuring = false; });
 	},
 
-	// swap in a newer list without reloading the page (keeps the choice)
+	// swap in a newer list from the API without reloading the page (keeps
+	// the choice). A specific line that is not on it falls back to its
+	// country line, like the apps; saved as server_id=0 on Save. Only done
+	// with a fresh list: the saved or built-in one may be old.
 	setLines: function(section_id, lines) {
-		if (JSON.stringify(lines) == JSON.stringify(this.lines))
+		var value = String(this.formvalue(section_id) || '0'),
+		    p = value.split('-'),
+		    line = p[1] && lines.filter(function(l) { return String(l.LineId) == p[0]; })[0];
+		if (line && !(line.Servers || []).some(function(srv) { return String(srv.LineServerId) == p[1]; }))
+			value = p[0];
+		if (JSON.stringify(lines) == JSON.stringify(this.lines) && value == this.formvalue(section_id))
 			return;
 		this.lines = lines;
 		var old = document.getElementById(this.cbid(section_id));
 		if (!old)
 			return;
 		// widget-change bubbles to the wrapper, where LuCI listens
-		old.parentNode.replaceChild(this.renderDropdown(section_id, this.formvalue(section_id)), old);
+		old.parentNode.replaceChild(this.renderDropdown(section_id, value), old);
 	}
 });
 
@@ -291,13 +339,23 @@ return view.extend({
 		o = s.taboption('basic', form.Value, 'token', _('Token'), _('Optional. Use the token from the app instead of the password.'));
 		o.password = true;
 
-		lineOpt = o = s.taboption('basic', LineValue, 'line_id', _('Line'));
+		lineOpt = o = s.taboption('basic', LineValue, 'line_id', _('Line'),
+			_('Country line: the server is picked for you and changed when it is busy. Specific line: only that server is used. If it leaves the line list, this menu switches back to its country line (takes effect after Save); until then the VPN stops and retries every 10 minutes.'));
 		o.lines = lines;
 
+		// the automatic refresh and a click can overlap: apply only the
+		// answer of the latest request
+		var refreshSeq = 0;
 		var refresh = function() {
+			var seq = ++refreshSeq;
 			return fetchLines().then(function(l) {
+				if (seq != refreshSeq)
+					return;
 				lineOpt.setLines('main', l);
 				lines = l;
+			}, function(e) {
+				if (seq == refreshSeq) // a newer request decides
+					throw e;
 			});
 		};
 
