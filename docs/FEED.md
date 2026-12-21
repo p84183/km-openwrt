@@ -56,7 +56,6 @@ ipk/<架構>/kmvpn_*.ipk、luci-app-kmvpn_*.ipk、files.txt
    rm /tmp/feed-deploy /tmp/feed-deploy.pub
    ```
 
-
 4. **產生路由器用的唯讀 token**：到 GitHub → Settings → Developer settings → Personal access tokens → **Fine-grained tokens** → Generate new token：
    - Repository access：Only select repositories → 只選 `km-openwrt-feed`
    - Permissions → Repository permissions → **Contents: Read-only**（其他都不用）
@@ -66,7 +65,7 @@ ipk/<架構>/kmvpn_*.ipk、luci-app-kmvpn_*.ipk、files.txt
 
 ## 路由器設定
 
-第一次仍要手動安裝（見 README）。
+路由器要先裝有 `kmvpn-upgrade` 的版本（v0.3.3 之後），第一次仍要手動安裝（見 README）。
 
 LuCI：**服務 → KM VPN → 進階設定**，最下方的「更新來源」：
 
@@ -85,8 +84,6 @@ kmvpn-upgrade check
 設定存在 `/etc/config/kmvpn_feed`，升級時會保留。
 
 ## 換更新來源
-
-
 
 ```bash
 # 換成別的網址（例如改成公開的 GitHub Pages，或自己的伺服器）

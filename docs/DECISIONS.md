@@ -25,10 +25,11 @@
 
 ### D4. 行為對齊 App
 
-- 預設以 Android（ClientType=2）登入，LuCI 進階設定可改。曾改成 OpenWrt 專屬的 7（PR #5），但 2026-12-15 在 UZ801 實測：API 接受 7，深圳、香港 VPN 伺服器的 LOGIN 都回 result 2，改成 2 立即成功，所以改回 2（PR #14）。升級不改動使用者既有的 `client_type`。
+- 預設以 Android（ClientType=2）登入，LuCI 進階設定可改。曾改成 OpenWrt 專屬的 7（PR #5，沒有發版）；2026-12-15 在 UZ801 實測：API 接受 7，但深圳、香港 VPN 伺服器的 UDP LOGIN 回 result 2（TCP 那次因 bug 送了空 token，不算數），改成 2 立即成功，使用者決定改回 2（PR #14）。
+- 升級不改動既有的 `client_type`；裝過 main 測試版、已變成 7 的路由器要自己改回 2。
 - 登入用帳號 + 密碼（`/Member/Login` 換 token），或直接填 token。
 - 模式：全域、智能（只有大陸 IP 走 VPN）。
-- **智能模式只在中國線路分流**（2026-12-17）：比照 Android `BaseFragment.startVpnConnectService`、iOS `isChina()`，線路 `LineImage` 是 `CN` 才分流，其他線路（香港等）的路由、DNS、kill switch、IPv6 封鎖都照全域。每次連線前向 API 取最新線路清單核對（取不到就用已存的）；旗幟變了就在同一個程序內切換模式。LuCI 狀態表的「模式」顯示實際生效的模式。
+- **智能模式只在中國線路分流**（2026-12-17）：比照 Android `BaseFragment.startVpnConnectService`、iOS `isChina()`，線路 `LineImage` 是 `CN` 才分流，其他線路（香港等）的路由、DNS、kill switch、IPv6 封鎖都照全域；清單裡找不到線路時維持使用者選的模式。選智能模式時，每次連線前向 API 取最新清單核對（取不到就用已存的）；旗幟變了就在同一個程序內切換模式，換到全域時丟掉大陸 IP 清單並停止每日更新。LuCI 狀態表的「模式」顯示實際生效的模式。
 - **只改模式不重啟**（2026-12-17）：init script 把模式以外的設定算成雜湊交給 procd；只有模式變時送 SIGHUP。切換順序：加新路由 → 換 kill switch 規則 → 換 DNS 並清 dnsmasq 快取 → 刪舊路由，中途不外洩。新路由任一條失敗或 DNS 轉發器起不來就退回原模式，每 5 秒重試，3 次失敗在 LuCI 顯示。
 - 大陸 IP 清單用 `scripts/gen-cn-ip.sh` 從 APNIC 產生，不複製 App 的檔案。
 - LAN 流量經防火牆區域 `kmvpn`（綁 `kmvpn0`、masquerade、MSS clamping）轉出。
@@ -41,17 +42,17 @@
 ### D4c. NTP 不走 VPN（2026-12-09，預設開）
 
 - 路由器多半沒有電池時鐘，開機時間不對會讓 HTTPS 登入失敗；VPN 伺服器只放行大陸流量，國外 NTP 經 VPN 可能不通。
-- UCI `ntp_direct`（預設 1）。VPN 連上時：nft 表 `ip kmvpn_ntp` 把 UDP 123、非私有目的地的封包標 fwmark `0x10000000`（避開 mwan3、pbr），policy rule（priority 7123）送到只有 WAN 預設路由的 table 7123，出 WAN 時 masquerade。斷線時清掉。
+- UCI `ntp_direct`（預設 1，舊設定檔沒有也視為 1）。VPN 連上時：nft 表 `ip kmvpn_ntp` 把 UDP 123、非私有目的地的封包標 fwmark `0x10000000`（避開 mwan3、pbr），policy rule（priority 7123）送到只有 WAN 預設路由的 table 7123，出 WAN 時 masquerade。斷線時清掉。
 
 ### D4d. Kill switch 與 DNS 防漏（2026-12-14，預設開）
 
-- UCI `kill_switch`（預設 1）。kmvpn 執行期間都生效（帳號錯誤、從沒連上時暫停，見下表），停止服務才解除。只擋區網轉送（nft forward），路由器自己的連線不擋。
+- UCI `kill_switch`（預設 1，舊設定檔沒有也視為 1）。kmvpn 執行期間都生效（帳號錯誤、從沒連上時暫停，見下表），停止服務才解除。只擋區網轉送（nft forward），路由器自己的連線不擋。
   - 全域：區網 → 非私有位址、出口不是 `kmvpn0` 一律 reject。
   - 智能：只擋大陸 IP（nft interval set）。
   - 例外：私有位址、回覆方向（port forward 不受影響）、NTP（`ntp_direct` 開時）。
   - TCP 回 reset、其他回 ICMP admin-prohibited，讓裝置立刻失敗而不是逾時。
 - 做法：nft 表 `ip kmvpn_guard`（priority filter - 1），啟動時建立、結束時刪除，內容整段執行期間不變，重連不動防火牆。區網裝置用 `fw4 -q zone lan`，退回 `network.lan.device`、`br-lan`。fw4 reload 不影響這張表。
-- DNS：開 kill switch 時 dnsmasq 全程轉給內建轉發器（127.0.0.1:53535），斷線期間改問境外 DNS（`foreign_dns`，預設 8.8.8.8），不會回到 ISP 的 DNS。
+- DNS：開 kill switch 時 dnsmasq 全程轉給內建轉發器（127.0.0.1:53535），斷線期間改問境外 DNS（`foreign_dns`，預設 8.8.8.8），不會回到 ISP 的 DNS；不能直接讓 DNS 失敗，因為路由器自己查 API 網域也靠它。DNS 模式 `vpn` 在開 kill switch 時也改走這個轉發器。
 - 強制區網 DNS：UCI `dns_redirect`（預設 0），把區網送往外部 53 埠的查詢 dstnat 到路由器。預設關，因為會改變裝置行為；DoH/DoT 攔不到。
 - 清理：`service_stopped` 執行 `kmvpn cleanup`，被強制結束也會清掉；用 `/var/run/kmvpn/owner.pid` 避免舊程序刪掉新程序的規則。停止時先還原 DNS 最後才解除擋住；procd `term_timeout` 40 秒；hook 最多 30 秒（逾時殺整個 process group，否則 lock 不會放開）。
 - 開機：啟動順序 21（防火牆 19、網路 20 之後），區網裝置上線前就生效。hook 重啟 dnsmasq 後等它有回應（最多 10 秒）再登入。關機時 `shutdown()` 留下標記，kmvpn 登出但不解除擋住。
@@ -61,7 +62,7 @@
   | 情況 | Android | iOS | 路由器 |
   |---|---|---|---|
   | 連上過後斷線 | 無限重試，重連時流量走一般網路 | 無限重試，通道保留，流量被擋 | 無限重試，擋住 |
-  | 帳號錯誤（到期、停用、裝置數上限等） | 顯示原因並停止 | 顯示原因並停止 | 暫停 kill switch、還原 DNS、顯示原因；每 10 分鐘重試，成功後恢復 |
+  | 帳號錯誤（到期、停用、裝置數上限等） | 顯示原因並停止 | 顯示原因並停止 | 暫停 kill switch、還原 DNS（強制區網 DNS 不受影響）、顯示原因；每 10 分鐘重試，成功後恢復（2026-12-15 使用者決定） |
   | 啟動後一直沒連上 | 試一輪就停止 | 試一輪就停止 | 手動啟動：第一次失敗就暫停 kill switch；開機：寬限 2 分鐘。都在背景重試（2 秒到 1 分鐘） |
   | 開機 | 不自動連 | On Demand 自動連 | 自動連，防火牆之後就擋 |
   | 程式當掉 | 系統重啟服務，期間不擋 | On Demand 重啟，期間不擋 | procd 5 秒後重啟；預設期間仍擋，`block_on_crash=0` 時不擋（經 `run-unguarded.sh` 執行 cleanup） |
@@ -73,7 +74,7 @@
 ### D4e. 大陸 IP 清單線上更新（2026-12-15，預設開）
 
 - 比照 App（`RouteTableManager.processRemoteWebData`）：先抓 `delegated-apnic-latest.md5`，變了才下載，取 `CN|ipv4`。
-- 與 App 不同：非 2 次方的筆數正確拆成多個 CIDR；下載時比對 md5、少於 3000 筆不用；網段真的變了才寫 `/etc/kmvpn/cn_ip.txt`（省 flash 寫入）；與套件內建清單比較日期，用新的。
+- 與 App 不同：非 2 次方的筆數正確拆成多個 CIDR；下載時比對 md5、少於 3000 筆不用；網段真的變了才寫 `/etc/kmvpn/cn_ip.txt`（省 flash 寫入）；與套件內建清單比較日期，用新的（內建清單沒有日期，視為最舊）。上次檢查結果存在 `/var/run/kmvpn/cnip.json`（RAM），所以開機後第一次一定會下載。
 - User-Agent 用 `kmvpn/<版本>`（APNIC 對 `Go-http-client` 回 429）。
 - 只在用到清單時（智能模式或 DNS 分流）檢查：啟動 2 分鐘後一次、之後每 24 小時、失敗 6 小時後重試；也可 `kmvpn cnip update` 或 LuCI「立即更新」。
 - 下載用 `SO_BINDTODEVICE` 綁 WAN 介面（APNIC 在澳洲，走 VPN 不通）。
@@ -82,11 +83,12 @@
 
 ### D4f. LuCI（2026-12-15、12-17）
 
-- **線路清單三層**（比照 Android `PreferenceUtil.getLocalLines`）：套件內建 `/usr/share/kmvpn/lines.json`（`scripts/update-lines.sh` 以 `Account=0` 抓 `/Member/GetLines`，CI 每次重抓）→ 快取 `/etc/kmvpn/lines.json`（內容變了才寫）→ 頁面打開後背景更新、直接換選單。沒登入也能抓。
+- **線路清單三層**（比照 Android `PreferenceUtil.getLocalLines`）：套件內建 `/usr/share/kmvpn/lines.json`（`scripts/update-lines.sh` 以 `Account=0` 抓 `/Member/GetLines`，CI 每次重抓；**不用 App 的 `local_line_config`**，使用者決定）→ 快取 `/etc/kmvpn/lines.json`（內容變了才寫）→ 頁面打開後背景更新、直接換選單。沒登入也能抓。「重新載入線路」按鈕保留（使用者要求），放在選單右側。
 - 只有一個線路選單：伺服器交給 API 決定（App 沒有伺服器選單）。安裝時把舊的 `server_id` 設回 0。
 - 國旗：取自 App 的 `*_flag_img.png`，縮成 40×40、64 色，約 56KB。不用 emoji（Windows 的 Chrome/Edge 不顯示）。選單改用 `ui.Dropdown` 才放得了圖。
 - 語言：LuCI 標準 i18n，原文英文，繁中在 `po/zh_Hant/kmvpn.po`，建置時用 `tools/po2lmo`（Go 版，輸出與 luci-base 相同）編譯。安裝時把「正體中文」加進語言清單。kmvpn 自己產生的訊息仍是中文。
-- 基本設定只留帳號、線路、模式；其他（清單更新、NTP、kill switch、強制 DNS、IPv6、DNS 模式、更新來源）都在進階設定。更新來源存在 `kmvpn_feed`，改了不重啟 VPN。
+- 基本設定只留帳號、線路、模式（2026-12-17 使用者決定）；其他（清單更新、NTP、kill switch、強制 DNS、IPv6、DNS 模式、更新來源）都在進階設定。DNS 放進階的理由：App 沒有 DNS 選項、跟著模式走，路由器預設「自動」效果相同。更新來源存在 `kmvpn_feed`，改了不重啟 VPN。
+- 「回報版本」排在「用戶端類型」下面（使用者決定）。
 - 訊號格：比照 App，展開選單時 `kmvpn lines -ping` 量每台伺服器（UDP 測速最多 2 次、各 2 秒，沒回應改量 TCP 連線），每條線路取最快；分級同 App（≤100ms 4 格、≤300 3 格、≤500 2 格、≤2000 1 格、其餘打叉）。量測綁 WAN 介面。
 
 ### D5. 程式碼放在 GitHub private repo
@@ -95,16 +97,16 @@
 
 ### D6. 自建更新來源（feed）放在另一個 private repo（2026-12-14）
 
-- `v*` tag 時 CI 把套件推到 private repo `p84183/km-openwrt-feed`（每次整個覆蓋），路由器用只能讀這個 repo 的 fine-grained token 下載。不公開是因為程式內含 API 位址與協定；代價是 token 到期要換。
+- 使用者決定 feed 維持私有：`v*` tag 時 CI 把套件推到 private repo `p84183/km-openwrt-feed`（每次整個覆蓋），路由器用只能讀這個 repo 的 fine-grained token 下載。不公開是因為程式內含 API 位址與協定；代價是 token 到期要換。
 - 由 `kmvpn feed sync` 帶 `Authorization` 下載再交給 apk/opkg，不把網址寫進套件來源：opkg 的 uclient-fetch 只在 401 後送帳密，GitHub 對私有 repo 回 404。
 - 來源網址與 token 在獨立的 `/etc/config/kmvpn_feed`，可隨時換。
 - opkg 索引用 usign 簽章（`tools/opkgfeed`），公鑰裝到 `/etc/opkg/keys/`。細節見 [FEED.md](FEED.md)。
 
 ### D7. IPv6：全域模式擋住（2026-12-15）
 
-- 協定只有 IPv4（伺服器只配 IPv4，App 也只設 IPv4 路由），不做 IPv6 走 VPN。
+- 協定只有 IPv4（伺服器只配 IPv4，App 也只設 IPv4 路由），不做 IPv6 走 VPN（2026-12-14 使用者決定）；2026-12-15 使用者同意改為擋住。
 - UCI `block_ipv6`（預設 1，只在全域生效）：
   - nft 表 `ip6 kmvpn_guard6` 擋區網往外的 IPv6（TCP reset、其他 ICMPv6 admin-prohibited），ULA、link-local、多播與路由器本身不擋。與 kill switch 一起套用，kmvpn 執行期間一直存在。
-  - DNS 經內建轉發器，AAAA 一律回空。
+  - DNS 一律經內建轉發器（kill switch 關閉時也是），AAAA 回空。
 - 智能模式不擋：非大陸網站本來就直連；大陸網域的 AAAA 已在分流 DNS 回空。
 - 已知限制：智能模式斷線期間大陸網域的 AAAA 會照常回傳；DoH/DoT 拿到的 AAAA 攔不到（全域模式的防火牆仍會擋實際連線）。

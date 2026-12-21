@@ -26,7 +26,7 @@ gh release download --clobber -D dist -p '*aarch64*' -p 'luci-app-kmvpn*' -p 'km
 scripts/vm.sh start 25
 scripts/vm.sh install 25 dist/kmvpn-*-aarch64.apk dist/luci-app-kmvpn-*.apk
 #   24 版：scripts/vm.sh install 24 dist/kmvpn_*_aarch64.ipk dist/luci-app-kmvpn_*_all.ipk
-go run ./tools/mockserver          # 另開視窗，測試期間保持開著
+cd ~/git/km-openwrt && go run ./tools/mockserver   # 另開視窗，測試期間保持開著
 ```
 
 1. 瀏覽器開 <http://127.0.0.1:8081>（24 版 8080），帳號 `root`、密碼空白。
@@ -36,6 +36,8 @@ go run ./tools/mockserver          # 另開視窗，測試期間保持開著
 ```bash
 scripts/vm.sh ssh 25 'kmvpn status; ping -c 3 8.8.8.8'   # 模擬伺服器只回 ping，有回應 = 走了 VPN
 ```
+
+開網頁會失敗是正常的。
 
 其他可試：
 
@@ -69,7 +71,7 @@ scripts/vm.sh ssh 25 'wget -qO- https://api.ipify.org; echo'   # 全域模式應
    # ipk：ssh root@192.168.1.1 'opkg update && opkg install /tmp/*.ipk'
    ```
 
-   不用 SSH：System → Software 安裝官方 `luci-app-filemanager`，用 System → File Manager 把 `km-openwrt.pem` 傳到 `/etc/apk/keys/`，再到 System → Software「Upload Package」依序上傳 `kmvpn-*.apk`、`luci-app-kmvpn-*.apk`。
+   不用 SSH：System → Software 先按「Update lists」，安裝官方 `luci-app-filemanager`，用 System → File Manager 把 `km-openwrt.pem` 傳到 `/etc/apk/keys/`，再到 System → Software「Upload Package」依序上傳 `kmvpn-*.apk`、`luci-app-kmvpn-*.apk`。
 
 4. **設定**：同 B。
 5. **驗證**：連路由器 Wi-Fi 的手機開 <https://api.ipify.org>，應為 VPN 伺服器 IP（智能模式只有大陸網站走 VPN）。
@@ -122,9 +124,11 @@ ping -c 3 8.8.8.8                          # 路由器自己仍通
 cat /tmp/dnsmasq.d/kmvpn.conf              # 仍是 server=127.0.0.1#53535
 ```
 
+重開模擬伺服器，連回後 `ip netns exec pc ping -c 3 8.8.8.8` 又會通。
+
 再試：
 
-- 帳號改 `999`（模擬「免費模式已到期」）：狀態「已停止（錯誤）」、Kill switch「已暫停」，`pc` 能通。改回 `123` 恢復「待命」。
+- 帳號改 `999`（模擬「免費模式已到期」）：狀態「已停止（錯誤）」、Kill switch「已暫停」，`kmvpn_guard` 沒有 "kill switch" 規則，`pc` 能通。改回 `123` 恢復「待命」。
 - 智能模式、關掉模擬伺服器：`ping 1.0.1.1`（大陸）失敗，`ping 8.8.8.8` 通。
 - 取消 Kill switch、關掉模擬伺服器：`pc` 能通，`kmvpn_guard` 表不存在。
 
@@ -147,6 +151,8 @@ nft add rule ip kmtest out ip daddr 1.2.3.4 drop  # 多台伺服器的線路要�
 約 15 秒後 Kill switch「封鎖中」：全域模式手機上不了網；智能模式百度打不開、Google 正常。`nft delete table ip kmtest` 後自動連回。
 
 #### 強制區網 DNS（預設關）
+
+LuCI 進階設定勾選「強制區網 DNS」，Save & Apply 後（沿用假電腦 `pc`）：
 
 ```sh
 ip netns exec pc nslookup baidu.com 8.8.8.8         # 實際由路由器回答
@@ -187,7 +193,7 @@ logread -e kmvpn | grep 'mainland list'
 ### LuCI 線路選單與語言
 
 - 剛裝好未填帳號：線路選單已有內建線路與國旗，幾秒後換成最新清單；`/etc/kmvpn/lines.json` 存在，重開機還在，重新整理不會一直改寫。
-- 深圳線路連上後只改「模式」：`pidof kmvpn` 與連線時間不變；`ip route | grep -c kmvpn0` 智能 8000 多、全域個位數。
+- 深圳線路連上後只改「模式」：`pidof kmvpn` 與連線時間不變，狀態表的「模式」換成新的；`ip route | grep -c kmvpn0` 智能 8000 多、全域個位數。
 - 展開選單顯示訊號格，收起不顯示；`kmvpn lines -ping` 看毫秒數（-1 = 逾時）。
 - System → System → Language 切 English，頁面與線路名稱變英文。
 
@@ -196,7 +202,7 @@ logread -e kmvpn | grep 'mainland list'
 每天 8–10 小時、連續 3–5 天；看一天內記憶體是否持續上升，並每 5 分鐘故意斷線一次。數據存在 Mac 的 `~/git/km-openwrt-soak/`。需要 `kmvpn status` 有 `server_ip`、`goroutines`、`heap_kb` 欄位的版本。
 
 ```bash
-# 視窗 1
+# 視窗 1（三個視窗都先 cd ~/git/km-openwrt）
 scripts/vm.sh start 25 && go run ./tools/mockserver
 # 視窗 2：每 60 秒記錄
 caffeinate -i scripts/soak.sh collect vm25
@@ -205,7 +211,7 @@ caffeinate -i scripts/soak.sh disconnect vm25
 ```
 
 - 收工：視窗 2、3 按 `Ctrl+C`，`scripts/vm.sh stop 25`。每天的數據存成當天日期的新檔。
-- 實體路由器把 `vm25` 換成 `root@192.168.1.1`（非 22 埠寫 `root@192.168.1.1:2222`），並先在 LuCI **System → Administration → SSH-Keys** 貼上 `~/.ssh/id_ed25519.pub`。
+- 實體路由器把 `vm25` 換成 `root@192.168.1.1`（非 22 埠寫 `root@192.168.1.1:2222`），並先在 LuCI **System → Administration → SSH-Keys** 貼上 `~/.ssh/id_ed25519.pub`（沒有就先 `ssh-keygen -t ed25519`）。
 - 間隔：`INTERVAL=30`；斷線頻率與長度：`EVERY=600 BLOCK=60`。
 - 建議第 1 天只開視窗 2 當基準。
 - 斷線方式：路由器上丟掉送往 VPN 伺服器 IP 的所有封包（只擋一個埠 kmvpn 會立刻換 UDP/TCP），由路由器自己倒數解除；ssh、LuCI 不受影響。手動解除：`scripts/soak.sh unblock vm25`。kmvpn 不在「已連線」時該輪略過。
@@ -213,7 +219,7 @@ caffeinate -i scripts/soak.sh disconnect vm25
 ### 看結果
 
 ```bash
-python3 scripts/soak-report.py ~/git/km-openwrt-soak/vm25          # 加 --plot 產生圖（需要 matplotlib）
+python3 scripts/soak-report.py ~/git/km-openwrt-soak/vm25          # 加 --plot 產生圖（先 python3 -m pip install --user matplotlib）
 ```
 
 | 項目 | 有問題的樣子 |
