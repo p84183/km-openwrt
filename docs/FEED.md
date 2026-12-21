@@ -68,7 +68,7 @@ ipk/<架構>/kmvpn_*.ipk、luci-app-kmvpn_*.ipk、files.txt
    gh secret set FEED_TOKEN -R p84183/km-openwrt < ~/.km-openwrt-keys/feed-token
    ```
 
-   推 `v*` tag 時 CI 把它包進 `luci-app-kmvpn`（`/usr/share/kmvpn-setup/feed-token`），所以只裝 LuCI 套件、打開頁面按「安裝」就好。內建 token 不寫進設定檔、也不顯示在頁面上：token 欄留空且設定裡沒有存過 token 時，頁面才向路由器要內建的來下載（有存過就用存的那個，不寫設定），之後 `kmvpn-upgrade` 在設定 token 為空時也用它。代價是這個套件等同密鑰：拿到套件的人能抽出 token 下載 feed 的 binary，不要把 Release／feed 的 LuCI 套件外流。PR 和 main 的建置不包 token；tag 建置缺 `FEED_TOKEN` secret 時 CI 直接失敗，不發沒有 token 的版本。本機建置要內建就設 `FEED_TOKEN_FILE=<token 檔路徑>`。
+   推 `v*` tag 時 CI 把它包進 `luci-app-kmvpn`（`/usr/share/kmvpn-setup/feed-token`），所以只裝 LuCI 套件、打開頁面按「安裝」就好。內建 token 不寫進設定檔、也不顯示在頁面上：token 欄留空且設定裡沒有存過 token 時，頁面才向路由器要內建的來下載（有存過就用存的那個，不寫設定），之後 `kmvpn-upgrade` 在設定 token 為空時也用它。代價是這個套件等同密鑰：拿到套件的人能抽出 token 下載 feed 的 binary，不要把 Release／feed 的 LuCI 套件外流。PR 和 main 的建置不包 token；tag 建置缺 `FEED_TOKEN` secret 時 CI 直接失敗，不發沒有 token 的版本。想先驗證 secret 和打包不用打 tag：在 GitHub Actions 手動觸發 build（workflow_dispatch），它一樣注入 token、檢查套件裡 feed-token 是 0600、確認 secret 讀得到 feed repo，但不上傳 artifact、不發 Release、不推 feed。本機建置要內建就設 `FEED_TOKEN_FILE=<token 檔路徑>`。
 
    **內建只是預設，網址和 token 都能改**：安裝頁面和進階設定的「更新來源」照樣能填自訂 repo 網址和自己的 token，手動填的 token 存在設定檔裡，不會被套件升級覆寫。token 留空時先用設定裡存的那個，沒有存過（或空字串）且網址是預設來源時用內建的；改網址不會把舊 token 送去新來源，自訂網址用填的那個 token，公開來源留空即可。
 
