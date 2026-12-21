@@ -1,6 +1,6 @@
 # 自建更新來源（feed）
 
-裝過一次 kmvpn 後，路由器可以自己下載新版：
+裝過一次 kmvpn 後，路由器可以自己下載新版：在 LuCI 按「更新」、開啟每天自動更新，或用指令：
 
 ```bash
 kmvpn-upgrade check   # 只看有沒有新版
@@ -70,14 +70,22 @@ ipk/<架構>/kmvpn_*.ipk、luci-app-kmvpn_*.ipk、files.txt
 LuCI：**服務 → KM VPN → 進階設定**，最下方的「更新來源」：
 
 - **網址**：留空為預設的私有 feed。
-- **Token**：第 4 步的 token。
-- 儲存並套用後按「檢查新版」確認。不會重啟 VPN。
+- **Token**：第 4 步的 token。改網址、token 都不會重啟 VPN。
+- **自動更新**：預設關閉。打勾後每天在「更新時間」（預設 03:00，路由器的時區，見「系統 → 系統 → 時區」）檢查，有新版就安裝。更新時 VPN 會中斷幾秒，開啟 kill switch 時這段時間區網會暫時無法上網（不會繞過 VPN）；失敗時會把 VPN 重新啟用並啟動，隔天再試。
+- **版本**：每次打開頁面會自動檢查一次，顯示目前版本、最新版本、上次檢查的時間與結果（例如 token 錯誤、連不上）。
+  - 「刷新」：重新檢查（用已儲存的網址和 token，改了要先儲存）。
+  - 「更新」：有新版時才能按；確認後在背景安裝，VPN 會中斷幾秒，完成後頁面自動重新整理。
+
+自動更新由 cron 執行（`/etc/crontabs/root` 裡標記 `# kmvpn-upgrade auto` 的那一行，`/etc/init.d/kmvpn-feed` 依設定自動加入或移除）。上次檢查與上次安裝的結果分別記在 `/var/run/kmvpn/upgrade-check.json`、`upgrade.json`，詳細過程用 `logread -e kmvpn-upgrade` 查看。
 
 或用指令：
 
 ```bash
 uci set kmvpn_feed.feed.token='github_pat_xxxx'
+uci set kmvpn_feed.feed.auto_upgrade='1'      # 自動更新（可省略）
+uci set kmvpn_feed.feed.upgrade_time='03:00'
 uci commit kmvpn_feed
+/etc/init.d/kmvpn-feed reload                 # 用指令改時要自己套用排程
 kmvpn-upgrade check
 ```
 

@@ -2,4 +2,6 @@
 [ -n "${IPKG_INSTROOT}" ] && exit 0
 /etc/init.d/kmvpn stop >/dev/null 2>&1
 /etc/init.d/kmvpn disable
+/etc/init.d/kmvpn-feed stop >/dev/null 2>&1
+/etc/init.d/kmvpn-feed disable
 exit 0

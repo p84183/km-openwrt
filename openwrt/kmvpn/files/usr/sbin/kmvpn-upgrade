@@ -3,79 +3,487 @@
 #   kmvpn-upgrade          有新版就下載並安裝
 #   kmvpn-upgrade check    只檢查有沒有新版
 #   kmvpn-upgrade -f       不管版本，重新下載並安裝 feed 上的版本
-# 來源網址和 token 在 /etc/config/kmvpn_feed，或 LuCI：服務 → KM VPN → 進階設定 → 更新來源。
-# 安裝新版時 VPN 會重新啟動（中斷幾秒）。
+#   kmvpn-upgrade start    在背景安裝新版（LuCI 的「更新」按鈕用）
+#   kmvpn-upgrade auto     自動更新：有開啟才執行（cron 依設定的時間呼叫）
+#   kmvpn-upgrade cron     依設定加入或移除自動更新的 cron 排程
+# 設定在 /etc/config/kmvpn_feed，或 LuCI：服務 → KM VPN → 進階設定 → 更新來源。
+# 安裝新版時 VPN 會重新啟動（中斷幾秒）。安裝失敗時會把 VPN 重新啟用並啟動。
+# 結果記在 /var/run/kmvpn/upgrade-check.json（上次檢查）與 upgrade.json（上次安裝），LuCI 顯示用。
 
 DIR=/tmp/kmvpn-feed
+CHECK=/var/run/kmvpn/upgrade-check.json
+STATE=/var/run/kmvpn/upgrade.json
+LOG=/var/run/kmvpn/upgrade.log
+PIDFILE=/var/run/kmvpn/upgrade.pid
+LOCKFILE=/var/lock/kmvpn-upgrade.lock
+CRONTAB=/etc/crontabs/root
+MARK='# kmvpn-upgrade auto'
+GRACE=60   # seconds a just-started background install may take to lock
 
 die() { echo "kmvpn-upgrade: $*" >&2; exit 1; }
+now() { date +%s; }
 
-# the whole script is parsed before main runs, so replacing this file
-# during the upgrade is harmless
-main() {
-	. /lib/functions.sh
-	local url token arch cur new force= check=
+# ---- state files ------------------------------------------------------------
+# Two files, so a check never overwrites an install result:
+#   $CHECK  checked/current/latest/error   written by every check
+#   $STATE  state(idle|upgrading|done|failed)/message/started/finished
+#           written only while holding the lock (and by "start" right before
+#           it launches the background install)
+
+write_json() { # file; after json_init/json_add_*
+	mkdir -p "${1%/*}"
+	json_dump > "$1.$$" && mv "$1.$$" "$1"
+}
+
+load_install() {
+	I_state=idle I_message= I_started=0 I_finished=0
+	[ -s "$STATE" ] || return 0
+	json_load "$(cat "$STATE")" 2>/dev/null || return 0
+	json_get_var I_state state
+	json_get_var I_message message
+	json_get_var I_started started
+	json_get_var I_finished finished
+}
+
+save_install() { # state message
+	I_state=$1 I_message=$2
 	case "$1" in
-	check) check=1 ;;
-	-f) force=1 ;;
-	"") ;;
-	*) sed -n '2,7s/^# \{0,1\}//p' "$0"; exit 2 ;;
+	upgrading) I_started=$(now) I_finished=0 ;;
+	*) I_finished=$(now) ;;
 	esac
+	json_init
+	json_add_string state "$I_state"
+	json_add_string message "$I_message"
+	json_add_int started "${I_started:-0}"
+	json_add_int finished "${I_finished:-0}"
+	write_json "$STATE"
+}
 
+# ---- locks -----------------------------------------------------------------
+# $LOCKFILE: one install at a time. $LOCKFILE.start: one "start" at a time,
+# so two clicks cannot both publish "upgrading" and launch an install.
+# flock is released by the kernel when the holder exits, so it never goes
+# stale. Without flock (busybox built without it): a directory with a pid;
+# breaking a stale one is serialised by a second directory, so two callers
+# cannot both break it and both end up holding the lock. No traps: ash runs
+# them in command substitutions too, which would drop the lock early.
+
+if command -v flock >/dev/null 2>&1; then
+	take_lock() { # file fd
+		mkdir -p "${1%/*}"
+		eval "exec $2>>\"\$1\""
+		flock -n "$2"
+	}
+	release_lock() { eval "exec $2>&-"; }
+	lock_busy() { ! (flock -n 8) 8>>"$1"; }
+else
+	take_lock() { # file
+		if ! mkdir "$1.d" 2>/dev/null; then
+			lock_busy "$1" && return 1
+			break_stale_lock "$1" || return 1
+			mkdir "$1.d" 2>/dev/null || return 1
+		fi
+		echo $$ > "$1.d/pid"
+	}
+	break_stale_lock() {
+		mkdir "$1.gc" 2>/dev/null || return 1
+		# re-check under the guard: someone may have taken it meanwhile
+		if lock_busy "$1"; then
+			rmdir "$1.gc"
+			return 1
+		fi
+		rm -rf "$1.d"
+		rmdir "$1.gc"
+	}
+	release_lock() { rm -rf "$1.d"; }
+	lock_busy() {
+		local pid
+		[ -d "$1.d" ] || return 1
+		pid=$(cat "$1.d/pid" 2>/dev/null)
+		# no pid yet: someone is between mkdir and writing it
+		[ -z "$pid" ] || kill -0 "$pid" 2>/dev/null
+	}
+fi
+
+# an install that died (killed, reboot...) must not stay "upgrading"; a
+# background install that was just started gets $GRACE seconds to lock
+fix_interrupted() {
+	load_install
+	[ "$I_state" = upgrading ] || return 0
+	[ $(($(now) - ${I_started:-0})) -gt $GRACE ] || return 0
+	take_lock "$LOCKFILE" 9 || return 0
+	load_install
+	if [ "$I_state" = upgrading ]; then
+		save_install failed "更新中斷"
+		# killed between hold and release: do not leave the LAN blocked
+		drop_hold >/dev/null
+	fi
+	release_lock "$LOCKFILE" 9
+}
+
+# "start" saved the record of the last install before it wrote
+# "upgrading"; put it back when nothing gets installed
+restore_install() {
+	load_install
+	[ "$I_state" = upgrading ] || { rm -f "$STATE.prev"; return 0; }
+	if [ -s "$STATE.prev" ]; then
+		mv "$STATE.prev" "$STATE"
+	else
+		# no earlier record; "idle" tells LuCI the wait is over
+		save_install idle ""
+		rm -f "$STATE.prev"
+	fi
+}
+
+# a background install was just launched and has not locked yet
+just_started() {
+	load_install
+	[ "$I_state" = upgrading ] && [ $(($(now) - ${I_started:-0})) -le $GRACE ]
+}
+
+# ---- check ------------------------------------------------------------------
+
+feed_config() {
 	config_load kmvpn_feed
 	config_get url feed url
 	config_get token feed token
+	config_get_bool auto feed auto_upgrade 0
+	config_get time feed upgrade_time 03:00
 	export KMVPN_FEED_TOKEN="$token"
-	arch=$(cat /usr/share/kmvpn/pkgarch 2>/dev/null) || die "找不到 /usr/share/kmvpn/pkgarch，請先手動安裝一次新版套件"
-
-	cur=$(/usr/bin/kmvpn version)
-	new=$(/usr/bin/kmvpn feed version -url "$url") || exit 1
-	echo "目前版本: $cur"
-	echo "最新版本: $new"
-	if [ "$cur" = "$new" ] && [ -z "$force" ]; then
-		echo "已經是最新版。"
-		exit 0
-	fi
-	[ -z "$check" ] || exit 0
-
-	if command -v apk >/dev/null 2>&1; then
-		upgrade_apk "$url" "$arch"
-	else
-		upgrade_opkg "$url" "$arch"
-	fi
-	echo "完成，目前版本: $(/usr/bin/kmvpn version)"
 }
 
+# build.sh versions: X.Y.Z, X.Y.Z-N-g<hash> (N commits after the tag),
+# optionally -dirty. Prints a key that sorts like the version; fails for
+# anything else
+ver_key() {
+	echo "$1" | awk '
+		match($0, /^[0-9]+\.[0-9]+\.[0-9]+(-[0-9]+-g[0-9a-f]+)?(-dirty)?$/) {
+			split($0, p, /[.-]/)
+			n = ($0 ~ /^[0-9]+\.[0-9]+\.[0-9]+-[0-9]+-g/) ? p[4] : 0
+			printf "%09d%09d%09d%09d\n", p[1], p[2], p[3], n
+			ok = 1
+		}
+		END { exit !ok }'
+}
+
+# is $latest newer than $current? Versions it cannot read: any difference
+is_newer() {
+	local a b
+	[ -n "$latest" ] && [ "$latest" != "$current" ] || return 1
+	if a=$(ver_key "$latest") && b=$(ver_key "$current"); then
+		[ "$(printf '%s\n%s\n' "$a" "$b" | sort | tail -n 1)" = "$a" ] && [ "$a" != "$b" ]
+	else
+		return 0
+	fi
+}
+
+# sets current/latest/error, saves $CHECK; fails when the feed cannot be read
+do_check() {
+	local out
+	current=$(/usr/bin/kmvpn version)
+	if out=$(/usr/bin/kmvpn feed version -url "$url" 2>&1); then
+		latest=$out error=
+	else
+		latest= error=$(echo "$out" | tail -n 1)
+	fi
+	json_init
+	json_add_int checked "$(now)"
+	json_add_string current "$current"
+	json_add_string latest "$latest"
+	json_add_string error "$error"
+	json_add_boolean newer "$(is_newer && echo 1 || echo 0)"
+	write_json "$CHECK"
+	[ -z "$error" ]
+}
+
+# ---- install ----------------------------------------------------------------
+
 upgrade_apk() {
-	/usr/bin/kmvpn feed sync -url "$1" -path "apk/$2" -dir "$DIR/apk" || exit 1
+	/usr/bin/kmvpn feed sync -url "$1" -path "apk/$2" -dir "$DIR/apk" || return 1
 	set -- "$DIR"/apk/kmvpn-*.apk
-	[ -f "$1" ] || die "feed 裡沒有 kmvpn 套件"
+	[ -f "$1" ] || { echo "feed 裡沒有 kmvpn 套件"; return 1; }
 	if apk info -e luci-app-kmvpn >/dev/null 2>&1; then
 		set -- "$@" "$DIR"/apk/luci-app-kmvpn-*.apk
 	fi
 	# apk checks each package's signature against /etc/apk/keys
-	apk add --upgrade "$@" || die "安裝失敗"
+	hold_kill_switch
+	: > "$LOG.ran"
+	apk add --upgrade "$@"
 }
 
 upgrade_opkg() {
 	local d="$DIR/ipk" f name want got
-	/usr/bin/kmvpn feed sync -url "$1" -path "ipk/$2" -dir "$d" || exit 1
+	/usr/bin/kmvpn feed sync -url "$1" -path "ipk/$2" -dir "$d" || return 1
 	# .ipk files carry no signature: check the signed index, then that every
 	# package matches the checksum in it
-	usign -V -q -m "$d/Packages" -x "$d/Packages.sig" -P /etc/opkg/keys ||
-		die "Packages 簽章驗證失敗（/etc/opkg/keys 裡沒有 km-openwrt 的公鑰？）"
+	usign -V -q -m "$d/Packages" -x "$d/Packages.sig" -P /etc/opkg/keys || {
+		echo "Packages 簽章驗證失敗（/etc/opkg/keys 裡沒有 km-openwrt 的公鑰？）"
+		return 1
+	}
 	set --
 	for f in "$d"/*.ipk; do
 		name=${f##*/}
 		want=$(awk -v n="$name" '$1 == "Filename:" { hit = ($2 == n) } hit && $1 == "SHA256sum:" { print $2; exit }' "$d/Packages")
 		got=$(sha256sum "$f" | cut -d' ' -f1)
-		[ -n "$want" ] && [ "$want" = "$got" ] || die "$name 的 checksum 跟簽章過的 Packages 不符"
+		[ -n "$want" ] && [ "$want" = "$got" ] || { echo "$name 的 checksum 跟簽章過的 Packages 不符"; return 1; }
 		case "$name" in
 		luci-app-kmvpn_*) opkg status luci-app-kmvpn 2>/dev/null | grep -q '^Status:.* installed' || continue ;;
 		esac
 		set -- "$@" "$f"
 	done
-	opkg install ${force:+--force-reinstall} "$@" || die "安裝失敗"
+	hold_kill_switch
+	: > "$LOG.ran"
+	opkg install ${force:+--force-reinstall} "$@"
+}
+
+# opkg runs the old package's prerm (stop + disable) before unpacking and
+# does not undo it when the install fails: bring the service back, also for
+# the next boot
+recover_service() {
+	[ -e "$LOG.ran" ] || return 0   # failed before touching any package
+	[ -x /usr/bin/kmvpn ] && [ -x /etc/init.d/kmvpn ] || return 0
+	/etc/init.d/kmvpn enable 2>/dev/null
+	/etc/init.d/kmvpn start >/dev/null 2>&1
+	# prerm also ran "kmvpn-feed stop", which removed the cron entry and
+	# procd's reload trigger: start puts back both
+	if [ -x /etc/init.d/kmvpn-feed ]; then
+		/etc/init.d/kmvpn-feed enable 2>/dev/null
+		/etc/init.d/kmvpn-feed start >/dev/null 2>&1
+	else
+		sync_cron
+	fi
+	return 0
+}
+
+# With the kill switch on, keep LAN traffic blocked while the old kmvpn is
+# stopped and the new one not yet running (opkg prerm, postinst restart):
+# the reboot marker makes "kmvpn cleanup" and the exiting kmvpn leave the
+# block in place. The new kmvpn removes the marker once it has claimed the
+# block and armed it again; the init script no longer removes it on start.
+SHUTDOWN_MARK=/var/run/kmvpn/shutdown
+OWNER=/var/run/kmvpn/owner.pid
+HANDOFF_WAIT=${KMVPN_HANDOFF_WAIT:-120}   # old kmvpn: up to 40 s to stop, new: login prep
+
+hold_kill_switch() {
+	[ "$(uci -q get kmvpn.main.enabled)" = 1 ] || return 0
+	case "$(uci -q get kmvpn.main.kill_switch)" in 0 | false | off | no) return 0 ;; esac
+	mkdir -p "${SHUTDOWN_MARK%/*}"
+	touch "$SHUTDOWN_MARK"
+}
+
+# a kmvpn that owns the block is running (the new one taking over, or the
+# old one when the install failed before stopping it)
+owner_running() {
+	local pid
+	pid=$(cat "$OWNER" 2>/dev/null)
+	[ -n "$pid" ] && [ "$(cat "/proc/$pid/comm" 2>/dev/null)" = kmvpn ]
+}
+
+# lift the block and the dnsmasq redirection; also when the package is gone
+# with /usr/bin/kmvpn (this script is already parsed, so it still runs)
+lift_block() {
+	local d t changed=
+	if [ -x /usr/bin/kmvpn ] && [ -s /var/etc/kmvpn.json ]; then
+		/usr/bin/kmvpn cleanup -c /var/etc/kmvpn.json >/dev/null 2>&1 && return 0
+	fi
+	# by hand, like "kmvpn cleanup": DNS first, then the firewall tables
+	for d in /tmp/dnsmasq.d /tmp/dnsmasq.cfg*.d; do
+		[ -f "$d/kmvpn.conf" ] || continue
+		rm -f "$d/kmvpn.conf"
+		changed=1
+	done
+	[ -n "$changed" ] && /etc/init.d/dnsmasq restart >/dev/null 2>&1
+	for t in "ip kmvpn_guard" "ip6 kmvpn_guard6" "ip kmvpn_ntp"; do
+		nft delete table $t 2>/dev/null
+	done
+	return 0
+}
+
+# end the hold without waiting: if no kmvpn took over, lift the block
+# rather than leave the LAN offline
+drop_hold() {
+	[ -e "$SHUTDOWN_MARK" ] || return 0
+	rm -f "$SHUTDOWN_MARK"
+	owner_running && return 0
+	echo "VPN 沒有在執行，解除 kill switch 封鎖"
+	lift_block
+}
+
+# after the install (runs in a subshell, so the marker itself says whether
+# it was set): wait for the new kmvpn to take over (it removes the marker);
+# if none does in time, end the hold
+release_kill_switch() {
+	local n=0
+	[ -e "$SHUTDOWN_MARK" ] || return 0
+	while [ -e "$SHUTDOWN_MARK" ] && [ $n -lt "$HANDOFF_WAIT" ]; do
+		sleep 2
+		n=$((n + 2))
+	done
+	drop_hold
+}
+
+# installs what the feed has (lock held); output goes to stdout and $LOG
+do_install() {
+	local arch rc
+	arch=$(cat /usr/share/kmvpn/pkgarch 2>/dev/null) || {
+		save_install failed "找不到 /usr/share/kmvpn/pkgarch，請先手動安裝一次新版套件"
+		echo "$I_message" >&2
+		return 1
+	}
+	save_install upgrading "$current → $latest"
+	mkdir -p "${LOG%/*}"
+	: > "$LOG"
+	rm -f "$LOG.ran"
+	{
+		if command -v apk >/dev/null 2>&1; then
+			upgrade_apk "$url" "$arch"
+		else
+			upgrade_opkg "$url" "$arch"
+		fi
+		echo $? > "$LOG.rc"
+	} 9>&- 2>&1 | tee -a "$LOG"
+	rc=$(cat "$LOG.rc" 2>/dev/null || echo 1)
+	current=$(/usr/bin/kmvpn version 2>/dev/null)
+	if [ "$rc" = 0 ] && { [ "$current" = "$latest" ] || [ -n "$force" ]; }; then
+		release_kill_switch
+		save_install done "已更新到 $current"
+	else
+		recover_service
+		release_kill_switch
+		save_install failed "安裝失敗（目前版本 ${current:-不明}）：$(grep -v '^$' "$LOG" | tail -n 1)"
+	fi
+	echo "$I_message"
+	[ "$I_state" = done ]
+}
+
+# check, then install when the feed has another version (or always with -f)
+check_and_install() {
+	local rc
+	take_lock "$LOCKFILE" 9 || die "已經在更新中"
+	locked_check_and_install
+	rc=$?
+	release_lock "$LOCKFILE" 9
+	return $rc
+}
+
+locked_check_and_install() {
+	# a hold left by an install that was killed (lock held, no install
+	# running now): end it before anything else
+	drop_hold >/dev/null
+	if ! do_check; then
+		# not an install: keep the last record (the error is in $CHECK,
+		# LuCI shows it in the "last checked" line)
+		restore_install
+		I_message="檢查失敗：$error"
+		echo "kmvpn-upgrade: $I_message" >&2
+		return 1
+	fi
+	echo "目前版本: $current"
+	echo "最新版本: $latest"
+	if [ -z "$force" ] && ! is_newer; then
+		# not an update: keep the record of the last real one
+		restore_install
+		if [ "$current" = "$latest" ]; then
+			echo "已經是最新版。"
+		else
+			echo "feed 上的版本比目前的舊，不安裝（要裝請用 -f）。"
+		fi
+		return 0
+	fi
+	do_install
+}
+
+# ---- cron -------------------------------------------------------------------
+
+sync_cron() {
+	local h m line old new
+	old=$(cat "$CRONTAB" 2>/dev/null)
+	new=$(printf '%s\n' "$old" | grep -vF "$MARK")
+	if [ "$auto" = 1 ]; then
+		case "$time" in
+		[0-9]:[0-5][0-9] | [01][0-9]:[0-5][0-9] | 2[0-3]:[0-5][0-9]) ;;
+		*) echo "upgrade_time '$time' 不是 HH:MM，改用 03:00" >&2; time=03:00 ;;
+		esac
+		h=${time%%:*} m=${time#*:}
+		h=${h#0} m=${m#0}
+		line="${m:-0} ${h:-0} * * * /usr/sbin/kmvpn-upgrade auto $MARK"
+		new=$(printf '%s\n%s\n' "$new" "$line")
+	fi
+	new=$(printf '%s\n' "$new" | sed '/^$/d')
+	# only the entry counts: where it stands and blank lines do not
+	[ "$(printf '%s\n' "$old" | grep -F "$MARK")" = "${line:-}" ] && return 0
+	mkdir -p "${CRONTAB%/*}"
+	if [ -n "$new" ]; then
+		printf '%s\n' "$new" > "$CRONTAB"
+	else
+		: > "$CRONTAB"
+	fi
+	/etc/init.d/cron enable 2>/dev/null
+	/etc/init.d/cron restart 2>/dev/null
+	return 0
+}
+
+# the whole script is parsed before main runs, so replacing this file
+# during the upgrade is harmless
+main() {
+	. /lib/functions.sh
+	. /usr/share/libubox/jshn.sh
+	local url token auto time force= current latest error
+	feed_config
+
+	case "$1" in
+	check)
+		fix_interrupted
+		do_check || die "$error"
+		echo "目前版本: $current"
+		echo "最新版本: $latest"
+		is_newer || echo "沒有更新的版本。"
+		exit 0
+		;;
+	"" | -f)
+		[ "$1" = -f ] && force=1
+		check_and_install || exit 1
+		;;
+	start)
+		fix_interrupted
+		# held until this script exits, i.e. until the install is launched
+		take_lock "$LOCKFILE.start" 7 || die "已經在更新中"
+		if lock_busy "$LOCKFILE" || just_started; then
+			release_lock "$LOCKFILE.start" 7
+			die "已經在更新中"
+		fi
+		cp "$STATE" "$STATE.prev" 2>/dev/null || rm -f "$STATE.prev"
+		save_install upgrading "準備中"
+		# detached, so it survives the rpcd restart that installing
+		# luci-app-kmvpn causes. The pid file stops start-stop-daemon from
+		# taking other running shells (this one included) as "already running"
+		if command -v start-stop-daemon >/dev/null 2>&1; then
+			start-stop-daemon -S -b -m -p "$PIDFILE" -x /usr/sbin/kmvpn-upgrade -- background 7>&-
+		else
+			/usr/sbin/kmvpn-upgrade background </dev/null >/dev/null 2>&1 7>&- &
+		fi || {
+			save_install failed "無法在背景啟動更新"
+			release_lock "$LOCKFILE.start" 7
+			die "$I_message"
+		}
+		release_lock "$LOCKFILE.start" 7
+		echo started
+		;;
+	background)
+		check_and_install 2>&1 | logger -t kmvpn-upgrade
+		;;
+	auto)
+		[ "$auto" = 1 ] || exit 0
+		check_and_install 2>&1 | logger -t kmvpn-upgrade
+		;;
+	cron)
+		sync_cron
+		;;
+	*)
+		sed -n '2,11s/^# \{0,1\}//p' "$0"
+		exit 2
+		;;
+	esac
 }
 
 main "$@"

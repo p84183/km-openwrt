@@ -202,6 +202,159 @@ function renderStatus(node, st, lines) {
 // Values: "0" automatic, "<LineId>" a country line (the API picks the
 // server), "<LineId>-<LineServerId>" a specific line (only that server).
 // They are stored as line_id + server_id.
+// ---- update source: version check and install (kmvpn-upgrade) -------------
+
+var UPGRADE_CHECK = '/var/run/kmvpn/upgrade-check.json',   // last check
+    UPGRADE_STATE = '/var/run/kmvpn/upgrade.json';         // last install
+
+function readJSON(path) {
+	return L.resolveDefault(fs.read(path), null).then(function(raw) {
+		try { return raw ? JSON.parse(raw) : {}; } catch (e) { return {}; }
+	});
+}
+
+// { checked, current, latest, error } + { state, message, started, finished }
+function readUpgrade() {
+	return Promise.all([ readJSON(UPGRADE_CHECK), readJSON(UPGRADE_STATE) ]).then(function(r) {
+		return Object.assign({}, r[0], r[1]);
+	});
+}
+
+function fmtTime(t) {
+	return t ? new Date(t * 1000).toLocaleString() : '-';
+}
+
+function canUpgrade(u) {
+	// newer: kmvpn-upgrade compares the versions (an older feed is no update)
+	return u.latest && !u.error && u.newer && u.state != 'upgrading';
+}
+
+// node: the container; note: optional line shown at the bottom (in progress, errors).
+// Versions, errors and messages come from the feed and apk/opkg output: always
+// pass them inside an array, so LuCI adds them as text and not as HTML
+function renderUpgrade(node, u, note, busy) {
+	var result;
+	if (!u.checked)
+		result = '-';
+	else if (u.error)
+		result = E('span', { 'style': 'color:red' }, [ u.error ]);
+	else if (u.newer)
+		result = E('strong', {}, _('New version available'));
+	else if (u.latest == u.current)
+		result = _('Up to date');
+	else
+		result = _('The update source has an older version');
+
+	var rows = [
+		[ _('Installed version'), [ u.current || '-' ] ],
+		[ _('Latest version'), [ u.latest || '-' ] ],
+		[ _('Last checked'), E([], [ fmtTime(u.checked), ' · ', result ]) ]
+	];
+	if (u.state == 'done' || u.state == 'failed')
+		rows.push([ _('Last update'), E('span', { 'style': u.state == 'failed' ? 'color:red' : '' },
+			[ '%s · %s'.format(fmtTime(u.finished), u.message || '') ]) ]);
+
+	var refreshBtn = E('button', {
+		'class': 'cbi-button cbi-button-neutral',
+		'disabled': busy ? '' : null,
+		'click': ui.createHandlerFn(null, function() { return checkUpgrade(node); })
+	}, _('Refresh'));
+	var upgradeBtn = E('button', {
+		'class': 'cbi-button cbi-button-apply',
+		'disabled': (busy || !canUpgrade(u)) ? '' : null,
+		'click': function(ev) { ev.preventDefault(); confirmUpgrade(node, u); }
+	}, _('Update'));
+
+	dom.content(node, [
+		E('table', { 'class': 'table' }, rows.map(function(r) {
+			return E('tr', { 'class': 'tr' }, [
+				E('td', { 'class': 'td left', 'width': '33%' }, r[0]),
+				E('td', { 'class': 'td left' }, r[1])
+			]);
+		})),
+		E('div', { 'class': 'right' }, [ refreshBtn, ' ', upgradeBtn ]),
+		note ? E('p', {}, E('em', {}, [ note ])) : ''
+	]);
+}
+
+function checkUpgrade(node) {
+	return readUpgrade().then(function(u) {
+		renderUpgrade(node, u, _('Checking… (uses the saved URL and token)'), true);
+		return fs.exec('/usr/sbin/kmvpn-upgrade', [ 'check' ]);
+	}).then(function() {
+		return readUpgrade();
+	}).then(function(u) {
+		if (u.state == 'upgrading')
+			return waitUpgrade(node);
+		renderUpgrade(node, u);
+	}).catch(function(e) {
+		return readUpgrade().then(function(u) { renderUpgrade(node, u, String(e.message || e)); });
+	});
+}
+
+function confirmUpgrade(node, u) {
+	ui.showModal(_('Update KM VPN'), [
+		E('p', {}, [ _('Install version %s (now %s)?').format(u.latest, u.current || '-') ]),
+		E('p', {}, E('strong', {}, _('The VPN disconnects for a few seconds while the new version is installed (with the kill switch on, LAN devices have no internet during that time).'))),
+		E('div', { 'class': 'right' }, [
+			E('button', { 'class': 'cbi-button cbi-button-neutral', 'click': ui.hideModal }, _('Cancel')),
+			' ',
+			E('button', {
+				'class': 'cbi-button cbi-button-apply',
+				'click': function() {
+					ui.hideModal();
+					startUpgrade(node);
+				}
+			}, _('Update'))
+		])
+	]);
+}
+
+function startUpgrade(node) {
+	return readUpgrade().then(function(u) {
+		renderUpgrade(node, u, _('Updating… the VPN disconnects for a few seconds. This page reloads when done.'), true);
+		return fs.exec('/usr/sbin/kmvpn-upgrade', [ 'start' ]);
+	}).then(function(res) {
+		if (res && res.code)
+			throw new Error(((res.stderr || '') + (res.stdout || '')).trim() || ('exit ' + res.code));
+		return waitUpgrade(node);
+	}).catch(function(e) {
+		return readUpgrade().then(function(u) { renderUpgrade(node, u, String(e.message || e)); });
+	});
+}
+
+// polls the state file until the background install ends; installing
+// luci-app-kmvpn restarts rpcd, so failed reads are expected for a while
+function waitUpgrade(node) {
+	var deadline = Date.now() + 5 * 60 * 1000;
+	return new Promise(function(resolve) {
+		(function poll() {
+			readUpgrade().then(function(u) {
+				// installed: the check before the install found a newer
+				// version (a "done" without it is the last record, put back
+				// because there was nothing to install)
+				if (u.state == 'done' && u.newer) {
+					renderUpgrade(node, u, _('Done, reloading…'), true);
+					window.setTimeout(function() { location.reload(); }, 2000);
+					return resolve();
+				}
+				// failed, or nothing to install. No state at all: the file
+				// could not be read (rpcd restarting), keep waiting
+				if (u.state && u.state != 'upgrading') {
+					renderUpgrade(node, u);
+					return resolve();
+				}
+				if (Date.now() > deadline) {
+					renderUpgrade(node, u, _('Still not finished after 5 minutes. Reload the page later, or check the system log (logread -e kmvpn-upgrade).'));
+					return resolve();
+				}
+				renderUpgrade(node, u, _('Updating… the VPN disconnects for a few seconds. This page reloads when done.'), true);
+				window.setTimeout(poll, 2000);
+			}).catch(function() { window.setTimeout(poll, 2000); });
+		})();
+	});
+}
+
 var LineValue = form.ListValue.extend({
 	__name__: 'CBI.KmvpnLineValue',
 
@@ -466,7 +619,7 @@ return view.extend({
 		// update source: its own config file, so changing it does not restart the VPN
 		m.chain('kmvpn_feed');
 		o = s.taboption('advanced', form.SectionValue, '_feed', form.NamedSection, 'feed', 'feed', _('Update source'),
-			_('The router downloads new versions from here with the <code>kmvpn-upgrade</code> command (run over SSH; the VPN drops for a few seconds while installing). It can be changed at any time.'));
+			_('Where the router downloads new versions of KM VPN (also from SSH: <code>kmvpn-upgrade</code>). It can be changed at any time.'));
 		var fs_ = o.subsection;
 		fs_.uciconfig = 'kmvpn_feed';
 		fs_.addremove = false;
@@ -478,19 +631,22 @@ return view.extend({
 		o = fs_.option(form.Value, 'token', _('Token'), _('Read-only token for a private source; leave empty for a public one.'));
 		o.password = true;
 
-		o = fs_.option(form.Button, '_check', _('Check for updates'));
-		o.description = '<div id="kmvpn-feed-check"></div>';
-		o.inputtitle = _('Check');
-		o.inputstyle = 'apply';
-		o.onclick = function(ev) {
-			var out = document.getElementById('kmvpn-feed-check');
-			dom.content(out, E('em', {}, _('Checking… (save first to use a new URL or token)')));
-			return fs.exec('/usr/sbin/kmvpn-upgrade', [ 'check' ]).then(function(res) {
-				dom.content(out, E('pre', {}, ((res.stdout || '') + (res.stderr || '')).trim() || ('exit ' + res.code)));
-			}).catch(function(e) {
-				dom.content(out, E('pre', {}, String(e)));
-			});
+		o = fs_.option(form.Flag, 'auto_upgrade', _('Automatic update'),
+			_('Every day at the time below, install a new version if there is one. <strong>The VPN disconnects for a few seconds while updating</strong>; with the kill switch on, LAN devices have no internet during that time instead of bypassing the VPN. If the update fails, the VPN is started again and it tries again the next day.'));
+
+		o = fs_.option(form.Value, 'upgrade_time', _('Update time'),
+			_('HH:MM, in the router\'s time zone (System → System → Timezone).'));
+		o.depends('auto_upgrade', '1');
+		o.placeholder = '03:00';
+		o.default = '03:00';
+		o.rmempty = false;
+		o.validate = function(section_id, value) {
+			return /^([01]?[0-9]|2[0-3]):[0-5][0-9]$/.test(value) ? true : _('Use HH:MM, e.g. 03:00');
 		};
+
+		var upgradeNode = E('div', {}, E('em', {}, _('Loading…')));
+		o = fs_.option(form.DummyValue, '_upgrade', _('Version'));
+		o.renderWidget = function() { return upgradeNode; };
 
 		var statusNode = E('div', {}, E('em', {}, _('Loading…')));
 		renderStatus(statusNode, data[1], lines);
@@ -502,6 +658,8 @@ return view.extend({
 			// like the app's home page: show the saved list at once, then
 			// fetch the newest one in the background
 			refresh().catch(function() {});
+			// check the update source every time the page opens
+			checkUpgrade(upgradeNode);
 			return E([], [
 				E('div', { 'class': 'cbi-section' }, [ E('h3', {}, _('Connection status')), statusNode ]),
 				mapNode

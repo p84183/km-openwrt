@@ -83,6 +83,16 @@ func TestSync(t *testing.T) {
 		t.Error("corrupted a.apk kept")
 	}
 
+	// VERSION is shown in LuCI: anything but a version is refused
+	files["VERSION"] = "<img src=x onerror=alert(1)>\n"
+	if _, err := c.Version(ctx); err == nil || !strings.Contains(err.Error(), "格式") {
+		t.Errorf("want format error, got %v", err)
+	}
+	files["VERSION"] = "0.3.3-12-gabcdef0\n"
+	if v, err := c.Version(ctx); err != nil || v != "0.3.3-12-gabcdef0" {
+		t.Errorf("Version = %q, %v", v, err)
+	}
+
 	// wrong token
 	c.Token = "nope"
 	if _, err := c.Version(ctx); err == nil || !strings.Contains(err.Error(), "404") {

@@ -7,3 +7,7 @@ config feed 'feed'
 	# 私有 feed 用的唯讀 token（GitHub fine-grained token，只給 feed repo 的 Contents: Read-only）
 	# 公開的 feed 留空即可
 	option token ''
+	# 自動更新：1 = 每天在 upgrade_time 檢查，有新版就安裝（VPN 會中斷幾秒）
+	option auto_upgrade '0'
+	# 自動更新的時間（HH:MM，路由器的時區：系統 → 系統 → 時區）
+	option upgrade_time '03:00'

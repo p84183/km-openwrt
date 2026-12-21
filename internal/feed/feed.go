@@ -24,6 +24,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -87,10 +88,28 @@ func (c *Client) get(ctx context.Context, name string, max int64) ([]byte, error
 	return io.ReadAll(io.LimitReader(r, max))
 }
 
+// versionRe is what VERSION may hold: build.sh versions such as 0.4.0,
+// 0.3.3-12-gabcdef0. It is shown in LuCI, so nothing else gets through.
+var versionRe = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z.+~_-]{0,63}$`)
+
 // Version returns the version of the packages in the feed.
 func (c *Client) Version(ctx context.Context) (string, error) {
 	b, err := c.get(ctx, "VERSION", 256)
-	return strings.TrimSpace(string(b)), err
+	if err != nil {
+		return "", err
+	}
+	v := strings.TrimSpace(string(b))
+	if !versionRe.MatchString(v) {
+		return "", fmt.Errorf("VERSION: 格式不對（%q）", truncate(v, 40))
+	}
+	return v, nil
+}
+
+func truncate(s string, n int) string {
+	if r := []rune(s); len(r) > n {
+		return string(r[:n]) + "…"
+	}
+	return s
 }
 
 type entry struct{ sum, name string }

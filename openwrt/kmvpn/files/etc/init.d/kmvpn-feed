@@ -1,0 +1,25 @@
+#!/bin/sh /etc/rc.common
+# Keeps the automatic-update cron entry in step with /etc/config/kmvpn_feed
+# (auto_upgrade, upgrade_time). No daemon: like the firewall, it only reacts
+# to config changes.
+
+START=99
+USE_PROCD=1
+
+start_service() {
+	/usr/sbin/kmvpn-upgrade cron
+}
+
+reload_service() {
+	/usr/sbin/kmvpn-upgrade cron
+}
+
+stop_service() {
+	grep -qF '# kmvpn-upgrade auto' /etc/crontabs/root 2>/dev/null || return 0
+	sed -i '/# kmvpn-upgrade auto/d' /etc/crontabs/root
+	/etc/init.d/cron restart 2>/dev/null
+}
+
+service_triggers() {
+	procd_add_reload_trigger kmvpn_feed
+}

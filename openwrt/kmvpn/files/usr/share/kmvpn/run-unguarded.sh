@@ -18,6 +18,12 @@ while :; do
 	# a trapped signal also ends "wait": keep waiting while kmvpn runs
 	kill -0 $pid 2>/dev/null || break
 done
+# an update holds the block (DECISIONS D6): leave it, procd restarts kmvpn,
+# and kmvpn-upgrade lifts the block itself if none takes over in time
+if [ -e /var/run/kmvpn/shutdown ]; then
+	logger -t kmvpn "kmvpn exited unexpectedly (code $rc) during an update: kill switch kept"
+	exit $rc
+fi
 logger -t kmvpn "kmvpn exited unexpectedly (code $rc): kill switch lifted until it restarts"
 # cleanup restarts dnsmasq first, which can take seconds
 nft delete table ip kmvpn_guard 2>/dev/null
