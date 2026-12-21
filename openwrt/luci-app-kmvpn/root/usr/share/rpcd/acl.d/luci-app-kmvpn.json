@@ -14,6 +14,12 @@
 				],
 				"/tmp/run/kmvpn/status.json": [
 					"read"
+				],
+				"/var/run/kmvpn/upgrade.json": [
+					"read"
+				],
+				"/tmp/run/kmvpn/upgrade.json": [
+					"read"
 				]
 			},
 			"uci": [
@@ -36,6 +42,9 @@
 					"exec"
 				],
 				"/usr/sbin/kmvpn-upgrade check": [
+					"exec"
+				],
+				"/usr/sbin/kmvpn-upgrade start": [
 					"exec"
 				]
 			},
