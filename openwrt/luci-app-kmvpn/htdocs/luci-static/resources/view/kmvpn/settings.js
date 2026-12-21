@@ -353,6 +353,9 @@ return view.extend({
 					return;
 				lineOpt.setLines('main', l);
 				lines = l;
+			}, function(e) {
+				if (seq == refreshSeq) // a newer request decides
+					throw e;
 			});
 		};
 
