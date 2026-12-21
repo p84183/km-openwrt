@@ -48,15 +48,18 @@ func TestPingLines(t *testing.T) {
 	tcpClosed := l2.Addr().(*net.TCPAddr).Port
 	l2.Close()
 
-	srv := func(u, tc int) api.Server { return api.Server{ServerIP: "127.0.0.1", UDPPort: u, TCPPort: tc} }
+	srv := func(id, u, tc int) api.Server {
+		return api.Server{LineServerID: id, ServerIP: "127.0.0.1", UDPPort: u, TCPPort: tc}
+	}
 	got := pingLines(nil, []api.Line{
-		{LineID: 1, Servers: []api.Server{srv(udp(true), tcpClosed)}},
-		{LineID: 2, Servers: []api.Server{srv(udp(false), tcpOpen)}}, // UDP silent: TCP
-		{LineID: 3, Servers: []api.Server{srv(udp(false), tcpClosed)}},
-		{LineID: 4, Servers: []api.Server{srv(udp(false), tcpClosed), srv(udp(true), tcpClosed)}}, // best server
+		{LineID: 1, Servers: []api.Server{srv(11, udp(true), tcpClosed)}},
+		{LineID: 2, Servers: []api.Server{srv(21, udp(false), tcpOpen)}}, // UDP silent: TCP
+		{LineID: 3, Servers: []api.Server{srv(31, udp(false), tcpClosed)}},
+		{LineID: 4, Servers: []api.Server{srv(41, udp(false), tcpClosed), srv(42, udp(true), tcpClosed)}}, // best server
 		{LineID: 5},
 	})
-	for id, ok := range map[string]bool{"1": true, "2": true, "3": false, "4": true, "5": false} {
+	for id, ok := range map[string]bool{"1": true, "2": true, "3": false, "4": true, "5": false,
+		"s11": true, "s21": true, "s31": false, "s41": false, "s42": true} {
 		ms, found := got[id]
 		if !found || ok != (ms > 0) || (!ok && ms != -1) || ms > 250 {
 			t.Errorf("line %s: %d (want an answer: %v)", id, ms, ok)

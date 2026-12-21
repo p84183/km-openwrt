@@ -47,8 +47,8 @@ func TestCandidatesOrder(t *testing.T) {
 	if got = c.candidates(av); len(got) != 1 || got[0].server.ServerIP != "b" {
 		t.Fatalf("server filter: %+v", got)
 	}
-	c.cfg.ServerID = 99 // not on this line
-	if got = c.candidates(av); len(got) != 3 {
+	c.cfg.ServerID = 99 // not on this line: nothing, like the apps
+	if got = c.candidates(av); len(got) != 0 {
 		t.Fatalf("stale server filter: %+v", got)
 	}
 }
