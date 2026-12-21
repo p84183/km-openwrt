@@ -565,8 +565,8 @@ msgid "Preparing…"
 msgstr "準備中…"
 
 #: htdocs/luci-static/resources/view/kmvpn/settings.js
-msgid "Leave empty to use the built-in token (default source only). Fill in to use your own token; it is saved on the router for later updates."
-msgstr "留空用內建的 token（只限預設來源）。填了就是用你自己的，會存在路由器上，之後更新也會用到。"
+msgid "Leave empty to use the saved token, or the built-in one for the default source. Fill in to use your own token; it is saved on the router for later updates."
+msgstr "留空用已存的 token，沒有存過就用內建的（預設來源）。填了就是用你自己的，會存在路由器上，之後更新也會用到。"
 
 #: htdocs/luci-static/resources/view/kmvpn/settings.js
 msgid "Leave empty to use the built-in token"

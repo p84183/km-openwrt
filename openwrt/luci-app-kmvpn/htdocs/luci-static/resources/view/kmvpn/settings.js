@@ -468,7 +468,7 @@ function renderSetup(node, info, note, busy) {
 
 	var rows = [
 		[ _('Router CPU'), [ info.arch ? '%s (%s, %s)'.format(info.arch, info.distrib_arch || '-', info.pm) : E('span', { 'style': 'color:red' }, [ _('Not supported: %s').format(info.distrib_arch || '-') ]) ] ],
-		[ _('Token'), E([], [ tokenInput, E('div', { 'class': 'cbi-value-description' }, _('Leave empty to use the built-in token (default source only). Fill in to use your own token; it is saved on the router for later updates.')) ]) ],
+		[ _('Token'), E([], [ tokenInput, E('div', { 'class': 'cbi-value-description' }, _('Leave empty to use the saved token, or the built-in one for the default source. Fill in to use your own token; it is saved on the router for later updates.')) ]) ],
 		[ _('URL'), E([], [ urlInput, E('div', { 'class': 'cbi-value-description' }, _('Empty = the default private source (GitHub p84183/km-openwrt-feed).')) ]) ]
 	];
 
@@ -498,15 +498,36 @@ function runSetup(node, info, token, url) {
 
 	say(_('Preparing…'));
 	return execOK([ 'prepare' ]).then(function() {
-		// save what was typed: an empty token stays empty in the config
-		// (the built-in token is never written there or shown)
-		var values = { url: url, token: token };
-		return callUciSet('kmvpn_feed', 'feed', values).then(function() {
-			return callUciCommit('kmvpn_feed');
-		});
+		return L.resolveDefault(uci.load('kmvpn_feed'), null);
 	}).then(function() {
-		// token left empty for the default source: download with the
-		// built-in one (kept in memory only, not displayed)
+		var savedUrl = uci.get('kmvpn_feed', 'feed', 'url') || '',
+		    savedToken = uci.get('kmvpn_feed', 'feed', 'token') || '';
+		// A token typed here is saved for later updates. Left empty, an
+		// already saved token is used as-is (nothing is written, so it
+		// cannot be wiped by a failed download); with no saved token
+		// the built-in one is used for the default source, and never
+		// written to the config or shown. Changing the URL drops the
+		// saved token instead of sending it to the new source.
+		if (token) {
+			return callUciSet('kmvpn_feed', 'feed', { url: url, token: token }).then(function() {
+				return callUciCommit('kmvpn_feed');
+			});
+		}
+		if (url == savedUrl && savedToken) {
+			token = savedToken;
+			if (!/^https:\/\//.test(base))
+				throw new Error(_('With a token the URL must start with https://, otherwise the token would be sent unencrypted.'));
+			return null;
+		}
+		if (url != savedUrl || savedToken) {
+			// source changed, or switching back to the default source:
+			// clear the saved token so later updates match this choice
+			return callUciSet('kmvpn_feed', 'feed', { url: url, token: '' }).then(function() {
+				return callUciCommit('kmvpn_feed');
+			});
+		}
+		return null;
+	}).then(function() {
 		if (!token && !url)
 			return fs.exec(SETUP, [ 'token' ]).then(function(res) {
 				token = (res.stdout || '').trim();

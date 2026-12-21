@@ -80,6 +80,22 @@ jobs:
           printf '%s\n' "$FEED_TOKEN_VALUE" > "$RUNNER_TEMP/feed-token"
           echo "FEED_TOKEN_FILE=$RUNNER_TEMP/feed-token" >> "$GITHUB_ENV"
       - run: ./build.sh
+      - name: Check the embedded feed token is root-only in the packages
+        if: env.FEED_TOKEN_FILE != ''
+        run: |
+          # ipk: data.tar.gz listing must show -rw------- for feed-token
+          for f in dist/luci-app-kmvpn_*.ipk; do
+            tar -xzOf "$f" ./data.tar.gz | tar -tzvf - > "$RUNNER_TEMP/ipk.txt"
+            grep 'usr/share/kmvpn-setup/feed-token$' "$RUNNER_TEMP/ipk.txt"
+            grep -q '^-rw------- .*usr/share/kmvpn-setup/feed-token$' "$RUNNER_TEMP/ipk.txt" || { echo "::error::$f: feed-token is not 0600"; exit 1; }
+          done
+          # apk: adbdump acl mode for feed-token must be 0600
+          for f in dist/luci-app-kmvpn-*.apk; do
+            "$APK" adbdump "$f" > "$RUNNER_TEMP/apk.txt"
+            mode=$(awk '/name: feed-token$/{found=1} found && /mode:/{print $2; exit}' "$RUNNER_TEMP/apk.txt")
+            echo "$f: feed-token mode $mode"
+            [ "$mode" = "0600" ] || { echo "::error::$f: feed-token is not 0600"; exit 1; }
+          done
       - name: Assemble the package feed
         run: scripts/mkfeed.sh
       - name: Check the .apk signatures
