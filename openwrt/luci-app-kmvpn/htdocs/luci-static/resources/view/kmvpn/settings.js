@@ -343,8 +343,14 @@ return view.extend({
 			_('Country line: the server is picked for you and changed when it is busy. Specific line: only that server is used. If it leaves the line list, this menu switches back to its country line (takes effect after Save); until then the VPN stops and retries every 10 minutes.'));
 		o.lines = lines;
 
+		// the automatic refresh and a click can overlap: apply only the
+		// answer of the latest request
+		var refreshSeq = 0;
 		var refresh = function() {
+			var seq = ++refreshSeq;
 			return fetchLines().then(function(l) {
+				if (seq != refreshSeq)
+					return;
 				lineOpt.setLines('main', l);
 				lines = l;
 			});
