@@ -240,6 +240,10 @@ var LineValue = form.ListValue.extend({
 				order.push(key);
 			});
 		});
+		// a specific line that left the list: back to its country line, like
+		// the apps (saved as server_id=0 on Save)
+		if (!(value in choices) && value.indexOf('-') > 0 && value.split('-')[0] in choices)
+			value = value.split('-')[0];
 		if (!(value in choices)) { // a stored line the list no longer has
 			choices[value] = E('span', {}, '#' + value);
 			order.push(value);

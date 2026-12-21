@@ -361,7 +361,9 @@ func (c *Client) cycle(ctx context.Context) error {
 	cands := c.candidates(av)
 	if len(cands) == 0 {
 		if c.cfg.ServerID != 0 {
-			return fmt.Errorf("指定的伺服器 %d 不在線路 %d 的清單中，請改選其他線路", c.cfg.ServerID, line)
+			// Android stops with connect_failed_try_other_line; a fatal error
+			// also stops (kill switch paused) but retries slowly
+			return fatal("當前線路繁忙，請嘗試其它線路（指定的伺服器 %d 不在線路 %d 的清單中）", c.cfg.ServerID, line)
 		}
 		return fmt.Errorf("線路 %d 沒有可用的伺服器", line)
 	}
