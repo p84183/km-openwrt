@@ -147,6 +147,11 @@ feed_config() {
 	config_load kmvpn_feed
 	config_get url feed url
 	config_get token feed token
+	# no token saved and the default source: the one built into
+	# luci-app-kmvpn (a token typed in LuCI takes precedence)
+	if [ -z "$token" ] && [ -z "$url" ] && [ -s /usr/share/kmvpn-setup/feed-token ]; then
+		token=$(cat /usr/share/kmvpn-setup/feed-token)
+	fi
 	config_get_bool auto feed auto_upgrade 0
 	config_get time feed upgrade_time 03:00
 	export KMVPN_FEED_TOKEN="$token"

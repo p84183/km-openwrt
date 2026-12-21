@@ -6,6 +6,9 @@
 # script checks and installs them. Same checks as kmvpn-upgrade, with the
 # public keys shipped in this package.
 #   kmvpn-setup info      {"installed","arch","pm"}: what to download
+#   kmvpn-setup token     the feed token built into this package, if any
+#                         (never shown on the page; the browser needs it
+#                         to download when the token field is left empty)
 #   kmvpn-setup prepare   empty $DIR and create /etc/config/kmvpn_feed
 #   kmvpn-setup start     install what is in $DIR in the background
 # Result in /var/run/kmvpn-setup.json: state (idle|installing|done|failed), message.
@@ -203,6 +206,10 @@ info)
 	json_add_string pm "$(pkg_manager)"
 	json_dump
 	;;
+token)
+	[ -s /usr/share/kmvpn-setup/feed-token ] || die "這個套件沒有內建 token"
+	cat /usr/share/kmvpn-setup/feed-token
+	;;
 prepare)
 	take_lock "$LOCKFILE.start" 7 || die "已經在安裝中"
 	busy && die "已經在安裝中"
@@ -241,7 +248,7 @@ run)
 	run
 	;;
 *)
-	sed -n '2,13s/^# \{0,1\}//p' "$0"
+	sed -n '2,16s/^# \{0,1\}//p' "$0"
 	exit 2
 	;;
 esac

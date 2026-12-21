@@ -447,11 +447,12 @@ function uploadBlob(path, blob) {
 	});
 }
 
-// info.input holds what is typed (first the values saved in kmvpn_feed),
+// info.input holds what is typed (the URL starts from kmvpn_feed),
 // so redrawing for progress or after an error keeps it
 function renderSetup(node, info, note, busy) {
 	var input = info.input || (info.input = { token: '', url: '' });
 	var tokenInput = E('input', { 'type': 'password', 'class': 'cbi-input-password', 'id': 'kmvpn-setup-token', 'autocomplete': 'off',
+		'placeholder': _('Leave empty to use the built-in token'),
 		'value': input.token, 'disabled': busy ? '' : null,
 		'input': function(ev) { input.token = ev.target.value; } });
 	var urlInput = E('input', { 'type': 'text', 'class': 'cbi-input-text', 'id': 'kmvpn-setup-url', 'placeholder': FEED_DEFAULT,
@@ -467,7 +468,7 @@ function renderSetup(node, info, note, busy) {
 
 	var rows = [
 		[ _('Router CPU'), [ info.arch ? '%s (%s, %s)'.format(info.arch, info.distrib_arch || '-', info.pm) : E('span', { 'style': 'color:red' }, [ _('Not supported: %s').format(info.distrib_arch || '-') ]) ] ],
-		[ _('Token'), E([], [ tokenInput, E('div', { 'class': 'cbi-value-description' }, _('Read-only token of the update source. It is saved on the router for later updates.')) ]) ],
+		[ _('Token'), E([], [ tokenInput, E('div', { 'class': 'cbi-value-description' }, _('Leave empty to use the saved token, or the built-in one for the default source. Fill in to use your own token; it is saved on the router for later updates.')) ]) ],
 		[ _('URL'), E([], [ urlInput, E('div', { 'class': 'cbi-value-description' }, _('Empty = the default private source (GitHub p84183/km-openwrt-feed).')) ]) ]
 	];
 
@@ -488,6 +489,7 @@ function runSetup(node, info, token, url) {
 	var base = url || FEED_DEFAULT,
 	    dir = (info.pm == 'apk' ? 'apk/' : 'ipk/') + info.arch;
 	var say = function(msg) { renderSetup(node, info, msg, true); };
+	var pendingWrite = null; // config change, applied after the download
 
 	// the token goes in a header: never over plain HTTP
 	if (token && !/^https:\/\//.test(base)) {
@@ -497,10 +499,43 @@ function runSetup(node, info, token, url) {
 
 	say(_('Preparing…'));
 	return execOK([ 'prepare' ]).then(function() {
-		var values = { url: url, token: token };
-		return callUciSet('kmvpn_feed', 'feed', values).then(function() {
-			return callUciCommit('kmvpn_feed');
+		return uci.load('kmvpn_feed').catch(function() {
+			throw new Error(_('Cannot read the saved update source settings.'));
 		});
+	}).then(function() {
+		var savedUrl = uci.get('kmvpn_feed', 'feed', 'url') || '',
+		    savedToken = uci.get('kmvpn_feed', 'feed', 'token') || '';
+		// A token typed here is saved for later updates. Left empty, an
+		// already saved token is used as-is; with no saved token the
+		// built-in one is used for the default source, and never
+		// written to the config or shown. Changing the URL drops the
+		// saved token instead of sending it to the new source. Config
+		// changes are only applied after the download succeeds, so a
+		// failed attempt (wrong URL, bad token) leaves the saved
+		// source untouched.
+		if (token) {
+			pendingWrite = { url: url, token: token };
+			return null;
+		}
+		if (url == savedUrl && savedToken) {
+			token = savedToken;
+			if (!/^https:\/\//.test(base))
+				throw new Error(_('With a token the URL must start with https://, otherwise the token would be sent unencrypted.'));
+			return null;
+		}
+		if (url != savedUrl) {
+			// source changed: clear the saved token so later updates
+			// match this choice
+			pendingWrite = { url: url, token: '' };
+		}
+		return null;
+	}).then(function() {
+		if (!token && !url)
+			return fs.exec(SETUP, [ 'token' ]).then(function(res) {
+				token = (res.stdout || '').trim();
+				if (!token)
+					throw new Error(_('This package has no built-in token; enter one.'));
+			});
 	}).then(function() {
 		say(_('Reading the file list…'));
 		return feedGet(base, token, dir + '/files.txt');
@@ -520,6 +555,12 @@ function runSetup(node, info, token, url) {
 						throw new Error(_('%s does not match its checksum').format(f.name));
 				});
 			}, Promise.resolve());
+		});
+	}).then(function() {
+		if (!pendingWrite)
+			return null;
+		return callUciSet('kmvpn_feed', 'feed', pendingWrite).then(function() {
+			return callUciCommit('kmvpn_feed');
 		});
 	}).then(function() {
 		say(_('Installing…'));
@@ -669,10 +710,12 @@ return view.extend({
 		return readSetupInfo().then(function(info) {
 			// kmvpn not installed: only the installer
 			if (info && !info.installed) {
-				// the feed URL and token may be saved from an earlier install
+				// the feed URL may be saved from an earlier install; the
+				// token field always starts empty (empty = built-in token,
+				// never shown)
 				return L.resolveDefault(uci.load('kmvpn_feed'), null).then(function() {
 					info.input = {
-						token: uci.get('kmvpn_feed', 'feed', 'token') || '',
+						token: '',
 						url: uci.get('kmvpn_feed', 'feed', 'url') || ''
 					};
 					return { setup: info };
@@ -853,7 +896,7 @@ return view.extend({
 			_('Empty = the default private source (GitHub p84183/km-openwrt-feed). For a public source enter its HTTPS URL.'));
 		o.placeholder = 'https://api.github.com/repos/p84183/km-openwrt-feed/contents';
 
-		o = fs_.option(form.Value, 'token', _('Token'), _('Read-only token for a private source; leave empty for a public one.'));
+		o = fs_.option(form.Value, 'token', _('Token'), _('Empty = the built-in token for the default source. Fill in to use your own token, or for a custom private source; a public source needs none.'));
 		o.password = true;
 
 		o = fs_.option(form.Flag, 'auto_upgrade', _('Automatic update'),

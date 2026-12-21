@@ -5,6 +5,9 @@ on:
     branches: [main]
     tags: ['v*']
   pull_request:
+  # manual verify-only run: embeds the feed token and checks it (0600 in
+  # the packages, secret accepted by the feed repo) without releasing
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -67,7 +70,46 @@ jobs:
           umask 077
           printf '%s\n' "$OPKG_SIGN_KEY_USIGN" > "$RUNNER_TEMP/opkg-sign.key"
           echo "OPKG_SIGN_KEY=$RUNNER_TEMP/opkg-sign.key" >> "$GITHUB_ENV"
+      - name: Load the embedded feed token (tag and manual verify builds)
+        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+        env:
+          FEED_TOKEN_VALUE: ${{ secrets.FEED_TOKEN }}
+        run: |
+          if [ -z "$FEED_TOKEN_VALUE" ]; then
+            echo "::error::secret FEED_TOKEN is not set: refusing to build a luci-app-kmvpn without the embedded feed token (see docs/FEED.md)"
+            exit 1
+          fi
+          umask 077
+          printf '%s\n' "$FEED_TOKEN_VALUE" > "$RUNNER_TEMP/feed-token"
+          echo "FEED_TOKEN_FILE=$RUNNER_TEMP/feed-token" >> "$GITHUB_ENV"
       - run: ./build.sh
+      - name: Check the embedded feed token is root-only in the packages
+        if: env.FEED_TOKEN_FILE != ''
+        run: |
+          # ipk: data.tar.gz listing must show -rw------- for feed-token
+          for f in dist/luci-app-kmvpn_*.ipk; do
+            tar -xzOf "$f" ./data.tar.gz | tar -tzvf - > "$RUNNER_TEMP/ipk.txt"
+            grep 'usr/share/kmvpn-setup/feed-token$' "$RUNNER_TEMP/ipk.txt"
+            grep -q '^-rw------- .*usr/share/kmvpn-setup/feed-token$' "$RUNNER_TEMP/ipk.txt" || { echo "::error::$f: feed-token is not 0600"; exit 1; }
+          done
+          # apk: adbdump acl mode for feed-token must be 0600
+          for f in dist/luci-app-kmvpn-*.apk; do
+            "$APK" adbdump "$f" > "$RUNNER_TEMP/apk.txt"
+            mode=$(awk '/name: feed-token$/{found=1} found && /mode:/{print $2; exit}' "$RUNNER_TEMP/apk.txt")
+            echo "$f: feed-token mode $mode"
+            [ "$mode" = "0600" ] || { echo "::error::$f: feed-token is not 0600"; exit 1; }
+          done
+      - name: Check the embedded feed token works against the feed repo
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          FEED_REPO: ${{ vars.FEED_REPO || 'p84183/km-openwrt-feed' }}
+        run: |
+          code=$(printf 'header = "Authorization: Bearer %s"\n' "$(cat "$FEED_TOKEN_FILE")" |
+            curl -s -o /dev/null -w '%{http_code}' -K - \
+              -H 'Accept: application/vnd.github+json' \
+              "https://api.github.com/repos/$FEED_REPO")
+          echo "GET /repos/$FEED_REPO -> HTTP $code"
+          [ "$code" = "200" ] || { echo "::error::FEED_TOKEN cannot read $FEED_REPO (HTTP $code)"; exit 1; }
       - name: Assemble the package feed
         run: scripts/mkfeed.sh
       - name: Check the .apk signatures
@@ -92,8 +134,9 @@ jobs:
           grep -q 'name: kmvpn$' "$RUNNER_TEMP/index.txt"
           grep -q 'name: luci-app-kmvpn$' "$RUNNER_TEMP/index.txt"
       - if: always()
-        run: rm -f "$RUNNER_TEMP/apk-sign.key" "$RUNNER_TEMP/opkg-sign.key"
-      - uses: actions/upload-artifact@v7
+        run: rm -f "$RUNNER_TEMP/apk-sign.key" "$RUNNER_TEMP/opkg-sign.key" "$RUNNER_TEMP/feed-token"
+      - if: github.event_name != 'workflow_dispatch'
+        uses: actions/upload-artifact@v7
         with:
           name: packages
           retention-days: 3
@@ -102,7 +145,7 @@ jobs:
             dist/*.apk
             dist/km-openwrt.pem
             dist/km-openwrt.usign.pub
-      - if: startsWith(github.ref, 'refs/tags/v')
+      - if: startsWith(github.ref, 'refs/tags/v') && github.event_name != 'workflow_dispatch'
         uses: softprops/action-gh-release@v3
         with:
           files: |
@@ -111,7 +154,7 @@ jobs:
             dist/km-openwrt.pem
             dist/km-openwrt.usign.pub
       - name: Publish the package feed
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(github.ref, 'refs/tags/v') && github.event_name != 'workflow_dispatch'
         env:
           FEED_DEPLOY_KEY: ${{ secrets.FEED_DEPLOY_KEY }}
           FEED_REPO: ${{ vars.FEED_REPO || 'p84183/km-openwrt-feed' }}

@@ -116,6 +116,7 @@
 - 路由器端 `/usr/libexec/kmvpn-setup` 檢查後安裝，跟 kmvpn-upgrade 同樣的檢查：每個檔案比對 `files.txt` 的 SHA256；opkg 用套件內的 usign 公鑰（`/usr/share/kmvpn-setup/keys/`）驗 `Packages` 再比對每個 `.ipk`；apk 先把公鑰放進 `/etc/apk/keys/`（沒有時才放），由 apk 驗簽章。依賴套件不在時先 `opkg update`／`apk update`。在背景安裝，頁面輪詢結果，完成後重新整理。feed 上的 `luci-app-kmvpn` 也一起裝，讓兩者版本一致。
 - 架構對應 `DISTRIB_ARCH`：`mipsel_*`、`mips_*`、`aarch64_*`、`x86_64`、`i386_*`、`arm_cortex-a*` → armv7、`arm_arm926ej-s`／`xscale`／`arm1176jzf-s`／`mpcore` → armv5；其他（含 ARMv4 的 `arm_fa526`、riscv64、mips64）顯示不支援。
 - token 存進 `/etc/config/kmvpn_feed`（不存在就先建立），之後 kmvpn-upgrade 沿用。
+- 2026-12-21 使用者決定**把 token 內建進 LuCI 套件**，只裝 UI 就好：tag 建置時 CI 從 secret `FEED_TOKEN` 注入 `/usr/share/kmvpn-setup/feed-token`，內建 token 不寫進設定檔、也不顯示：安裝頁面和進階設定的 token 欄留空（預設網址）就用內建的，填了就用填的，自訂網址用填的那個。代價：套件等同密鑰，拿到的人能抽出 token 下載 feed binary（D6 不公開的理由就只剩不外流），所以用專門的唯讀 token、PR／main 建置不包、套件不外流；token 到期前要換 secret 並推新 tag，路由器更新 LuCI 套件後自動用新 token。簽章私鑰永遠不包，公鑰本來就在套件裡；25.12 第一次裝 UI 套件仍要先放公鑰或 `--allow-untrusted`，內建公鑰驗不了套件自己。
 
 ### D7. IPv6：全域模式擋住（2026-12-15）
 
