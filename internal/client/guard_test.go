@@ -232,6 +232,39 @@ func TestCleanupOnShutdown(t *testing.T) {
 	}
 }
 
+// During an update kmvpn-upgrade leaves the shutdown marker: the new kmvpn
+// removes it only after it owns and has armed the kill switch, so the old
+// kmvpn exiting meanwhile never lifts the block.
+func TestTakeOverEndsUpdateHold(t *testing.T) {
+	dir := t.TempDir()
+	log := dir + "/log"
+	marker := dir + "/shutdown"
+	// nft and the hook log whether the marker was still there
+	probe := "if [ -e " + marker + " ]; then m=held; else m=released; fi\n"
+	_ = os.WriteFile(dir+"/nft", []byte("#!/bin/sh\n"+probe+"cat >/dev/null; echo \"nft $m\" >> "+log+"\n"), 0o755)
+	hook := dir + "/hook.sh"
+	_ = os.WriteFile(hook, []byte("#!/bin/sh\n"+probe+"echo \"hook $1 $DNS_SERVER $m\" >> "+log+"\n"), 0o755)
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+
+	c := testClient()
+	c.cfg.StateDir, c.cfg.Hook = dir, hook
+	c.dns = &dnsproxy.Proxy{}
+	_ = os.WriteFile(marker, nil, 0o644)
+	_ = os.WriteFile(dir+"/owner.pid", []byte("1"), 0o644) // the old kmvpn
+
+	c.takeOver()
+	b, _ := os.ReadFile(log)
+	if l := string(b); !strings.Contains(l, "nft held") || !strings.Contains(l, "hook dns 127.0.0.1#53535 held") || strings.Contains(l, "released") {
+		t.Fatalf("armed after the hold ended:\n%s", l)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("marker still there after taking over")
+	}
+	if !c.isOwner() {
+		t.Fatal("not the owner")
+	}
+}
+
 // A VPN that never connects since start lifts the kill switch after the
 // grace period (the apps give up after one failed pass).
 func TestKillSwitchPauseWhenNeverConnected(t *testing.T) {

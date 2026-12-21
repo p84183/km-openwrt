@@ -11,6 +11,11 @@ PROG=/usr/bin/kmvpn
 CONF=/var/etc/kmvpn.json
 # hash of everything in CONF but the mode: procd restarts kmvpn when it changes
 RESTART_KEY=/var/etc/kmvpn.restart
+# left at reboot (shutdown) and by kmvpn-upgrade while it replaces the
+# package: kmvpn and "kmvpn cleanup" then leave the kill switch in place.
+# A kmvpn that starts removes it once it has taken over (DECISIONS D6), not
+# this script: the old kmvpn may still be exiting.
+SHUTDOWN_MARK=/var/run/kmvpn/shutdown
 
 gen_config() {
 	. /usr/share/libubox/jshn.sh
@@ -83,7 +88,6 @@ gen_config() {
 }
 
 start_service() {
-	rm -f /var/run/kmvpn/shutdown
 	config_load kmvpn
 	local enabled
 	config_get_bool enabled main enabled 0
@@ -99,7 +103,9 @@ start_service() {
 		mode_only=1
 	fi
 	if [ "$enabled" != 1 ]; then
-		# leftovers of a crashed run (kill switch, dnsmasq redirection)
+		# leftovers of a crashed run (kill switch, dnsmasq redirection); a
+		# shutdown marker left by kmvpn-upgrade no longer holds anything
+		rm -f "$SHUTDOWN_MARK"
 		"$PROG" cleanup -c "$CONF" >/dev/null 2>&1
 		return 0
 	fi
@@ -143,8 +149,8 @@ service_stopped() {
 # reboot / power off: log out from the VPN server, but leave the kill switch
 # in place, the LAN is still up for a few seconds (see shuttingDown in Go)
 shutdown() {
-	mkdir -p /var/run/kmvpn
-	touch /var/run/kmvpn/shutdown
+	mkdir -p "${SHUTDOWN_MARK%/*}"
+	touch "$SHUTDOWN_MARK"
 	stop
 }
 

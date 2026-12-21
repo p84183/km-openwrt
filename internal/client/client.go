@@ -150,12 +150,7 @@ func (c *Client) Run(ctx context.Context) error {
 	// kill switch / DNS redirect: installed for the whole run, so the LAN
 	// is also covered before the first connection and while reconnecting.
 	// An account problem pauses the kill switch (see pauseKillSwitch).
-	c.claimOwner()
-	c.cnMu.Lock()
-	c.guard = c.guardOptions()
-	c.cnMu.Unlock()
-	c.wantKS = c.cfg.KillSwitchOn()
-	c.armKillSwitch()
+	c.takeOver()
 	defer func() {
 		c.guardMu.Lock()
 		defer c.guardMu.Unlock()

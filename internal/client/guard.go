@@ -244,7 +244,7 @@ func Cleanup(cfg *Config) {
 // leaves this file, in RAM). The kill switch then stays until the very end:
 // the LAN keeps working for a few seconds after kmvpn has stopped.
 func (c *Config) shuttingDown() bool {
-	_, err := os.Stat(filepath.Join(c.StateDir, "shutdown"))
+	_, err := os.Stat(c.shutdownMarker())
 	return err == nil
 }
 
@@ -257,6 +257,25 @@ func (c *Client) claimOwner() {
 	_ = os.MkdirAll(c.cfg.StateDir, 0o755)
 	_ = os.WriteFile(c.ownerFile(), []byte(strconv.Itoa(os.Getpid())), 0o644)
 }
+
+// takeOver makes this kmvpn the owner of the firewall tables and DNS
+// redirection and arms them. Only then does it remove the shutdown marker:
+// kmvpn-upgrade leaves the marker while the package is replaced, so the old
+// kmvpn (exiting during the postinst restart), "kmvpn cleanup" and the init
+// script keep the LAN blocked until this kmvpn has taken over (DECISIONS D6).
+func (c *Client) takeOver() {
+	c.claimOwner()
+	c.cnMu.Lock()
+	c.guard = c.guardOptions()
+	c.cnMu.Unlock()
+	c.wantKS = c.cfg.KillSwitchOn()
+	c.armKillSwitch()
+	if err := os.Remove(c.cfg.shutdownMarker()); err == nil {
+		log.Printf("took over the kill switch from the previous kmvpn")
+	}
+}
+
+func (c *Config) shutdownMarker() string { return filepath.Join(c.StateDir, "shutdown") }
 
 func (c *Client) isOwner() bool {
 	b, err := os.ReadFile(c.ownerFile())

@@ -113,7 +113,11 @@ fix_interrupted() {
 	[ $(($(now) - ${I_started:-0})) -gt $GRACE ] || return 0
 	take_lock "$LOCKFILE" 9 || return 0
 	load_install
-	[ "$I_state" = upgrading ] && save_install failed "更新中斷"
+	if [ "$I_state" = upgrading ]; then
+		save_install failed "更新中斷"
+		# killed between hold and release: do not leave the LAN blocked
+		drop_hold >/dev/null
+	fi
 	release_lock "$LOCKFILE" 9
 }
 
@@ -209,8 +213,11 @@ recover_service() {
 # With the kill switch on, keep LAN traffic blocked while the old kmvpn is
 # stopped and the new one not yet running (opkg prerm, postinst restart):
 # the reboot marker makes "kmvpn cleanup" and the exiting kmvpn leave the
-# block in place, and the new kmvpn's start removes the marker.
+# block in place. The new kmvpn removes the marker once it has claimed the
+# block and armed it again; the init script no longer removes it on start.
 SHUTDOWN_MARK=/var/run/kmvpn/shutdown
+OWNER=/var/run/kmvpn/owner.pid
+HANDOFF_WAIT=${KMVPN_HANDOFF_WAIT:-120}   # old kmvpn: up to 40 s to stop, new: login prep
 
 hold_kill_switch() {
 	[ "$(uci -q get kmvpn.main.enabled)" = 1 ] || return 0
@@ -219,16 +226,55 @@ hold_kill_switch() {
 	touch "$SHUTDOWN_MARK"
 }
 
-# after the install (runs in a subshell, so the marker itself says whether
-# it was set): if no kmvpn took over (install failed and the service could
-# not start), lift the block rather than leave the LAN offline
-release_kill_switch() {
+# a kmvpn that owns the block is running (the new one taking over, or the
+# old one when the install failed before stopping it)
+owner_running() {
+	local pid
+	pid=$(cat "$OWNER" 2>/dev/null)
+	[ -n "$pid" ] && [ "$(cat "/proc/$pid/comm" 2>/dev/null)" = kmvpn ]
+}
+
+# lift the block and the dnsmasq redirection; also when the package is gone
+# with /usr/bin/kmvpn (this script is already parsed, so it still runs)
+lift_block() {
+	local d t changed=
+	if [ -x /usr/bin/kmvpn ] && [ -s /var/etc/kmvpn.json ]; then
+		/usr/bin/kmvpn cleanup -c /var/etc/kmvpn.json >/dev/null 2>&1 && return 0
+	fi
+	# by hand, like "kmvpn cleanup": DNS first, then the firewall tables
+	for d in /tmp/dnsmasq.d /tmp/dnsmasq.cfg*.d; do
+		[ -f "$d/kmvpn.conf" ] || continue
+		rm -f "$d/kmvpn.conf"
+		changed=1
+	done
+	[ -n "$changed" ] && /etc/init.d/dnsmasq restart >/dev/null 2>&1
+	for t in "ip kmvpn_guard" "ip6 kmvpn_guard6" "ip kmvpn_ntp"; do
+		nft delete table $t 2>/dev/null
+	done
+	return 0
+}
+
+# end the hold without waiting: if no kmvpn took over, lift the block
+# rather than leave the LAN offline
+drop_hold() {
 	[ -e "$SHUTDOWN_MARK" ] || return 0
 	rm -f "$SHUTDOWN_MARK"
-	sleep 2
-	pidof kmvpn >/dev/null 2>&1 && return 0
-	[ -x /usr/bin/kmvpn ] && /usr/bin/kmvpn cleanup -c /var/etc/kmvpn.json >/dev/null 2>&1
-	return 0
+	owner_running && return 0
+	echo "VPN 沒有在執行，解除 kill switch 封鎖"
+	lift_block
+}
+
+# after the install (runs in a subshell, so the marker itself says whether
+# it was set): wait for the new kmvpn to take over (it removes the marker);
+# if none does in time, end the hold
+release_kill_switch() {
+	local n=0
+	[ -e "$SHUTDOWN_MARK" ] || return 0
+	while [ -e "$SHUTDOWN_MARK" ] && [ $n -lt "$HANDOFF_WAIT" ]; do
+		sleep 2
+		n=$((n + 2))
+	done
+	drop_hold
 }
 
 # installs what the feed has (lock held); output goes to stdout and $LOG
