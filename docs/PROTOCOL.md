@@ -1,7 +1,6 @@
 # KM VPN 協定筆記
 
-整理自 km-android（`network/vpn/*`、`KmVpnService.kt`、`network/api/*`）與 km-ios（`TunnelProvider/Packet/*`、`PacketTunnelProvider.swift`）。
-兩個平台的行為相同，以下以 Android 的類別名稱為主。
+整理自 km-android（`network/vpn/*`、`KmVpnService.kt`、`network/api/*`）與 km-ios（`TunnelProvider/Packet/*`、`PacketTunnelProvider.swift`），兩者行為相同，以 Android 類別名稱為主。
 
 ## 1. 連線流程
 
@@ -77,5 +76,5 @@ Android 在 socket 10 秒收不到東西時送 TEST_SPEED，測速逾時就斷�
 ## 4. 路由模式
 
 - 全域：Android 用 `addRoute("0.0.0.0", 0)`；路由器用 `0.0.0.0/1` + `128.0.0.0/1` 指向 kmvpn0，伺服器 IP 另外加 /32 走 WAN。
-- 智能（`SpeedUpMode.SMART`）：只把中國大陸 IP 段（`res/raw/cn_ip.txt`）加進 VPN 路由。
-  App 另外有 `DnsInterruptManager`：DNS 回應不是大陸 IP 時改問 8.8.8.8，路由器版目前沒有實作，記在 TODO。
+- 智能（`SpeedUpMode.SMART`）：只把中國大陸 IP 段（`res/raw/cn_ip.txt`）加進 VPN 路由，只用在中國線路（見 DECISIONS D4）。
+  DNS 比照 App 的 `DnsInterruptManager`：回應不是大陸 IP 時改用境外 DNS（8.8.8.8）的答案。
