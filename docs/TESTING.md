@@ -85,7 +85,7 @@ logread -e kmvpn | grep 'ntp bypass'
 ntpd -n -q -N -p pool.ntp.org         # 看到 setting time 即成功
 ```
 
-取消「NTP 校時不走 VPN」後以上都會消失。
+沒有 ip-full 時看 `nft` 與 `logread` 兩項即可。取消「NTP 校時不走 VPN」後以上都會消失。
 
 ### Kill switch
 
@@ -199,7 +199,7 @@ logread -e kmvpn | grep 'mainland list'
 
 ## D. 穩定度測試
 
-每天 8–10 小時、連續 3–5 天；看一天內記憶體是否持續上升，並每 5 分鐘故意斷線一次。數據存在 Mac 的 `~/git/km-openwrt-soak/`。需要 `kmvpn status` 有 `server_ip`、`goroutines`、`heap_kb` 欄位的版本。
+每天 8–10 小時、連續 3–5 天；看一天內記憶體是否持續上升，並每 5 分鐘故意斷線一次。數據存在 Mac 的 `~/git/km-openwrt-soak/`。需要 `kmvpn status` 有 `server_ip`、`goroutines`、`heap_kb` 欄位的版本（`scripts/vm.sh ssh 25 'kmvpn status'` 確認）；沒有 `server_ip` 時故意斷線會全部略過（記為 skipped），不是恢復成功。
 
 ```bash
 # 視窗 1（三個視窗都先 cd ~/git/km-openwrt）
