@@ -83,7 +83,6 @@ type Client struct {
 
 	token      string
 	freshToken bool // token came from the API and no server has accepted it yet
-	identity   int
 	wasUp      bool // a session came up since the last cycle
 	everUp     bool // a session came up since kmvpn started
 	speedSeq   uint32
@@ -331,6 +330,11 @@ func (c *Client) candidates(av api.Available) []candidate {
 	return out
 }
 
+// connectIdentity is CheckAvailable's Identity. Android/iOS start at 0 and
+// add 1 each time the user taps connect, never on a reconnect or a
+// SHOULD_CHANGE_SERVER; a kmvpn start is one tap.
+const connectIdentity = 1
+
 // cycle does one CheckAvailable and walks the server list. A nil error
 // means "ask the API again right away" (SHOULD_CHANGE_SERVER).
 func (c *Client) cycle(ctx context.Context) error {
@@ -342,7 +346,7 @@ func (c *Client) cycle(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	av, err := c.api.CheckAvailable(ctx, c.cfg.Account, c.token, line, c.cfg.ServerID, c.identity)
+	av, err := c.api.CheckAvailable(ctx, c.cfg.Account, c.token, line, c.cfg.ServerID, connectIdentity)
 	if err != nil {
 		var ae *api.APIError
 		if errors.As(err, &ae) {
@@ -383,7 +387,6 @@ func (c *Client) cycle(ctx context.Context) error {
 		case errors.Is(res.err, errTokenRejected):
 			return res.err // the other servers need a new token too
 		case res.changeServer:
-			c.identity++
 			return nil
 		case res.connected:
 			c.reconnects++
