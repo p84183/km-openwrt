@@ -7,72 +7,102 @@
 #   kmvpn-upgrade auto     自動更新：有開啟才執行（cron 依設定的時間呼叫）
 #   kmvpn-upgrade cron     依設定加入或移除自動更新的 cron 排程
 # 設定在 /etc/config/kmvpn_feed，或 LuCI：服務 → KM VPN → 進階設定 → 更新來源。
-# 安裝新版時 VPN 會重新啟動（中斷幾秒）。安裝失敗時舊版保持不動。
-# 每次檢查與安裝的結果記在 /var/run/kmvpn/upgrade.json（LuCI 顯示用）。
+# 安裝新版時 VPN 會重新啟動（中斷幾秒）。安裝失敗時會把 VPN 重新啟用並啟動。
+# 結果記在 /var/run/kmvpn/upgrade-check.json（上次檢查）與 upgrade.json（上次安裝），LuCI 顯示用。
 
 DIR=/tmp/kmvpn-feed
+CHECK=/var/run/kmvpn/upgrade-check.json
 STATE=/var/run/kmvpn/upgrade.json
 LOG=/var/run/kmvpn/upgrade.log
-LOCK=/var/lock/kmvpn-upgrade.lock
+PIDFILE=/var/run/kmvpn/upgrade.pid
+LOCKFILE=/var/lock/kmvpn-upgrade.lock
 CRONTAB=/etc/crontabs/root
 MARK='# kmvpn-upgrade auto'
+GRACE=60   # seconds a just-started background install may take to lock
 
 die() { echo "kmvpn-upgrade: $*" >&2; exit 1; }
+now() { date +%s; }
 
-# ---- state file -------------------------------------------------------------
-# checked/current/latest/error: last check; state: idle|upgrading|done|failed,
-# message/finished: last install
+# ---- state files ------------------------------------------------------------
+# Two files, so a check never overwrites an install result:
+#   $CHECK  checked/current/latest/error   written by every check
+#   $STATE  state(idle|upgrading|done|failed)/message/started/finished
+#           written only while holding the lock (and by "start" right before
+#           it launches the background install)
 
-load_state() {
-	S_checked= S_current= S_latest= S_error= S_state=idle S_message= S_finished= S_started=
+write_json() { # file; after json_init/json_add_*
+	mkdir -p "${1%/*}"
+	json_dump > "$1.$$" && mv "$1.$$" "$1"
+}
+
+load_install() {
+	I_state=idle I_message= I_started=0 I_finished=0
 	[ -s "$STATE" ] || return 0
 	json_load "$(cat "$STATE")" 2>/dev/null || return 0
-	json_get_var S_checked checked
-	json_get_var S_current current
-	json_get_var S_latest latest
-	json_get_var S_error error
-	json_get_var S_state state
-	json_get_var S_message message
-	json_get_var S_finished finished
-	json_get_var S_started started
-	# an install that died (killed, reboot) must not stay "upgrading"
-	if [ "$S_state" = upgrading ] && ! locked_by_other; then
-		S_state=failed S_message="更新中斷" S_finished=$(date +%s)
-	fi
+	json_get_var I_state state
+	json_get_var I_message message
+	json_get_var I_started started
+	json_get_var I_finished finished
 }
 
-save_state() {
-	mkdir -p "${STATE%/*}"
+save_install() { # state message
+	I_state=$1 I_message=$2
+	case "$1" in
+	upgrading) I_started=$(now) I_finished=0 ;;
+	*) I_finished=$(now) ;;
+	esac
 	json_init
-	json_add_int checked "${S_checked:-0}"
-	json_add_string current "$S_current"
-	json_add_string latest "$S_latest"
-	json_add_string error "$S_error"
-	json_add_string state "$S_state"
-	json_add_string message "$S_message"
-	json_add_int started "${S_started:-0}"
-	json_add_int finished "${S_finished:-0}"
-	json_dump > "$STATE.tmp" && mv "$STATE.tmp" "$STATE"
+	json_add_string state "$I_state"
+	json_add_string message "$I_message"
+	json_add_int started "${I_started:-0}"
+	json_add_int finished "${I_finished:-0}"
+	write_json "$STATE"
 }
 
-# ---- lock (one install at a time) ------------------------------------------
+# ---- lock: one install at a time ------------------------------------------
+# flock (released by the kernel when the holder exits, so never stale);
+# mkdir with a pid file where busybox has no flock
 
-locked_by_other() {
-	local pid
-	pid=$(cat "$LOCK/pid" 2>/dev/null) || return 1
-	[ "$pid" != "$$" ] && kill -0 "$pid" 2>/dev/null
-}
+if command -v flock >/dev/null 2>&1; then
+	take_lock() {
+		mkdir -p "${LOCKFILE%/*}"
+		exec 9>>"$LOCKFILE"
+		flock -n 9
+	}
+	release_lock() { exec 9>&-; }
+	lock_busy() { ! (flock -n 8) 8>>"$LOCKFILE"; }
+else
+	# no traps: ash runs them in command substitutions too, which would drop
+	# the lock early. A killed holder leaves the directory; its dead pid
+	# marks it stale.
+	take_lock() {
+		if ! mkdir "$LOCKFILE.d" 2>/dev/null; then
+			lock_busy && return 1
+			rm -rf "$LOCKFILE.d"
+			mkdir "$LOCKFILE.d" 2>/dev/null || return 1
+		fi
+		echo $$ > "$LOCKFILE.d/pid"
+	}
+	release_lock() { rm -rf "$LOCKFILE.d"; }
+	lock_busy() {
+		local pid
+		[ -d "$LOCKFILE.d" ] || return 1
+		pid=$(cat "$LOCKFILE.d/pid" 2>/dev/null)
+		# no pid yet: someone is between mkdir and writing it
+		[ -z "$pid" ] || kill -0 "$pid" 2>/dev/null
+	}
+fi
 
-take_lock() {
-	if ! mkdir "$LOCK" 2>/dev/null; then
-		locked_by_other && return 1
-		# stale lock left by a killed run
-		rm -rf "$LOCK"
-		mkdir "$LOCK" 2>/dev/null || return 1
-	fi
-	echo $$ > "$LOCK/pid"
-	trap 'rm -rf "$LOCK"' EXIT
-	trap 'exit 1' INT TERM
+# an install that died (killed, reboot...) must not stay "upgrading"; a
+# background install that was just started gets $GRACE seconds to lock
+fix_interrupted() {
+	load_install
+	[ "$I_state" = upgrading ] || return 0
+	[ $(($(now) - ${I_started:-0})) -gt $GRACE ] || return 0
+	take_lock || return 0
+	load_install
+	[ "$I_state" = upgrading ] && save_install failed "更新中斷"
+	release_lock
 }
 
 # ---- check ------------------------------------------------------------------
@@ -86,19 +116,22 @@ feed_config() {
 	export KMVPN_FEED_TOKEN="$token"
 }
 
-# sets S_current/S_latest/S_error/S_checked and saves; fails when the feed
-# cannot be read
+# sets current/latest/error, saves $CHECK; fails when the feed cannot be read
 do_check() {
 	local out
-	S_current=$(/usr/bin/kmvpn version)
-	S_checked=$(date +%s)
+	current=$(/usr/bin/kmvpn version)
 	if out=$(/usr/bin/kmvpn feed version -url "$url" 2>&1); then
-		S_latest=$out S_error=
+		latest=$out error=
 	else
-		S_latest= S_error=$(echo "$out" | tail -n 1)
+		latest= error=$(echo "$out" | tail -n 1)
 	fi
-	save_state
-	[ -z "$S_error" ]
+	json_init
+	json_add_int checked "$(now)"
+	json_add_string current "$current"
+	json_add_string latest "$latest"
+	json_add_string error "$error"
+	write_json "$CHECK"
+	[ -z "$error" ]
 }
 
 # ---- install ----------------------------------------------------------------
@@ -137,15 +170,26 @@ upgrade_opkg() {
 	opkg install ${force:+--force-reinstall} "$@"
 }
 
-# installs what the feed has; output goes to stdout and $LOG
+# opkg runs the old package's prerm (stop + disable) before unpacking and
+# does not undo it when the install fails: bring the service back, also for
+# the next boot
+recover_service() {
+	[ -x /usr/bin/kmvpn ] && [ -x /etc/init.d/kmvpn ] || return 0
+	/etc/init.d/kmvpn enable 2>/dev/null
+	/etc/init.d/kmvpn start >/dev/null 2>&1
+	[ -x /etc/init.d/kmvpn-feed ] && /etc/init.d/kmvpn-feed enable 2>/dev/null
+	return 0
+}
+
+# installs what the feed has (lock held); output goes to stdout and $LOG
 do_install() {
 	local arch rc
 	arch=$(cat /usr/share/kmvpn/pkgarch 2>/dev/null) || {
-		S_state=failed S_message="找不到 /usr/share/kmvpn/pkgarch，請先手動安裝一次新版套件"
-		S_finished=$(date +%s); save_state; echo "$S_message" >&2; return 1
+		save_install failed "找不到 /usr/share/kmvpn/pkgarch，請先手動安裝一次新版套件"
+		echo "$I_message" >&2
+		return 1
 	}
-	S_state=upgrading S_message="$S_current → $S_latest" S_started=$(date +%s) S_finished=
-	save_state
+	save_install upgrading "$current → $latest"
 	mkdir -p "${LOG%/*}"
 	: > "$LOG"
 	{
@@ -155,34 +199,39 @@ do_install() {
 			upgrade_opkg "$url" "$arch"
 		fi
 		echo $? > "$LOG.rc"
-	} 2>&1 | tee -a "$LOG"
+	} 9>&- 2>&1 | tee -a "$LOG"
 	rc=$(cat "$LOG.rc" 2>/dev/null || echo 1)
-	S_current=$(/usr/bin/kmvpn version)
-	S_finished=$(date +%s)
-	if [ "$rc" = 0 ] && { [ "$S_current" = "$S_latest" ] || [ -n "$force" ]; }; then
-		S_state=done S_message="已更新到 $S_current"
+	current=$(/usr/bin/kmvpn version 2>/dev/null)
+	if [ "$rc" = 0 ] && { [ "$current" = "$latest" ] || [ -n "$force" ]; }; then
+		save_install done "已更新到 $current"
 	else
-		# apk/opkg leave the installed version alone when they fail
-		S_state=failed S_message="安裝失敗，仍是 $S_current：$(grep -v '^$' "$LOG" | tail -n 1)"
+		recover_service
+		save_install failed "安裝失敗（目前版本 ${current:-不明}）：$(grep -v '^$' "$LOG" | tail -n 1)"
 	fi
-	save_state
-	echo "$S_message"
-	[ "$S_state" = done ]
+	echo "$I_message"
+	[ "$I_state" = done ]
 }
 
 # check, then install when the feed has another version (or always with -f)
 check_and_install() {
+	local rc
 	take_lock || die "已經在更新中"
+	locked_check_and_install
+	rc=$?
+	release_lock
+	return $rc
+}
+
+locked_check_and_install() {
 	if ! do_check; then
-		S_state=failed S_message="檢查失敗：$S_error" S_finished=$(date +%s)
-		save_state
-		die "$S_message"
+		save_install failed "檢查失敗：$error"
+		echo "kmvpn-upgrade: $I_message" >&2
+		return 1
 	fi
-	echo "目前版本: $S_current"
-	echo "最新版本: $S_latest"
-	if [ "$S_current" = "$S_latest" ] && [ -z "$force" ]; then
-		S_state=done S_message="已經是最新版" S_finished=$(date +%s)
-		save_state
+	echo "目前版本: $current"
+	echo "最新版本: $latest"
+	if [ "$current" = "$latest" ] && [ -z "$force" ]; then
+		save_install done "已經是最新版"
 		echo "已經是最新版。"
 		return 0
 	fi
@@ -201,7 +250,8 @@ sync_cron() {
 		*) echo "upgrade_time '$time' 不是 HH:MM，改用 03:00" >&2; time=03:00 ;;
 		esac
 		h=${time%%:*} m=${time#*:}
-		line="$((${m#0})) $((${h#0})) * * * /usr/sbin/kmvpn-upgrade auto $MARK"
+		h=${h#0} m=${m#0}
+		line="${m:-0} ${h:-0} * * * /usr/sbin/kmvpn-upgrade auto $MARK"
 		new=$(printf '%s\n%s\n' "$new" "$line")
 	fi
 	new=$(printf '%s\n' "$new" | sed '/^$/d')
@@ -222,32 +272,36 @@ sync_cron() {
 main() {
 	. /lib/functions.sh
 	. /usr/share/libubox/jshn.sh
-	local url token auto time force=
+	local url token auto time force= current latest error
 	feed_config
-	load_state
 
 	case "$1" in
 	check)
-		do_check || die "$S_error"
-		echo "目前版本: $S_current"
-		echo "最新版本: $S_latest"
-		[ "$S_current" = "$S_latest" ] && echo "已經是最新版。"
+		fix_interrupted
+		do_check || die "$error"
+		echo "目前版本: $current"
+		echo "最新版本: $latest"
+		[ "$current" = "$latest" ] && echo "已經是最新版。"
 		;;
 	"" | -f)
 		[ "$1" = -f ] && force=1
-		check_and_install
+		check_and_install || exit 1
 		;;
 	start)
-		locked_by_other && die "已經在更新中"
-		S_state=upgrading S_message="準備中" S_started=$(date +%s) S_finished=
-		save_state
+		fix_interrupted
+		lock_busy && die "已經在更新中"
+		save_install upgrading "準備中"
 		# detached, so it survives the rpcd restart that installing
-		# luci-app-kmvpn causes
+		# luci-app-kmvpn causes. The pid file stops start-stop-daemon from
+		# taking other running shells (this one included) as "already running"
 		if command -v start-stop-daemon >/dev/null 2>&1; then
-			start-stop-daemon -S -b -x /bin/sh -- /usr/sbin/kmvpn-upgrade background
+			start-stop-daemon -S -b -m -p "$PIDFILE" -x /usr/sbin/kmvpn-upgrade -- background
 		else
 			/usr/sbin/kmvpn-upgrade background </dev/null >/dev/null 2>&1 &
-		fi
+		fi || {
+			save_install failed "無法在背景啟動更新"
+			die "$I_message"
+		}
 		echo started
 		;;
 	background)

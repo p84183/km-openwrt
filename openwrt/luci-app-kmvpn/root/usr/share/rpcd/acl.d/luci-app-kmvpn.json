@@ -20,6 +20,12 @@
 				],
 				"/tmp/run/kmvpn/upgrade.json": [
 					"read"
+				],
+				"/var/run/kmvpn/upgrade-check.json": [
+					"read"
+				],
+				"/tmp/run/kmvpn/upgrade-check.json": [
+					"read"
 				]
 			},
 			"uci": [

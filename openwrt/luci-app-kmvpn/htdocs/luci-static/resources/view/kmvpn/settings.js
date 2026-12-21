@@ -204,11 +204,19 @@ function renderStatus(node, st, lines) {
 // They are stored as line_id + server_id.
 // ---- update source: version check and install (kmvpn-upgrade) -------------
 
-var UPGRADE_STATE = '/var/run/kmvpn/upgrade.json';
+var UPGRADE_CHECK = '/var/run/kmvpn/upgrade-check.json',   // last check
+    UPGRADE_STATE = '/var/run/kmvpn/upgrade.json';         // last install
 
-function readUpgrade() {
-	return L.resolveDefault(fs.read(UPGRADE_STATE), null).then(function(raw) {
+function readJSON(path) {
+	return L.resolveDefault(fs.read(path), null).then(function(raw) {
 		try { return raw ? JSON.parse(raw) : {}; } catch (e) { return {}; }
+	});
+}
+
+// { checked, current, latest, error } + { state, message, started, finished }
+function readUpgrade() {
+	return Promise.all([ readJSON(UPGRADE_CHECK), readJSON(UPGRADE_STATE) ]).then(function(r) {
+		return Object.assign({}, r[0], r[1]);
 	});
 }
 
@@ -220,26 +228,28 @@ function canUpgrade(u) {
 	return u.latest && !u.error && u.latest != u.current && u.state != 'upgrading';
 }
 
-// node: the container; note: optional line shown at the bottom (in progress, errors)
+// node: the container; note: optional line shown at the bottom (in progress, errors).
+// Versions, errors and messages come from the feed and apk/opkg output: always
+// pass them inside an array, so LuCI adds them as text and not as HTML
 function renderUpgrade(node, u, note, busy) {
 	var result;
 	if (!u.checked)
 		result = '-';
 	else if (u.error)
-		result = E('span', { 'style': 'color:red' }, u.error);
+		result = E('span', { 'style': 'color:red' }, [ u.error ]);
 	else if (u.latest == u.current)
 		result = _('Up to date');
 	else
 		result = E('strong', {}, _('New version available'));
 
 	var rows = [
-		[ _('Installed version'), u.current || '-' ],
-		[ _('Latest version'), u.latest || '-' ],
+		[ _('Installed version'), [ u.current || '-' ] ],
+		[ _('Latest version'), [ u.latest || '-' ] ],
 		[ _('Last checked'), E([], [ fmtTime(u.checked), ' · ', result ]) ]
 	];
 	if (u.state == 'done' || u.state == 'failed')
 		rows.push([ _('Last update'), E('span', { 'style': u.state == 'failed' ? 'color:red' : '' },
-			'%s · %s'.format(fmtTime(u.finished), u.message || '')) ]);
+			[ '%s · %s'.format(fmtTime(u.finished), u.message || '') ]) ]);
 
 	var refreshBtn = E('button', {
 		'class': 'cbi-button cbi-button-neutral',
@@ -260,7 +270,7 @@ function renderUpgrade(node, u, note, busy) {
 			]);
 		})),
 		E('div', { 'class': 'right' }, [ refreshBtn, ' ', upgradeBtn ]),
-		note ? E('p', {}, E('em', {}, note)) : ''
+		note ? E('p', {}, E('em', {}, [ note ])) : ''
 	]);
 }
 
@@ -281,7 +291,7 @@ function checkUpgrade(node) {
 
 function confirmUpgrade(node, u) {
 	ui.showModal(_('Update KM VPN'), [
-		E('p', {}, _('Install version %s (now %s)?').format(u.latest, u.current || '-')),
+		E('p', {}, [ _('Install version %s (now %s)?').format(u.latest, u.current || '-') ]),
 		E('p', {}, E('strong', {}, _('The VPN disconnects for a few seconds while the new version is installed.'))),
 		E('div', { 'class': 'right' }, [
 			E('button', { 'class': 'cbi-button cbi-button-neutral', 'click': ui.hideModal }, _('Cancel')),
@@ -614,7 +624,7 @@ return view.extend({
 		o.password = true;
 
 		o = fs_.option(form.Flag, 'auto_upgrade', _('Automatic update'),
-			_('Every day at the time below, install a new version if there is one. <strong>The VPN disconnects for a few seconds while updating.</strong> If the update fails, the installed version stays and it tries again the next day.'));
+			_('Every day at the time below, install a new version if there is one. <strong>The VPN disconnects for a few seconds while updating.</strong> If the update fails, the VPN is started again and it tries again the next day.'));
 
 		o = fs_.option(form.Value, 'upgrade_time', _('Update time'),
 			_('HH:MM, in the router\'s time zone (System → System → Timezone).'));
