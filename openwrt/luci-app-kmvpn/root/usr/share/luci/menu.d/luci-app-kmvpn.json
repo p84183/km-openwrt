@@ -7,8 +7,7 @@
 			"path": "kmvpn/settings"
 		},
 		"depends": {
-			"acl": [ "luci-app-kmvpn" ],
-			"uci": { "kmvpn": true }
+			"acl": [ "luci-app-kmvpn" ]
 		}
 	}
 }

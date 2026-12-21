@@ -26,6 +26,12 @@
 				],
 				"/tmp/run/kmvpn/upgrade-check.json": [
 					"read"
+				],
+				"/var/run/kmvpn-setup.json": [
+					"read"
+				],
+				"/tmp/run/kmvpn-setup.json": [
+					"read"
 				]
 			},
 			"uci": [
@@ -52,11 +58,26 @@
 				],
 				"/usr/sbin/kmvpn-upgrade start": [
 					"exec"
+				],
+				"/usr/libexec/kmvpn-setup info": [
+					"exec"
+				],
+				"/usr/libexec/kmvpn-setup prepare": [
+					"exec"
+				],
+				"/usr/libexec/kmvpn-setup start": [
+					"exec"
+				],
+				"/tmp/kmvpn-setup/*": [
+					"write"
 				]
 			},
 			"uci": [
 				"kmvpn",
 				"kmvpn_feed"
+			],
+			"cgi-io": [
+				"upload"
 			]
 		}
 	}

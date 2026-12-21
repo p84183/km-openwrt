@@ -1,0 +1,247 @@
+#!/bin/sh
+# First install of kmvpn from LuCI: luci-app-kmvpn is one small package for
+# every router; it installs the kmvpn package that fits this CPU.
+# The browser downloads the files from the feed (the router has no client
+# that can send the token, see DECISIONS D6b) and uploads them to $DIR; this
+# script checks and installs them. Same checks as kmvpn-upgrade, with the
+# public keys shipped in this package.
+#   kmvpn-setup info      {"installed","arch","pm"}: what to download
+#   kmvpn-setup prepare   empty $DIR and create /etc/config/kmvpn_feed
+#   kmvpn-setup start     install what is in $DIR in the background
+# Result in /var/run/kmvpn-setup.json: state (idle|installing|done|failed), message.
+
+DIR=/tmp/kmvpn-setup
+STATE=/var/run/kmvpn-setup.json
+LOG=/var/run/kmvpn-setup.log
+PIDFILE=/var/run/kmvpn-setup.pid
+LOCKFILE=/var/lock/kmvpn-setup.lock
+KEYS=/usr/share/kmvpn-setup/keys
+APK_KEY=/etc/apk/keys/km-openwrt.pem
+GRACE=60
+
+. /usr/share/libubox/jshn.sh
+
+die() { echo "kmvpn-setup: $*" >&2; exit 1; }
+now() { date +%s; }
+
+# feed directory label for this CPU, the same names as build.sh
+feed_arch() {
+	local a
+	a=$(. /etc/openwrt_release 2>/dev/null; echo "$DISTRIB_ARCH")
+	case "$a" in
+	mipsel_*) echo mipsel ;;
+	mips_*) echo mips ;;
+	aarch64_*) echo aarch64 ;;
+	x86_64) echo x86_64 ;;
+	i386_*) echo i386 ;;
+	arm_fa526*) return 1 ;;   # ARMv4: Go needs ARMv5 or newer
+	arm_cortex-a*) echo armv7 ;;
+	arm_arm926ej-s* | arm_xscale* | arm_arm1176jzf-s* | arm_mpcore*) echo armv5 ;;
+	*) return 1 ;;
+	esac
+}
+
+pkg_manager() {
+	if command -v apk >/dev/null 2>&1; then echo apk; else echo opkg; fi
+}
+
+save_state() { # state message
+	json_init
+	json_add_string state "$1"
+	json_add_string message "$2"
+	json_add_int time "$(now)"
+	mkdir -p "${STATE%/*}"
+	json_dump > "$STATE.$$" && mv "$STATE.$$" "$STATE"
+}
+
+load_state() {
+	S_state=idle S_time=0
+	[ -s "$STATE" ] || return 0
+	json_load "$(cat "$STATE")" 2>/dev/null || return 0
+	json_get_var S_state state
+	json_get_var S_time time
+}
+
+# same locks as kmvpn-upgrade: $LOCKFILE for the install, $LOCKFILE.start
+# around "prepare" and "start", so two browser tabs cannot clear each
+# other's upload or both launch an install
+if command -v flock >/dev/null 2>&1; then
+	take_lock() { # file fd
+		mkdir -p "${1%/*}"
+		eval "exec $2>>\"\$1\""
+		flock -n "$2"
+	}
+	release_lock() { eval "exec $2>&-"; }
+	lock_busy() { ! (flock -n 8) 8>>"$1"; }
+else
+	take_lock() { # file
+		if ! mkdir "$1.d" 2>/dev/null; then
+			lock_busy "$1" && return 1
+			break_stale_lock "$1" || return 1
+			mkdir "$1.d" 2>/dev/null || return 1
+		fi
+		echo $$ > "$1.d/pid"
+	}
+	break_stale_lock() {
+		mkdir "$1.gc" 2>/dev/null || return 1
+		# re-check under the guard: someone may have taken it meanwhile
+		if lock_busy "$1"; then
+			rmdir "$1.gc"
+			return 1
+		fi
+		rm -rf "$1.d"
+		rmdir "$1.gc"
+	}
+	release_lock() { rm -rf "$1.d"; }
+	lock_busy() {
+		local pid
+		[ -d "$1.d" ] || return 1
+		pid=$(cat "$1.d/pid" 2>/dev/null)
+		# no pid yet: someone is between mkdir and writing it
+		[ -z "$pid" ] || kill -0 "$pid" 2>/dev/null
+	}
+fi
+
+# an install is running, or was launched and has not locked yet
+busy() {
+	lock_busy "$LOCKFILE" && return 0
+	load_state
+	[ "$S_state" = installing ] && [ $(($(now) - ${S_time:-0})) -le $GRACE ]
+}
+
+# sha256 of every uploaded file must match files.txt
+check_sums() {
+	local f name want
+	[ -s "$DIR/files.txt" ] || { echo "沒有收到 files.txt"; return 1; }
+	for f in "$DIR"/*; do
+		name=${f##*/}
+		[ "$name" = files.txt ] && continue
+		want=$(awk -v n="$name" '$2 == n { print $1; exit }' "$DIR/files.txt")
+		[ -n "$want" ] && [ "$want" = "$(sha256sum "$f" | cut -d' ' -f1)" ] || {
+			echo "$name 的 checksum 跟 files.txt 不符"
+			return 1
+		}
+	done
+}
+
+install_apk() {
+	local f
+	set -- "$DIR"/kmvpn-*.apk
+	[ -f "$1" ] && [ $# = 1 ] || { echo "沒有收到 kmvpn 套件"; return 1; }
+	for f in "$DIR"/luci-app-kmvpn-*.apk; do
+		[ -f "$f" ] && set -- "$@" "$f"
+	done
+	# apk checks each package's signature against /etc/apk/keys; the kmvpn
+	# package then installs the same key there
+	if [ ! -f "$APK_KEY" ]; then
+		[ -f "$KEYS/km-openwrt.pem" ] || { echo "這個 luci-app-kmvpn 沒有簽章公鑰，請改用手動安裝"; return 1; }
+		mkdir -p "${APK_KEY%/*}"
+		cp "$KEYS/km-openwrt.pem" "$APK_KEY"
+	fi
+	# kmvpn needs kmod-tun and ca-bundle from the OpenWrt repositories
+	apk update >/dev/null 2>&1
+	apk add "$@"
+}
+
+install_opkg() {
+	local f name want
+	[ -f "$DIR/Packages" ] && [ -f "$DIR/Packages.sig" ] || { echo "沒有收到 Packages 索引"; return 1; }
+	# .ipk files carry no signature: check the signed index, then that every
+	# package matches the checksum in it
+	usign -V -q -m "$DIR/Packages" -x "$DIR/Packages.sig" -P "$KEYS" || {
+		echo "Packages 簽章驗證失敗"
+		return 1
+	}
+	set --
+	for f in "$DIR"/kmvpn_*.ipk "$DIR"/luci-app-kmvpn_*.ipk; do
+		[ -f "$f" ] || continue
+		name=${f##*/}
+		want=$(awk -v n="$name" '$1 == "Filename:" { hit = ($2 == n) } hit && $1 == "SHA256sum:" { print $2; exit }' "$DIR/Packages")
+		[ -n "$want" ] && [ "$want" = "$(sha256sum "$f" | cut -d' ' -f1)" ] || { echo "$name 的 checksum 跟簽章過的 Packages 不符"; return 1; }
+		set -- "$@" "$f"
+	done
+	case " $* " in *"/kmvpn_"*) ;; *) echo "沒有收到 kmvpn 套件"; return 1 ;; esac
+	# package lists are in RAM: fetch them when a dependency is missing
+	if ! opkg status kmod-tun 2>/dev/null | grep -q '^Status:.* installed' \
+		|| ! opkg status ca-bundle 2>/dev/null | grep -q '^Status:.* installed'; then
+		opkg update >/dev/null 2>&1
+	fi
+	opkg install "$@"
+}
+
+run() {
+	local rc
+	take_lock "$LOCKFILE" 9 || exit 1
+	save_state installing "安裝中"
+	: > "$LOG"
+	{
+		if check_sums; then
+			if [ "$(pkg_manager)" = apk ]; then install_apk; else install_opkg; fi
+		else
+			false
+		fi
+		echo $? > "$LOG.rc"
+	} 9>&- 2>&1 | tee -a "$LOG" | logger -t kmvpn-setup
+	rc=$(cat "$LOG.rc" 2>/dev/null || echo 1)
+	if [ "$rc" = 0 ] && [ -x /usr/bin/kmvpn ] && /usr/bin/kmvpn version >/dev/null 2>&1; then
+		save_state done "已安裝 kmvpn $(/usr/bin/kmvpn version)"
+		rm -rf "$DIR"
+	elif [ "$rc" = 0 ] && [ -x /usr/bin/kmvpn ]; then
+		save_state failed "kmvpn 裝好了但無法執行（CPU 架構不符？$(. /etc/openwrt_release 2>/dev/null; echo "$DISTRIB_ARCH")）"
+	else
+		save_state failed "安裝失敗：$(grep -v '^$' "$LOG" | tail -n 1)"
+	fi
+	release_lock "$LOCKFILE" 9
+}
+
+case "$1" in
+info)
+	json_init
+	json_add_boolean installed "$([ -x /usr/bin/kmvpn ] && echo 1 || echo 0)"
+	json_add_string arch "$(feed_arch)"
+	json_add_string distrib_arch "$(. /etc/openwrt_release 2>/dev/null; echo "$DISTRIB_ARCH")"
+	json_add_string pm "$(pkg_manager)"
+	json_dump
+	;;
+prepare)
+	take_lock "$LOCKFILE.start" 7 || die "已經在安裝中"
+	busy && die "已經在安裝中"
+	feed_arch >/dev/null || die "不支援這台路由器的 CPU（$(. /etc/openwrt_release 2>/dev/null; echo "$DISTRIB_ARCH")）"
+	rm -rf "$DIR"
+	mkdir -p "$DIR"
+	chmod 700 "$DIR"
+	# the token goes here, so kmvpn-upgrade can use it later; the kmvpn
+	# package keeps this file (conffile) and adds its comments as a copy
+	[ -f /etc/config/kmvpn_feed ] || touch /etc/config/kmvpn_feed
+	uci -q get kmvpn_feed.feed >/dev/null || {
+		uci -q set kmvpn_feed.feed=feed
+		uci -q commit kmvpn_feed
+	}
+	save_state idle ""
+	release_lock "$LOCKFILE.start" 7
+	echo ok
+	;;
+start)
+	# held until this script exits, i.e. until the install is launched
+	take_lock "$LOCKFILE.start" 7 || die "已經在安裝中"
+	busy && die "已經在安裝中"
+	save_state installing "準備中"
+	if command -v start-stop-daemon >/dev/null 2>&1; then
+		start-stop-daemon -S -b -m -p "$PIDFILE" -x /usr/libexec/kmvpn-setup -- run 7>&-
+	else
+		/usr/libexec/kmvpn-setup run </dev/null >/dev/null 2>&1 7>&- &
+	fi || {
+		save_state failed "無法在背景啟動安裝"
+		die "無法在背景啟動安裝"
+	}
+	release_lock "$LOCKFILE.start" 7
+	echo started
+	;;
+run)
+	run
+	;;
+*)
+	sed -n '2,13s/^# \{0,1\}//p' "$0"
+	exit 2
+	;;
+esac

@@ -46,6 +46,10 @@ gh secret set APK_SIGN_KEY -R p84183/km-openwrt < ~/.km-openwrt-keys/km-openwrt.
 
 25.12 以後用 `.apk`，24.10 以前（含 GL.iNet 原廠韌體）用 `.ipk`。
 
+**只裝 LuCI 套件**（所有架構同一個檔）：裝好 `luci-app-kmvpn` 後打開「服務 → KM VPN」，填更新來源的 token 按「安裝」，頁面會依路由器的 CPU 從 feed 下載對應的 kmvpn 並安裝（瀏覽器下載、路由器驗簽章，見 [DECISIONS D6b](docs/DECISIONS.md)）。25.12 第一次安裝 `luci-app-kmvpn-*.apk` 時一樣要先放公鑰或用 `--allow-untrusted`（見下）。路由器本身也要能上網：缺 `kmod-tun`、`ca-bundle` 時會從 OpenWrt 官方來源下載。
+
+也可以兩個套件一起手動安裝：
+
 OpenWrt 25.12+：路由器預設只信任官方金鑰，第一次要把 `km-openwrt.pem` 放進 `/etc/apk/keys/`，否則會出現 `UNTRUSTED signature`。之後升級（包括 LuCI 的 System → Software 上傳）不用再處理。也可以第一次用 `apk add --allow-untrusted`，套件裝完會帶入公鑰；但這樣 apk 不會發現檔案被竄改，只建議測試時用。不用 SSH 的做法見 [TESTING.md](docs/TESTING.md) C 段。
 
 ```bash

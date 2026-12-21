@@ -515,3 +515,96 @@ msgstr "5 分鐘還沒完成。請稍後重新整理頁面，或查看系統記�
 #: htdocs/luci-static/resources/view/kmvpn/settings.js
 msgid "The update source has an older version"
 msgstr "更新來源的版本比目前舊"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "%s does not match its checksum"
+msgstr "%s 的 checksum 不符"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Downloading %s (%d/%d)…"
+msgstr "下載 %s（%d/%d）…"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Empty = the default private source (GitHub p84183/km-openwrt-feed)."
+msgstr "留空 = 預設的私有來源（GitHub p84183/km-openwrt-feed）。"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Install"
+msgstr "安裝"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Install KM VPN"
+msgstr "安裝 KM VPN"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Installation failed"
+msgstr "安裝失敗"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Installed, reloading…"
+msgstr "安裝完成，重新整理中…"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Installing…"
+msgstr "安裝中…"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Installing… this takes up to a minute."
+msgstr "安裝中…最多約一分鐘。"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "KM VPN itself is not installed yet. This page downloads the version for this router and installs it; the VPN can be set up after that. Downloading uses this computer's internet connection."
+msgstr "還沒安裝 KM VPN 主程式。這個頁面會下載適合這台路由器的版本並安裝，裝好後才能設定 VPN。下載用的是這台電腦的網路。"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Not supported: %s"
+msgstr "不支援：%s"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Preparing…"
+msgstr "準備中…"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Read-only token of the update source. It is saved on the router for later updates."
+msgstr "更新來源的唯讀 token，會存在路由器上，之後更新也會用到。"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Reading the file list…"
+msgstr "讀取檔案清單…"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Router CPU"
+msgstr "路由器 CPU"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Still not finished after 5 minutes. Reload the page later, or check the system log (logread -e kmvpn-setup)."
+msgstr "5 分鐘後仍未完成。請稍後重新整理頁面，或查看系統日誌（logread -e kmvpn-setup）。"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "The browser cannot reach the update source (%s). Check the URL and this computer's internet connection."
+msgstr "瀏覽器連不到更新來源（%s）。請檢查網址和這台電腦的網路。"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "The update source has no kmvpn package for this router."
+msgstr "更新來源沒有適合這台路由器的 kmvpn 套件。"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Upload to the router failed: %s"
+msgstr "上傳到路由器失敗：%s"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "a private source needs a token"
+msgstr "私有來源需要 token"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "the token is invalid or expired"
+msgstr "token 無效或已過期"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "wrong URL, or the token cannot read this repository"
+msgstr "網址錯誤，或 token 沒有這個 repo 的讀取權限"
+
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "With a token the URL must start with https://, otherwise the token would be sent unencrypted."
+msgstr "有填 token 時網址必須是 https:// 開頭，否則 token 會以明文送出。"
