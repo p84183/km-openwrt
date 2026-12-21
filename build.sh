@@ -78,8 +78,8 @@ done
 # luci-app-kmvpn installs kmvpn itself when it is missing (kmvpn-setup), so it
 # does not depend on it and carries the public keys that check the download.
 # With FEED_TOKEN_FILE set it also carries the private feed's read-only token
-# (its postinst puts it in /etc/config/kmvpn_feed), so installing the LuCI
-# package alone is enough: the setup page opens with the token filled in.
+# as the default (never shown or written to the config; the token field is
+# left empty to use it), so installing the LuCI package alone is enough.
 # That makes the LuCI package itself a secret; CI only embeds it on tag
 # builds (secret FEED_TOKEN, see docs/FEED.md).
 rm -rf dist/luci-keys && mkdir -p dist/luci-keys/usr/share/kmvpn-setup/keys

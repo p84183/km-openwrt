@@ -68,9 +68,11 @@ ipk/<架構>/kmvpn_*.ipk、luci-app-kmvpn_*.ipk、files.txt
    gh secret set FEED_TOKEN -R p84183/km-openwrt < ~/.km-openwrt-keys/feed-token
    ```
 
-   推 `v*` tag 時 CI 把它包進 `luci-app-kmvpn`（`/usr/share/kmvpn-setup/feed-token`），postinst 再寫進 `/etc/config/kmvpn_feed`，所以只裝 LuCI 套件、打開頁面按「安裝」就好。代價是這個套件等同密鑰：拿到套件的人能抽出 token 下載 feed 的 binary，不要把 Release／feed 的 LuCI 套件外流。PR 和 main 的建置不包 token；tag 建置缺 `FEED_TOKEN` secret 時 CI 直接失敗，不發沒有 token 的版本。本機建置要內建就設 `FEED_TOKEN_FILE=<token 檔路徑>`。
+   推 `v*` tag 時 CI 把它包進 `luci-app-kmvpn`（`/usr/share/kmvpn-setup/feed-token`），所以只裝 LuCI 套件、打開頁面按「安裝」就好。內建 token 不寫進設定檔、也不顯示在頁面上：token 欄留空時頁面才向路由器要它來下載，之後 `kmvpn-upgrade` 在設定 token 為空時也用它。代價是這個套件等同密鑰：拿到套件的人能抽出 token 下載 feed 的 binary，不要把 Release／feed 的 LuCI 套件外流。PR 和 main 的建置不包 token；tag 建置缺 `FEED_TOKEN` secret 時 CI 直接失敗，不發沒有 token 的版本。本機建置要內建就設 `FEED_TOKEN_FILE=<token 檔路徑>`。
 
-   **換 token**：產生新 token → 更新 `FEED_TOKEN` secret → 在舊 token 到期／撤銷前推新 tag。路由器更新到新版 LuCI 套件時 postinst 會把新 token 寫進設定（只限預設 feed 網址；自訂網址保留手動填的 token）。token 若已洩漏或過期、路由器更新不了，在 LuCI 進階設定手動貼新 token 即可，不用重裝。
+   **內建只是預設，網址和 token 都能改**：安裝頁面和進階設定的「更新來源」照樣能填自訂 repo 網址和自己的 token，手動填的 token 存在設定檔裡，不會被套件升級覆寫。token 留空且網址是預設來源時用內建的；自訂網址用填的那個 token，公開來源留空即可。
+
+   **換 token**：產生新 token → 更新 `FEED_TOKEN` secret → 在舊 token 到期／撤銷前推新 tag。路由器更新到新版 LuCI 套件後，內建 token 就換成新的（手動填的不動）。token 若已洩漏或過期、路由器更新不了，在 LuCI 進階設定手動貼新 token 即可，不用重裝。
 
 5. 推下一個 `v*` tag。沒設 `FEED_DEPLOY_KEY` 時 CI 只警告不推 feed；設了但缺簽章金鑰時 CI 失敗。
 

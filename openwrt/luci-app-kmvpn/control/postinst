@@ -7,17 +7,6 @@ uci -q get luci.languages.zh_tw >/dev/null || {
 	uci -q set luci.languages.zh_tw='正體中文 (Traditional Chinese)'
 	uci -q commit luci
 }
-# A build with FEED_TOKEN_FILE carries the private feed's read-only token:
-# put it in the feed config, so the setup page opens with it filled in and
-# kmvpn-upgrade uses it later. Only for the default feed (url empty): a
-# custom source keeps the token typed for it. Running this on every upgrade
-# is also how a rotated token reaches the router.
-if [ -s /usr/share/kmvpn-setup/feed-token ] && [ -z "$(uci -q get kmvpn_feed.feed.url)" ]; then
-	[ -f /etc/config/kmvpn_feed ] || touch /etc/config/kmvpn_feed
-	uci -q get kmvpn_feed.feed >/dev/null || uci -q set kmvpn_feed.feed=feed
-	uci -q set kmvpn_feed.feed.token="$(cat /usr/share/kmvpn-setup/feed-token)"
-	uci -q commit kmvpn_feed
-fi
 rm -rf /tmp/luci-indexcache* /tmp/luci-modulecache
 /etc/init.d/rpcd restart 2>/dev/null
 exit 0
