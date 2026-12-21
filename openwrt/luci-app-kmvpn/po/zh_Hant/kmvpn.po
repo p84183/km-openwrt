@@ -516,6 +516,7 @@ msgstr "5 分鐘還沒完成。請稍後重新整理頁面，或查看系統記�
 msgid "The update source has an older version"
 msgstr "更新來源的版本比目前舊"
 
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
 msgid "%s does not match its checksum"
 msgstr "%s 的 checksum 不符"
 
@@ -602,3 +603,8 @@ msgstr "token 無效或已過期"
 #: htdocs/luci-static/resources/view/kmvpn/settings.js
 msgid "wrong URL, or the token cannot read this repository"
 msgstr "網址錯誤，或 token 沒有這個 repo 的讀取權限"
+
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "With a token the URL must start with https://, otherwise the token would be sent unencrypted."
+msgstr "有填 token 時網址必須是 https:// 開頭，否則 token 會以明文送出。"

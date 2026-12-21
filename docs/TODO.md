@@ -8,7 +8,7 @@
 2. [ ] 建立 feed：使用者自己建 `p84183/km-openwrt-feed`，設定 secret `OPKG_SIGN_KEY`、`FEED_DEPLOY_KEY`（步驟見 FEED.md；尚未確認是否已完成）。
    - 2026-12-21：已建好並設定，用暫時分支驗證發佈、checksum、簽章都通過。feed repo 的預設分支要由使用者改回 `main`、刪掉 `verify` 分支。
    - LuCI 更新介面（自動檢查、刷新／更新按鈕、自動更新排程，見 D6）做好後，要在路由器上實測一次更新與自動更新。
-   - 只裝 LuCI 套件、由頁面下載 kmvpn（D6b）要在 24.10 和 25.12 各實測一次：瀏覽器能否跨來源下載 GitHub API（只在本機模擬過）、25.12 先放進 `/etc/apk/keys/` 的公鑰會不會跟 kmvpn 套件的同一個檔案衝突、`/etc/config/kmvpn_feed` 先存在時 opkg／apk 是否保留 token。
+   - 只裝 LuCI 套件、由頁面下載 kmvpn（D6b）要在 24.10 和 25.12 各實測一次：瀏覽器能否跨來源下載 GitHub API（只在本機模擬過）、25.12 先放進 `/etc/apk/keys/` 的公鑰會不會跟 kmvpn 套件的同一個檔案衝突、`/etc/config/kmvpn_feed` 先存在時 opkg／apk 是否保留 token、裝完 LuCI 套件重啟 rpcd 後頁面會不會自動重新整理（不會的話考慮 postinst 改 `rpcd reload`，PR 21 的更新也一樣）。
 3. [ ] 發新版本：使用者決定時機，tag 在使用者的 Mac 上推（cloud 不能推 tag）。
 4. [ ] **實體路由器長時間測試**：UZ801 已測過區網 NAT、kill switch、NTP 直連、DNS 分流、IPv6 阻擋、開關機阻擋、清單更新、強制區網 DNS。穩定度只跑了兩天，目標連續 3–5 天。也建議再測一台 MT7981（如 GL.iNet MT3000）。
    - 12-17（香港，不斷線）：7 小時 41 分，0 次斷線，記憶體 11–14 MB 持平。

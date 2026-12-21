@@ -62,27 +62,49 @@ load_state() {
 	json_get_var S_time time
 }
 
+# same locks as kmvpn-upgrade: $LOCKFILE for the install, $LOCKFILE.start
+# around "prepare" and "start", so two browser tabs cannot clear each
+# other's upload or both launch an install
 if command -v flock >/dev/null 2>&1; then
-	take_lock() { exec 9>>"$LOCKFILE"; flock -n 9; }
-	lock_busy() { ! (flock -n 8) 8>>"$LOCKFILE"; }
-else
-	take_lock() {
-		mkdir "$LOCKFILE.d" 2>/dev/null && { echo $$ > "$LOCKFILE.d/pid"; return 0; }
-		lock_busy && return 1
-		rm -rf "$LOCKFILE.d"
-		mkdir "$LOCKFILE.d" 2>/dev/null && echo $$ > "$LOCKFILE.d/pid"
+	take_lock() { # file fd
+		mkdir -p "${1%/*}"
+		eval "exec $2>>\"\$1\""
+		flock -n "$2"
 	}
+	release_lock() { eval "exec $2>&-"; }
+	lock_busy() { ! (flock -n 8) 8>>"$1"; }
+else
+	take_lock() { # file
+		if ! mkdir "$1.d" 2>/dev/null; then
+			lock_busy "$1" && return 1
+			break_stale_lock "$1" || return 1
+			mkdir "$1.d" 2>/dev/null || return 1
+		fi
+		echo $$ > "$1.d/pid"
+	}
+	break_stale_lock() {
+		mkdir "$1.gc" 2>/dev/null || return 1
+		# re-check under the guard: someone may have taken it meanwhile
+		if lock_busy "$1"; then
+			rmdir "$1.gc"
+			return 1
+		fi
+		rm -rf "$1.d"
+		rmdir "$1.gc"
+	}
+	release_lock() { rm -rf "$1.d"; }
 	lock_busy() {
 		local pid
-		[ -d "$LOCKFILE.d" ] || return 1
-		pid=$(cat "$LOCKFILE.d/pid" 2>/dev/null)
+		[ -d "$1.d" ] || return 1
+		pid=$(cat "$1.d/pid" 2>/dev/null)
+		# no pid yet: someone is between mkdir and writing it
 		[ -z "$pid" ] || kill -0 "$pid" 2>/dev/null
 	}
 fi
 
 # an install is running, or was launched and has not locked yet
 busy() {
-	lock_busy && return 0
+	lock_busy "$LOCKFILE" && return 0
 	load_state
 	[ "$S_state" = installing ] && [ $(($(now) - ${S_time:-0})) -le $GRACE ]
 }
@@ -103,13 +125,12 @@ check_sums() {
 }
 
 install_apk() {
-	local kmvpn luci
+	local f
 	set -- "$DIR"/kmvpn-*.apk
 	[ -f "$1" ] && [ $# = 1 ] || { echo "沒有收到 kmvpn 套件"; return 1; }
-	kmvpn=$1
-	set -- "$DIR"/luci-app-kmvpn-*.apk
-	luci=
-	[ -f "$1" ] && luci=$1
+	for f in "$DIR"/luci-app-kmvpn-*.apk; do
+		[ -f "$f" ] && set -- "$@" "$f"
+	done
 	# apk checks each package's signature against /etc/apk/keys; the kmvpn
 	# package then installs the same key there
 	if [ ! -f "$APK_KEY" ]; then
@@ -119,7 +140,7 @@ install_apk() {
 	fi
 	# kmvpn needs kmod-tun and ca-bundle from the OpenWrt repositories
 	apk update >/dev/null 2>&1
-	apk add "$kmvpn" $luci
+	apk add "$@"
 }
 
 install_opkg() {
@@ -150,7 +171,7 @@ install_opkg() {
 
 run() {
 	local rc
-	take_lock || exit 1
+	take_lock "$LOCKFILE" 9 || exit 1
 	save_state installing "安裝中"
 	: > "$LOG"
 	{
@@ -165,9 +186,12 @@ run() {
 	if [ "$rc" = 0 ] && [ -x /usr/bin/kmvpn ] && /usr/bin/kmvpn version >/dev/null 2>&1; then
 		save_state done "已安裝 kmvpn $(/usr/bin/kmvpn version)"
 		rm -rf "$DIR"
+	elif [ "$rc" = 0 ] && [ -x /usr/bin/kmvpn ]; then
+		save_state failed "kmvpn 裝好了但無法執行（CPU 架構不符？$(. /etc/openwrt_release 2>/dev/null; echo "$DISTRIB_ARCH")）"
 	else
 		save_state failed "安裝失敗：$(grep -v '^$' "$LOG" | tail -n 1)"
 	fi
+	release_lock "$LOCKFILE" 9
 }
 
 case "$1" in
@@ -180,6 +204,7 @@ info)
 	json_dump
 	;;
 prepare)
+	take_lock "$LOCKFILE.start" 7 || die "已經在安裝中"
 	busy && die "已經在安裝中"
 	feed_arch >/dev/null || die "不支援這台路由器的 CPU（$(. /etc/openwrt_release 2>/dev/null; echo "$DISTRIB_ARCH")）"
 	rm -rf "$DIR"
@@ -193,19 +218,23 @@ prepare)
 		uci -q commit kmvpn_feed
 	}
 	save_state idle ""
+	release_lock "$LOCKFILE.start" 7
 	echo ok
 	;;
 start)
+	# held until this script exits, i.e. until the install is launched
+	take_lock "$LOCKFILE.start" 7 || die "已經在安裝中"
 	busy && die "已經在安裝中"
 	save_state installing "準備中"
 	if command -v start-stop-daemon >/dev/null 2>&1; then
-		start-stop-daemon -S -b -m -p "$PIDFILE" -x /usr/libexec/kmvpn-setup -- run
+		start-stop-daemon -S -b -m -p "$PIDFILE" -x /usr/libexec/kmvpn-setup -- run 7>&-
 	else
-		/usr/libexec/kmvpn-setup run </dev/null >/dev/null 2>&1 &
+		/usr/libexec/kmvpn-setup run </dev/null >/dev/null 2>&1 7>&- &
 	fi || {
 		save_state failed "無法在背景啟動安裝"
 		die "無法在背景啟動安裝"
 	}
+	release_lock "$LOCKFILE.start" 7
 	echo started
 	;;
 run)

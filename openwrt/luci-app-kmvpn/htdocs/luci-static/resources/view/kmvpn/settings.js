@@ -447,14 +447,21 @@ function uploadBlob(path, blob) {
 	});
 }
 
+// info.input holds what is typed (first the values saved in kmvpn_feed),
+// so redrawing for progress or after an error keeps it
 function renderSetup(node, info, note, busy) {
-	var tokenInput = E('input', { 'type': 'password', 'class': 'cbi-input-password', 'id': 'kmvpn-setup-token', 'autocomplete': 'off' }),
-	    urlInput = E('input', { 'type': 'text', 'class': 'cbi-input-text', 'id': 'kmvpn-setup-url', 'placeholder': FEED_DEFAULT });
+	var input = info.input || (info.input = { token: '', url: '' });
+	var tokenInput = E('input', { 'type': 'password', 'class': 'cbi-input-password', 'id': 'kmvpn-setup-token', 'autocomplete': 'off',
+		'value': input.token, 'disabled': busy ? '' : null,
+		'input': function(ev) { input.token = ev.target.value; } });
+	var urlInput = E('input', { 'type': 'text', 'class': 'cbi-input-text', 'id': 'kmvpn-setup-url', 'placeholder': FEED_DEFAULT,
+		'value': input.url, 'disabled': busy ? '' : null,
+		'input': function(ev) { input.url = ev.target.value; } });
 	var btn = E('button', {
 		'class': 'cbi-button cbi-button-apply',
 		'disabled': (busy || !info.arch) ? '' : null,
 		'click': ui.createHandlerFn(null, function() {
-			return runSetup(node, info, tokenInput.value.trim(), urlInput.value.trim());
+			return runSetup(node, info, input.token.trim(), input.url.trim());
 		})
 	}, _('Install'));
 
@@ -481,6 +488,12 @@ function runSetup(node, info, token, url) {
 	var base = url || FEED_DEFAULT,
 	    dir = (info.pm == 'apk' ? 'apk/' : 'ipk/') + info.arch;
 	var say = function(msg) { renderSetup(node, info, msg, true); };
+
+	// the token goes in a header: never over plain HTTP
+	if (token && !/^https:\/\//.test(base)) {
+		renderSetup(node, info, _('With a token the URL must start with https://, otherwise the token would be sent unencrypted.'));
+		return Promise.resolve();
+	}
 
 	say(_('Preparing…'));
 	return execOK([ 'prepare' ]).then(function() {
@@ -655,8 +668,16 @@ return view.extend({
 	load: function() {
 		return readSetupInfo().then(function(info) {
 			// kmvpn not installed: only the installer
-			if (info && !info.installed)
-				return { setup: info };
+			if (info && !info.installed) {
+				// the feed URL and token may be saved from an earlier install
+				return L.resolveDefault(uci.load('kmvpn_feed'), null).then(function() {
+					info.input = {
+						token: uci.get('kmvpn_feed', 'feed', 'token') || '',
+						url: uci.get('kmvpn_feed', 'feed', 'url') || ''
+					};
+					return { setup: info };
+				});
+			}
 			return Promise.all([
 				readLines(),
 				readStatus(),
