@@ -56,10 +56,21 @@ ipk/<架構>/kmvpn_*.ipk、luci-app-kmvpn_*.ipk、files.txt
    rm /tmp/feed-deploy /tmp/feed-deploy.pub
    ```
 
-4. **產生路由器用的唯讀 token**：到 GitHub → Settings → Developer settings → Personal access tokens → **Fine-grained tokens** → Generate new token：
+4. **產生內建用的唯讀 token**：到 GitHub → Settings → Developer settings → Personal access tokens → **Fine-grained tokens** → Generate new token：
    - Repository access：Only select repositories → 只選 `km-openwrt-feed`
    - Permissions → Repository permissions → **Contents: Read-only**（其他都不用）
-   - Expiration：自訂，到期後換新的
+   - Expiration：自訂（最長一年），到期前要換新的（見下）
+   - 這把專門給內建用，跟手動貼的 token 分開；不要把 token 貼到聊天、issue 或 commit 裡。
+
+   存成 km-openwrt 的 Actions secret（在自己電腦上執行，token 從檔案讀，不進 shell history）：
+
+   ```bash
+   gh secret set FEED_TOKEN -R p84183/km-openwrt < ~/.km-openwrt-keys/feed-token
+   ```
+
+   推 `v*` tag 時 CI 把它包進 `luci-app-kmvpn`（`/usr/share/kmvpn-setup/feed-token`），postinst 再寫進 `/etc/config/kmvpn_feed`，所以只裝 LuCI 套件、打開頁面按「安裝」就好。代價是這個套件等同密鑰：拿到套件的人能抽出 token 下載 feed 的 binary，不要把 Release／feed 的 LuCI 套件外流。PR 和 main 的建置不包 token；tag 建置缺 `FEED_TOKEN` secret 時 CI 直接失敗，不發沒有 token 的版本。本機建置要內建就設 `FEED_TOKEN_FILE=<token 檔路徑>`。
+
+   **換 token**：產生新 token → 更新 `FEED_TOKEN` secret → 在舊 token 到期／撤銷前推新 tag。路由器更新到新版 LuCI 套件時 postinst 會把新 token 寫進設定（只限預設 feed 網址；自訂網址保留手動填的 token）。token 若已洩漏或過期、路由器更新不了，在 LuCI 進階設定手動貼新 token 即可，不用重裝。
 
 5. 推下一個 `v*` tag。沒設 `FEED_DEPLOY_KEY` 時 CI 只警告不推 feed；設了但缺簽章金鑰時 CI 失敗。
 

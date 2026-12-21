@@ -76,10 +76,21 @@ for po in openwrt/luci-app-kmvpn/po/*/kmvpn.po; do
 done
 
 # luci-app-kmvpn installs kmvpn itself when it is missing (kmvpn-setup), so it
-# does not depend on it and carries the public keys that check the download
+# does not depend on it and carries the public keys that check the download.
+# With FEED_TOKEN_FILE set it also carries the private feed's read-only token
+# (its postinst puts it in /etc/config/kmvpn_feed), so installing the LuCI
+# package alone is enough: the setup page opens with the token filled in.
+# That makes the LuCI package itself a secret; CI only embeds it on tag
+# builds (secret FEED_TOKEN, see docs/FEED.md).
 rm -rf dist/luci-keys && mkdir -p dist/luci-keys/usr/share/kmvpn-setup/keys
 [ ! -f dist/km-openwrt.pem ] || cp dist/km-openwrt.pem dist/luci-keys/usr/share/kmvpn-setup/keys/km-openwrt.pem
 [ -z "$fp" ] || cp dist/km-openwrt.usign.pub "dist/luci-keys/usr/share/kmvpn-setup/keys/$fp"
+if [ -n "$FEED_TOKEN_FILE" ]; then
+	[ -s "$FEED_TOKEN_FILE" ] || { echo "FEED_TOKEN_FILE=$FEED_TOKEN_FILE is empty or missing" >&2; exit 1; }
+	cp "$FEED_TOKEN_FILE" dist/luci-keys/usr/share/kmvpn-setup/feed-token
+	chmod 600 dist/luci-keys/usr/share/kmvpn-setup/feed-token
+	echo "embedding the feed token in luci-app-kmvpn (the package is now a secret)"
+fi
 
 dist/mkipk -name luci-app-kmvpn -version "$VERSION" -arch all -section luci \
 	-depends "luci-base" \

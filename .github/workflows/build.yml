@@ -67,6 +67,18 @@ jobs:
           umask 077
           printf '%s\n' "$OPKG_SIGN_KEY_USIGN" > "$RUNNER_TEMP/opkg-sign.key"
           echo "OPKG_SIGN_KEY=$RUNNER_TEMP/opkg-sign.key" >> "$GITHUB_ENV"
+      - name: Load the embedded feed token (tag builds only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          FEED_TOKEN_VALUE: ${{ secrets.FEED_TOKEN }}
+        run: |
+          if [ -z "$FEED_TOKEN_VALUE" ]; then
+            echo "::error::secret FEED_TOKEN is not set: refusing to release a luci-app-kmvpn without the embedded feed token (see docs/FEED.md)"
+            exit 1
+          fi
+          umask 077
+          printf '%s\n' "$FEED_TOKEN_VALUE" > "$RUNNER_TEMP/feed-token"
+          echo "FEED_TOKEN_FILE=$RUNNER_TEMP/feed-token" >> "$GITHUB_ENV"
       - run: ./build.sh
       - name: Assemble the package feed
         run: scripts/mkfeed.sh
@@ -92,7 +104,7 @@ jobs:
           grep -q 'name: kmvpn$' "$RUNNER_TEMP/index.txt"
           grep -q 'name: luci-app-kmvpn$' "$RUNNER_TEMP/index.txt"
       - if: always()
-        run: rm -f "$RUNNER_TEMP/apk-sign.key" "$RUNNER_TEMP/opkg-sign.key"
+        run: rm -f "$RUNNER_TEMP/apk-sign.key" "$RUNNER_TEMP/opkg-sign.key" "$RUNNER_TEMP/feed-token"
       - uses: actions/upload-artifact@v7
         with:
           name: packages
