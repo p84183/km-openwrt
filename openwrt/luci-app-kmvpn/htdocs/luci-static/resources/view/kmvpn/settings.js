@@ -240,10 +240,6 @@ var LineValue = form.ListValue.extend({
 				order.push(key);
 			});
 		});
-		// a specific line that left the list: back to its country line, like
-		// the apps (saved as server_id=0 on Save)
-		if (!(value in choices) && value.indexOf('-') > 0 && value.split('-')[0] in choices)
-			value = value.split('-')[0];
 		if (!(value in choices)) { // a stored line the list no longer has
 			choices[value] = E('span', {}, '#' + value);
 			order.push(value);
@@ -291,16 +287,24 @@ var LineValue = form.ListValue.extend({
 		return pingLines().then(show, function() { show({}); }).then(function() { node.measuring = false; });
 	},
 
-	// swap in a newer list without reloading the page (keeps the choice)
+	// swap in a newer list from the API without reloading the page (keeps
+	// the choice). A specific line that is not on it falls back to its
+	// country line, like the apps; saved as server_id=0 on Save. Only done
+	// with a fresh list: the saved or built-in one may be old.
 	setLines: function(section_id, lines) {
-		if (JSON.stringify(lines) == JSON.stringify(this.lines))
+		var value = String(this.formvalue(section_id) || '0'),
+		    p = value.split('-'),
+		    line = p[1] && lines.filter(function(l) { return String(l.LineId) == p[0]; })[0];
+		if (line && !(line.Servers || []).some(function(srv) { return String(srv.LineServerId) == p[1]; }))
+			value = p[0];
+		if (JSON.stringify(lines) == JSON.stringify(this.lines) && value == this.formvalue(section_id))
 			return;
 		this.lines = lines;
 		var old = document.getElementById(this.cbid(section_id));
 		if (!old)
 			return;
 		// widget-change bubbles to the wrapper, where LuCI listens
-		old.parentNode.replaceChild(this.renderDropdown(section_id, this.formvalue(section_id)), old);
+		old.parentNode.replaceChild(this.renderDropdown(section_id, value), old);
 	}
 });
 
@@ -336,7 +340,7 @@ return view.extend({
 		o.password = true;
 
 		lineOpt = o = s.taboption('basic', LineValue, 'line_id', _('Line'),
-			_('Country line: the server is picked for you and changed when it is busy. Specific line: only that server is used; if it leaves the list, the VPN does not connect until you pick another line.'));
+			_('Country line: the server is picked for you and changed when it is busy. Specific line: only that server is used. If it leaves the line list, this menu switches back to its country line (takes effect after Save); until then the VPN stops and retries every 10 minutes.'));
 		o.lines = lines;
 
 		var refresh = function() {

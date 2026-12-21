@@ -433,5 +433,5 @@ msgid "Specific lines"
 msgstr "指定線路"
 
 #: htdocs/luci-static/resources/view/kmvpn/settings.js
-msgid "Country line: the server is picked for you and changed when it is busy. Specific line: only that server is used; if it leaves the list, the VPN does not connect until you pick another line."
-msgstr "國家線路：自動挑伺服器，滿載時會自動換。指定線路：只連那一台；那台從清單消失時不會連線，要改選其他線路。"
+msgid "Country line: the server is picked for you and changed when it is busy. Specific line: only that server is used. If it leaves the line list, this menu switches back to its country line (takes effect after Save); until then the VPN stops and retries every 10 minutes."
+msgstr "國家線路：自動挑伺服器，滿載時會自動換。指定線路：只連那一台。那台從線路清單消失時，選單會改回同一條國家線路（儲存後生效）；在那之前 VPN 會停止，每 10 分鐘重試。"
