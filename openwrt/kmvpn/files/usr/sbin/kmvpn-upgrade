@@ -129,7 +129,9 @@ restore_install() {
 	if [ -s "$STATE.prev" ]; then
 		mv "$STATE.prev" "$STATE"
 	else
-		rm -f "$STATE" "$STATE.prev"
+		# no earlier record; "idle" tells LuCI the wait is over
+		save_install idle ""
+		rm -f "$STATE.prev"
 	fi
 }
 
@@ -369,7 +371,10 @@ locked_check_and_install() {
 	# running now): end it before anything else
 	drop_hold >/dev/null
 	if ! do_check; then
-		save_install failed "檢查失敗：$error"
+		# not an install: keep the last record (the error is in $CHECK,
+		# LuCI shows it in the "last checked" line)
+		restore_install
+		I_message="檢查失敗：$error"
 		echo "kmvpn-upgrade: $I_message" >&2
 		return 1
 	fi

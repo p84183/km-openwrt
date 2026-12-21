@@ -330,13 +330,17 @@ function waitUpgrade(node) {
 	return new Promise(function(resolve) {
 		(function poll() {
 			readUpgrade().then(function(u) {
-				if (u.state == 'done') {
+				// installed: the check before the install found a newer
+				// version (a "done" without it is the last record, put back
+				// because there was nothing to install)
+				if (u.state == 'done' && u.newer) {
 					renderUpgrade(node, u, _('Done, reloading…'), true);
 					window.setTimeout(function() { location.reload(); }, 2000);
 					return resolve();
 				}
-				// failed, or nothing to install (the last record is back)
-				if (u.state != 'upgrading') {
+				// failed, or nothing to install. No state at all: the file
+				// could not be read (rpcd restarting), keep waiting
+				if (u.state && u.state != 'upgrading') {
 					renderUpgrade(node, u);
 					return resolve();
 				}
