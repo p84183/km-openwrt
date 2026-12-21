@@ -616,3 +616,7 @@ msgstr "網址錯誤，或 token 沒有這個 repo 的讀取權限"
 #: htdocs/luci-static/resources/view/kmvpn/settings.js
 msgid "With a token the URL must start with https://, otherwise the token would be sent unencrypted."
 msgstr "有填 token 時網址必須是 https:// 開頭，否則 token 會以明文送出。"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Cannot read the saved update source settings."
+msgstr "讀不到已存的更新來源設定。"

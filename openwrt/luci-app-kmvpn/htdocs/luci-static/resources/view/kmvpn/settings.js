@@ -489,6 +489,7 @@ function runSetup(node, info, token, url) {
 	var base = url || FEED_DEFAULT,
 	    dir = (info.pm == 'apk' ? 'apk/' : 'ipk/') + info.arch;
 	var say = function(msg) { renderSetup(node, info, msg, true); };
+	var pendingWrite = null; // config change, applied after the download
 
 	// the token goes in a header: never over plain HTTP
 	if (token && !/^https:\/\//.test(base)) {
@@ -498,20 +499,23 @@ function runSetup(node, info, token, url) {
 
 	say(_('Preparing…'));
 	return execOK([ 'prepare' ]).then(function() {
-		return L.resolveDefault(uci.load('kmvpn_feed'), null);
+		return uci.load('kmvpn_feed').catch(function() {
+			throw new Error(_('Cannot read the saved update source settings.'));
+		});
 	}).then(function() {
 		var savedUrl = uci.get('kmvpn_feed', 'feed', 'url') || '',
 		    savedToken = uci.get('kmvpn_feed', 'feed', 'token') || '';
 		// A token typed here is saved for later updates. Left empty, an
-		// already saved token is used as-is (nothing is written, so it
-		// cannot be wiped by a failed download); with no saved token
-		// the built-in one is used for the default source, and never
+		// already saved token is used as-is; with no saved token the
+		// built-in one is used for the default source, and never
 		// written to the config or shown. Changing the URL drops the
-		// saved token instead of sending it to the new source.
+		// saved token instead of sending it to the new source. Config
+		// changes are only applied after the download succeeds, so a
+		// failed attempt (wrong URL, bad token) leaves the saved
+		// source untouched.
 		if (token) {
-			return callUciSet('kmvpn_feed', 'feed', { url: url, token: token }).then(function() {
-				return callUciCommit('kmvpn_feed');
-			});
+			pendingWrite = { url: url, token: token };
+			return null;
 		}
 		if (url == savedUrl && savedToken) {
 			token = savedToken;
@@ -519,12 +523,10 @@ function runSetup(node, info, token, url) {
 				throw new Error(_('With a token the URL must start with https://, otherwise the token would be sent unencrypted.'));
 			return null;
 		}
-		if (url != savedUrl || savedToken) {
-			// source changed, or switching back to the default source:
-			// clear the saved token so later updates match this choice
-			return callUciSet('kmvpn_feed', 'feed', { url: url, token: '' }).then(function() {
-				return callUciCommit('kmvpn_feed');
-			});
+		if (url != savedUrl) {
+			// source changed: clear the saved token so later updates
+			// match this choice
+			pendingWrite = { url: url, token: '' };
 		}
 		return null;
 	}).then(function() {
@@ -553,6 +555,12 @@ function runSetup(node, info, token, url) {
 						throw new Error(_('%s does not match its checksum').format(f.name));
 				});
 			}, Promise.resolve());
+		});
+	}).then(function() {
+		if (!pendingWrite)
+			return null;
+		return callUciSet('kmvpn_feed', 'feed', pendingWrite).then(function() {
+			return callUciCommit('kmvpn_feed');
 		});
 	}).then(function() {
 		say(_('Installing…'));

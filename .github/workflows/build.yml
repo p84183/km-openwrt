@@ -104,10 +104,10 @@ jobs:
         env:
           FEED_REPO: ${{ vars.FEED_REPO || 'p84183/km-openwrt-feed' }}
         run: |
-          code=$(curl -s -o /dev/null -w '%{http_code}' \
-            -H "Authorization: Bearer $(cat "$FEED_TOKEN_FILE")" \
-            -H 'Accept: application/vnd.github+json' \
-            "https://api.github.com/repos/$FEED_REPO")
+          code=$(printf 'header = "Authorization: Bearer %s"\n' "$(cat "$FEED_TOKEN_FILE")" |
+            curl -s -o /dev/null -w '%{http_code}' -K - \
+              -H 'Accept: application/vnd.github+json' \
+              "https://api.github.com/repos/$FEED_REPO")
           echo "GET /repos/$FEED_REPO -> HTTP $code"
           [ "$code" = "200" ] || { echo "::error::FEED_TOKEN cannot read $FEED_REPO (HTTP $code)"; exit 1; }
       - name: Assemble the package feed
@@ -145,7 +145,7 @@ jobs:
             dist/*.apk
             dist/km-openwrt.pem
             dist/km-openwrt.usign.pub
-      - if: startsWith(github.ref, 'refs/tags/v')
+      - if: startsWith(github.ref, 'refs/tags/v') && github.event_name != 'workflow_dispatch'
         uses: softprops/action-gh-release@v3
         with:
           files: |
@@ -154,7 +154,7 @@ jobs:
             dist/km-openwrt.pem
             dist/km-openwrt.usign.pub
       - name: Publish the package feed
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(github.ref, 'refs/tags/v') && github.event_name != 'workflow_dispatch'
         env:
           FEED_DEPLOY_KEY: ${{ secrets.FEED_DEPLOY_KEY }}
           FEED_REPO: ${{ vars.FEED_REPO || 'p84183/km-openwrt-feed' }}
