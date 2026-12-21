@@ -6,6 +6,8 @@
 'require poll';
 'require dom';
 'require uci';
+'require rpc';
+'require request';
 
 // Text is English in the source and translated by LuCI (po/zh_Hant ->
 // /usr/lib/lua/luci/i18n/kmvpn.zh-tw.lmo); the page follows the LuCI
@@ -355,6 +357,194 @@ function waitUpgrade(node) {
 	});
 }
 
+// ---- first install: download kmvpn for this CPU (kmvpn-setup) -------------
+// luci-app-kmvpn is one package for every router. Without kmvpn the page
+// asks for the feed token, downloads the kmvpn package for this CPU in the
+// browser (the router has no HTTP client that can send the token) and
+// uploads it; /usr/libexec/kmvpn-setup checks the signature and installs it.
+
+var SETUP = '/usr/libexec/kmvpn-setup',
+    SETUP_DIR = '/tmp/kmvpn-setup',
+    SETUP_STATE = '/var/run/kmvpn-setup.json',
+    FEED_DEFAULT = 'https://api.github.com/repos/p84183/km-openwrt-feed/contents';
+
+var callUciSet = rpc.declare({ object: 'uci', method: 'set', params: [ 'config', 'section', 'values' ] }),
+    callUciCommit = rpc.declare({ object: 'uci', method: 'commit', params: [ 'config' ] });
+
+function readSetupInfo() {
+	return L.resolveDefault(fs.exec(SETUP, [ 'info' ]), null).then(function(res) {
+		try { return JSON.parse(res.stdout); } catch (e) { return null; }
+	});
+}
+
+function execOK(args) {
+	return fs.exec(SETUP, args).then(function(res) {
+		if (res.code)
+			throw new Error(((res.stderr || '') + (res.stdout || '')).trim() || ('exit ' + res.code));
+		return res;
+	});
+}
+
+// one file from the feed, as a Blob; same headers as kmvpn's own download
+function feedGet(base, token, name) {
+	var headers = {};
+	if (/^https:\/\/api\.github\.com\//.test(base)) {
+		headers['Accept'] = 'application/vnd.github.raw';
+		headers['X-GitHub-Api-Version'] = '2022-11-28';
+	}
+	if (token)
+		headers['Authorization'] = 'Bearer ' + token;
+	return fetch(base.replace(/\/+$/, '') + '/' + name, { headers: headers, cache: 'no-store' }).catch(function(e) {
+		throw new Error(_('The browser cannot reach the update source (%s). Check the URL and this computer\'s internet connection.').format(String(e.message || e)));
+	}).then(function(r) {
+		if (r.ok)
+			return r.blob();
+		var hint = '';
+		if (r.status == 401)
+			hint = _('the token is invalid or expired');
+		else if (r.status == 404)
+			hint = token ? _('wrong URL, or the token cannot read this repository') : _('a private source needs a token');
+		throw new Error('%s: HTTP %d%s'.format(name, r.status, hint ? ' (' + hint + ')' : ''));
+	});
+}
+
+// "<sha256>  <name>" lines; names are checked here too, they become paths
+function parseFileList(text) {
+	var list = [];
+	text.split('\n').forEach(function(line) {
+		var f = line.trim().split(/\s+/);
+		if (f.length == 2 && /^[0-9a-f]{64}$/.test(f[0]) && /^[A-Za-z0-9][A-Za-z0-9._+~-]*$/.test(f[1]))
+			list.push({ sum: f[0], name: f[1] });
+	});
+	return list;
+}
+
+// what kmvpn-setup needs: the kmvpn package (and the LuCI one, to match it)
+function setupFiles(pm, list) {
+	var want = (pm == 'apk')
+		? [ /^kmvpn-.+\.apk$/, /^luci-app-kmvpn-.+\.apk$/ ]
+		: [ /^Packages$/, /^Packages\.sig$/, /^kmvpn_.+\.ipk$/, /^luci-app-kmvpn_.+\.ipk$/ ];
+	var files = list.filter(function(e) {
+		return want.some(function(re) { return re.test(e.name); });
+	});
+	var main = files.filter(function(e) { return /^kmvpn[-_]/.test(e.name); });
+	if (main.length != 1)
+		throw new Error(_('The update source has no kmvpn package for this router.'));
+	return files;
+}
+
+// cgi-io upload, like ui.uploadFile but without the file dialog
+function uploadBlob(path, blob) {
+	var data = new FormData();
+	data.append('sessionid', rpc.getSessionID());
+	data.append('filename', path);
+	data.append('filedata', blob);
+	return request.post(L.env.cgi_base + '/cgi-upload', data).then(function(res) {
+		var r = res.json();
+		if (!res.ok || !r || r.failure)
+			throw new Error(_('Upload to the router failed: %s').format(path));
+		return r;
+	});
+}
+
+function renderSetup(node, info, note, busy) {
+	var tokenInput = E('input', { 'type': 'password', 'class': 'cbi-input-password', 'id': 'kmvpn-setup-token', 'autocomplete': 'off' }),
+	    urlInput = E('input', { 'type': 'text', 'class': 'cbi-input-text', 'id': 'kmvpn-setup-url', 'placeholder': FEED_DEFAULT });
+	var btn = E('button', {
+		'class': 'cbi-button cbi-button-apply',
+		'disabled': (busy || !info.arch) ? '' : null,
+		'click': ui.createHandlerFn(null, function() {
+			return runSetup(node, info, tokenInput.value.trim(), urlInput.value.trim());
+		})
+	}, _('Install'));
+
+	var rows = [
+		[ _('Router CPU'), [ info.arch ? '%s (%s, %s)'.format(info.arch, info.distrib_arch || '-', info.pm) : E('span', { 'style': 'color:red' }, [ _('Not supported: %s').format(info.distrib_arch || '-') ]) ] ],
+		[ _('Token'), E([], [ tokenInput, E('div', { 'class': 'cbi-value-description' }, _('Read-only token of the update source. It is saved on the router for later updates.')) ]) ],
+		[ _('URL'), E([], [ urlInput, E('div', { 'class': 'cbi-value-description' }, _('Empty = the default private source (GitHub p84183/km-openwrt-feed).')) ]) ]
+	];
+
+	dom.content(node, [
+		E('p', {}, _('KM VPN itself is not installed yet. This page downloads the version for this router and installs it; the VPN can be set up after that. Downloading uses this computer\'s internet connection.')),
+		E('table', { 'class': 'table' }, rows.map(function(r) {
+			return E('tr', { 'class': 'tr' }, [
+				E('td', { 'class': 'td left', 'width': '33%' }, r[0]),
+				E('td', { 'class': 'td left' }, r[1])
+			]);
+		})),
+		E('div', { 'class': 'right' }, [ btn ]),
+		note ? E('p', {}, E('em', {}, [ note ])) : ''
+	]);
+}
+
+function runSetup(node, info, token, url) {
+	var base = url || FEED_DEFAULT,
+	    dir = (info.pm == 'apk' ? 'apk/' : 'ipk/') + info.arch;
+	var say = function(msg) { renderSetup(node, info, msg, true); };
+
+	say(_('Preparing…'));
+	return execOK([ 'prepare' ]).then(function() {
+		var values = { url: url, token: token };
+		return callUciSet('kmvpn_feed', 'feed', values).then(function() {
+			return callUciCommit('kmvpn_feed');
+		});
+	}).then(function() {
+		say(_('Reading the file list…'));
+		return feedGet(base, token, dir + '/files.txt');
+	}).then(function(blob) {
+		return blob.text().then(function(text) {
+			var files = setupFiles(info.pm, parseFileList(text));
+			// files.txt too: kmvpn-setup checks every file against it
+			files.unshift({ name: 'files.txt', blob: blob });
+			return files.reduce(function(p, f, i) {
+				return p.then(function() {
+					say(_('Downloading %s (%d/%d)…').format(f.name, i + 1, files.length));
+					return f.blob ? f.blob : feedGet(base, token, dir + '/' + f.name);
+				}).then(function(b) {
+					return uploadBlob(SETUP_DIR + '/' + f.name, b);
+				}).then(function(r) {
+					if (f.sum && r.sha256sum && r.sha256sum != f.sum)
+						throw new Error(_('%s does not match its checksum').format(f.name));
+				});
+			}, Promise.resolve());
+		});
+	}).then(function() {
+		say(_('Installing…'));
+		return execOK([ 'start' ]);
+	}).then(function() {
+		return waitSetup(node, info);
+	}).catch(function(e) {
+		renderSetup(node, info, String(e.message || e));
+	});
+}
+
+// polls the state file until the background install ends; installing
+// luci-app-kmvpn restarts rpcd, so failed reads are expected for a while
+function waitSetup(node, info) {
+	var deadline = Date.now() + 5 * 60 * 1000;
+	return new Promise(function(resolve) {
+		(function poll() {
+			readJSON(SETUP_STATE).then(function(st) {
+				if (st.state == 'done') {
+					renderSetup(node, info, _('Installed, reloading…'), true);
+					window.setTimeout(function() { location.reload(); }, 2000);
+					return resolve();
+				}
+				if (st.state == 'failed') {
+					renderSetup(node, info, st.message || _('Installation failed'));
+					return resolve();
+				}
+				if (Date.now() > deadline) {
+					renderSetup(node, info, _('Still not finished after 5 minutes. Reload the page later, or check the system log (logread -e kmvpn-setup).'));
+					return resolve();
+				}
+				renderSetup(node, info, _('Installing… this takes up to a minute.'), true);
+				window.setTimeout(poll, 2000);
+			}).catch(function() { window.setTimeout(poll, 2000); });
+		})();
+	});
+}
+
 var LineValue = form.ListValue.extend({
 	__name__: 'CBI.KmvpnLineValue',
 
@@ -463,14 +653,28 @@ var LineValue = form.ListValue.extend({
 
 return view.extend({
 	load: function() {
-		return Promise.all([
-			readLines(),
-			readStatus(),
-			readCnip()
-		]);
+		return readSetupInfo().then(function(info) {
+			// kmvpn not installed: only the installer
+			if (info && !info.installed)
+				return { setup: info };
+			return Promise.all([
+				readLines(),
+				readStatus(),
+				readCnip()
+			]);
+		});
 	},
 
 	render: function(data) {
+		if (data.setup) {
+			var setupNode = E('div', {});
+			renderSetup(setupNode, data.setup);
+			return E([], [
+				E('h2', {}, _('KM VPN')),
+				E('div', { 'class': 'cbi-section' }, [ E('h3', {}, _('Install KM VPN')), setupNode ])
+			]);
+		}
+
 		var lines = data[0], m, s, o, lineOpt;
 
 		m = new form.Map('kmvpn', _('KM VPN'), _('Lets the whole router (and every device connected to it) use KM VPN.'));

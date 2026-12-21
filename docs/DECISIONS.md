@@ -108,6 +108,15 @@
 - 2026-12-21 使用者決定的 LuCI 更新介面：進頁面自動檢查；「刷新」「更新」兩個按鈕，feed 版本比目前新才算有新版、才能按更新（依 build.sh 的版本格式比大小；看不懂的格式只要不同就算），自動更新也一樣，比目前舊不裝（`kmvpn-upgrade -f` 才會裝）；「上次更新」只記真的安裝過的結果，已是最新版不覆蓋（2026-12-21 使用者決定），按下先確認（提醒 VPN 會斷幾秒），在背景安裝（`kmvpn-upgrade start`，不受 rpcd 重啟影響），完成後自動重新整理；顯示上次檢查的時間與結果。自動更新可勾選，預設不勾，時間預設 03:00（路由器時區），旁邊註明 VPN 會斷幾秒；用 cron 執行；安裝失敗時重新啟用並啟動 VPN、重新 start `kmvpn-feed`（補回 cron 排程和 procd 的設定變更 trigger；postinst 也是 start 而不只 enable，否則裝完不重開機時在 LuCI 改自動更新不會生效）（24.10 的 opkg 會先跑舊版 prerm 停掉服務並移除排程，失敗也不會復原），隔天再試。
 - 2026-12-21 使用者決定：**更新期間 kill switch 繼續封鎖**，寧可區網斷網幾秒也不漏。做法：apk/opkg 執行前留下關機用的 `/var/run/kmvpn/shutdown` 標記，舊 kmvpn 停止與 `kmvpn cleanup` 都不解除封鎖。標記由**新 kmvpn 在 Go 裡**刪：取得 owner、重新封鎖並把 DNS 指回轉發器之後才刪（`takeOver`）；init script 啟動時不再刪（只在 `enabled=0` 時刪），因為 25.12 的 postinst restart 時舊 kmvpn 可能還在結束，標記太早刪會讓它拆掉封鎖。裝完後 `kmvpn-upgrade` 最多等 120 秒讓新 kmvpn 刪標記；逾時就自己刪，若沒有 owner 的 kmvpn 在跑（安裝失敗又起不來）就解除封鎖並還原 DNS，避免區網一直斷網。`/usr/bin/kmvpn` 不在時直接刪 nft 表、移除 dnsmasq 設定。更新程式在封鎖期間被中斷時，下次檢查（`fix_interrupted`）或下次安裝開始前也用同樣方式處理。`block_on_crash=0` 時，新 kmvpn 在接手前當掉，`run-unguarded.sh` 看到標記也不解除，交給 procd 重啟或上面的逾時處理。
 
+### D6b. 只裝 LuCI 套件，由頁面下載 kmvpn 主程式（2026-12-21）
+
+- 使用者要的流程：先裝一個很小、不分架構的 `luci-app-kmvpn`，打開後填 token，依路由器架構從 feed 下載 kmvpn 並安裝。代價：第一次安裝多一步填 token，裝好之前 VPN 不能用；簽章公鑰也要包在 LuCI 套件裡。
+- `luci-app-kmvpn` 不再相依 `kmvpn`；選單不再要求 `/etc/config/kmvpn`。沒有 `/usr/bin/kmvpn` 時頁面只顯示安裝畫面。
+- **由瀏覽器下載**：feed 是私有的，要送 `Authorization` 標頭，路由器預設的 uclient-fetch 做不到（見 D6），kmvpn 本身又還沒裝。所以頁面在瀏覽器裡帶 token 向 GitHub API 下載（GitHub API 允許跨來源請求），再經 LuCI 的 cgi-upload 傳到路由器 `/tmp/kmvpn-setup/`。不加裝 curl 等套件。
+- 路由器端 `/usr/libexec/kmvpn-setup` 檢查後安裝，跟 kmvpn-upgrade 同樣的檢查：每個檔案比對 `files.txt` 的 SHA256；opkg 用套件內的 usign 公鑰（`/usr/share/kmvpn-setup/keys/`）驗 `Packages` 再比對每個 `.ipk`；apk 先把公鑰放進 `/etc/apk/keys/`（沒有時才放），由 apk 驗簽章。依賴套件不在時先 `opkg update`／`apk update`。在背景安裝，頁面輪詢結果，完成後重新整理。feed 上的 `luci-app-kmvpn` 也一起裝，讓兩者版本一致。
+- 架構對應 `DISTRIB_ARCH`：`mipsel_*`、`mips_*`、`aarch64_*`、`x86_64`、`i386_*`、`arm_cortex-a*` → armv7、`arm_arm926ej-s`／`xscale`／`arm1176jzf-s`／`mpcore` → armv5；其他（含 ARMv4 的 `arm_fa526`、riscv64、mips64）顯示不支援。
+- token 存進 `/etc/config/kmvpn_feed`（不存在就先建立），之後 kmvpn-upgrade 沿用。
+
 ### D7. IPv6：全域模式擋住（2026-12-15）
 
 - 協定只有 IPv4（伺服器只配 IPv4，App 也只設 IPv4 路由），不做 IPv6 走 VPN（2026-12-14 使用者決定）；2026-12-15 使用者同意改為擋住。

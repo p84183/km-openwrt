@@ -40,7 +40,7 @@ fi
 
 # same for opkg (OpenWrt 24.10 and older): the usign key that signs the
 # feed's Packages index, installed as /etc/opkg/keys/<fingerprint>
-opkg_key=
+opkg_key= fp=
 if [ -n "$OPKG_SIGN_KEY" ]; then
 	fp=$(dist/opkgfeed pubkey -key "$OPKG_SIGN_KEY" -out dist/km-openwrt.usign.pub)
 	opkg_key="dist/km-openwrt.usign.pub:/etc/opkg/keys/$fp"
@@ -75,12 +75,18 @@ for po in openwrt/luci-app-kmvpn/po/*/kmvpn.po; do
 	dist/po2lmo "$po" "dist/luci-i18n/usr/lib/lua/luci/i18n/kmvpn.$lc.lmo"
 done
 
+# luci-app-kmvpn installs kmvpn itself when it is missing (kmvpn-setup), so it
+# does not depend on it and carries the public keys that check the download
+rm -rf dist/luci-keys && mkdir -p dist/luci-keys/usr/share/kmvpn-setup/keys
+[ ! -f dist/km-openwrt.pem ] || cp dist/km-openwrt.pem dist/luci-keys/usr/share/kmvpn-setup/keys/km-openwrt.pem
+[ -z "$fp" ] || cp dist/km-openwrt.usign.pub "dist/luci-keys/usr/share/kmvpn-setup/keys/$fp"
+
 dist/mkipk -name luci-app-kmvpn -version "$VERSION" -arch all -section luci \
-	-depends "kmvpn, luci-base" \
+	-depends "luci-base" \
 	-desc "LuCI page for KM VPN" \
 	-postinst openwrt/luci-app-kmvpn/control/postinst \
 	-out "dist/luci-app-kmvpn_${VERSION}_all.ipk" \
-	openwrt/luci-app-kmvpn/htdocs:/www openwrt/luci-app-kmvpn/root:/ dist/luci-i18n:/
+	openwrt/luci-app-kmvpn/htdocs:/www openwrt/luci-app-kmvpn/root:/ dist/luci-i18n:/ dist/luci-keys:/
 
 [ -z "$APK" ] || scripts/mkapk.sh "$APK_VERSION" luci
 
