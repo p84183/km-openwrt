@@ -10,7 +10,8 @@
 #                         (never shown on the page; the browser needs it
 #                         to download when the token field is left empty)
 #   kmvpn-setup prepare   empty $DIR and create /etc/config/kmvpn_feed
-#   kmvpn-setup start     install what is in $DIR in the background
+#   kmvpn-setup start     save $DIR/feed.json (url, token) to kmvpn_feed if
+#                         present, then install what is in $DIR in the background
 # Result in /var/run/kmvpn-setup.json: state (idle|installing|done|failed), message.
 
 DIR=/tmp/kmvpn-setup
@@ -172,6 +173,55 @@ install_opkg() {
 	opkg install "$@"
 }
 
+# the page uploads the feed settings typed on the setup page as
+# $DIR/feed.json, written here with the uci command line: LuCI's ACLs
+# never grant ubus uci commit (uhttpd answers -32002 Access denied)
+save_feed() {
+	local f="$DIR/feed.json" js k v url token rc
+	[ -f "$f" ] || return 0
+	# read from the file, not an argument: the token stays out of
+	# command lines (/proc/*/cmdline)
+	js=$(jshn -R "$f" 2>/dev/null); rc=$?
+	rm -f "$f"
+	[ "$rc" = 0 ] && [ -n "$js" ] || { echo "更新來源設定格式錯誤"; return 1; }
+	json_init
+	eval "$js"
+	json_get_var url url
+	json_get_var token token
+	# real URLs and tokens have no control characters; reject them instead
+	# of relying on uci's multi-line quoted values
+	case "$url$token" in *[[:cntrl:]]*) echo "更新來源設定格式錯誤"; return 1 ;; esac
+	# commit and revert act on every staged kmvpn_feed change: only go on
+	# when none were left by someone else
+	[ -z "$(uci -q changes kmvpn_feed)" ] || {
+		echo "kmvpn_feed 有未儲存的變更（uci changes kmvpn_feed），請先 commit 或 revert"
+		return 1
+	}
+	# uci batch reads stdin; printf is a shell builtin
+	{
+		uci -q get kmvpn_feed.feed >/dev/null || echo "set kmvpn_feed.feed=feed"
+		for k in url token; do
+			eval "v=\$$k"
+			if [ -n "$v" ]; then
+				printf "set kmvpn_feed.feed.%s='%s'\n" "$k" "$(printf '%s' "$v" | sed "s/'/'\\\\''/g")"
+			elif uci -q get "kmvpn_feed.feed.$k" >/dev/null; then
+				echo "delete kmvpn_feed.feed.$k"
+			fi
+		done
+	} | uci -q batch >/dev/null 2>&1
+	# uci batch exits 0 even when a command failed: check what is staged
+	# before committing, then that the commit went through
+	if [ "$(uci -q get kmvpn_feed.feed.url)" = "$url" ] &&
+	   [ "$(uci -q get kmvpn_feed.feed.token)" = "$token" ] &&
+	   uci -q commit kmvpn_feed &&
+	   [ -z "$(uci -q changes kmvpn_feed)" ]; then
+		return 0
+	fi
+	uci -q revert kmvpn_feed
+	echo "無法儲存更新來源設定"
+	return 1
+}
+
 run() {
 	local rc
 	take_lock "$LOCKFILE" 9 || exit 1
@@ -232,6 +282,7 @@ start)
 	# held until this script exits, i.e. until the install is launched
 	take_lock "$LOCKFILE.start" 7 || die "已經在安裝中"
 	busy && die "已經在安裝中"
+	msg=$(save_feed) || die "$msg"
 	save_state installing "準備中"
 	if command -v start-stop-daemon >/dev/null 2>&1; then
 		start-stop-daemon -S -b -m -p "$PIDFILE" -x /usr/libexec/kmvpn-setup -- run 7>&-

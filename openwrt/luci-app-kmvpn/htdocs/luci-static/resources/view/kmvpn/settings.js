@@ -368,9 +368,6 @@ var SETUP = '/usr/libexec/kmvpn-setup',
     SETUP_STATE = '/var/run/kmvpn-setup.json',
     FEED_DEFAULT = 'https://api.github.com/repos/p84183/km-openwrt-feed/contents';
 
-var callUciSet = rpc.declare({ object: 'uci', method: 'set', params: [ 'config', 'section', 'values' ] }),
-    callUciCommit = rpc.declare({ object: 'uci', method: 'commit', params: [ 'config' ] });
-
 function readSetupInfo() {
 	return L.resolveDefault(fs.exec(SETUP, [ 'info' ]), null).then(function(res) {
 		try { return JSON.parse(res.stdout); } catch (e) { return null; }
@@ -559,9 +556,10 @@ function runSetup(node, info, token, url) {
 	}).then(function() {
 		if (!pendingWrite)
 			return null;
-		return callUciSet('kmvpn_feed', 'feed', pendingWrite).then(function() {
-			return callUciCommit('kmvpn_feed');
-		});
+		// "kmvpn-setup start" saves it with the uci command line: LuCI's
+		// ACLs never grant ubus uci commit (DECISIONS D6b)
+		return uploadBlob(SETUP_DIR + '/feed.json',
+			new Blob([ JSON.stringify(pendingWrite) ], { type: 'application/json' }));
 	}).then(function() {
 		say(_('Installing…'));
 		return execOK([ 'start' ]);
