@@ -80,4 +80,60 @@ got=$(PATH="$stub" ui_version)
 [ -z "$got" ] || { echo "FAIL ui_version opkg not-installed: $got"; fail=1; }
 echo "ok   ui_version opkg not-installed"
 
+
+# upgrade_opkg: a UI-only install must not hold the kill switch or mark
+# $LOG.ran (nothing to recover); replacing kmvpn must do both. Stub the
+# feed sync, signature check, package manager and the hold itself.
+eval "$(sed -n '/^upgrade_opkg() {/,/^}/p' "$src" | sed 's|/usr/bin/kmvpn|kmvpn_stub|g')"
+work=$(mktemp -d)
+trap 'rm -rf "$stub" "$work"' EXIT
+DIR=$work
+LOG=$work/upgrade.log
+url=https://example.invalid
+force=
+hold_calls=0
+hold_kill_switch() { hold_calls=$((hold_calls + 1)); }
+usign() { return 0; }
+opkg() {
+	case "$1" in
+	status) printf 'Package: luci-app-kmvpn\nStatus: install user installed\n' ;;
+	install) echo "$*" > "$work/opkg-install.args"; return "${opkg_rc:-0}" ;;
+	esac
+}
+kmvpn_stub() { # feed sync -url U -path ipk/ARCH -dir D
+	local d=
+	while [ $# -gt 0 ]; do [ "$1" = -dir ] && d=$2; shift; done
+	mkdir -p "$d"
+	: > "$d/Packages"
+	for f in kmvpn_0.3.5_armv7.ipk luci-app-kmvpn_0.3.5_all.ipk; do
+		echo "$f" > "$d/$f"
+		printf 'Filename: %s\nSHA256sum: %s\n\n' "$f" "$(sha256sum "$d/$f" | cut -d' ' -f1)" >> "$d/Packages"
+	done
+}
+
+# UI-only: kmvpn already at the feed version
+current=0.3.5 latest=0.3.5 opkg_rc=0
+rm -f "$LOG.ran"
+upgrade_opkg "$url" armv7
+[ "$hold_calls" = 0 ] && [ ! -e "$LOG.ran" ] || { echo "FAIL ui-only held kill switch"; fail=1; }
+echo "ok   ui-only install does not hold kill switch"
+grep -q 'luci-app-kmvpn' "$work/opkg-install.args" && ! grep -q '/kmvpn_0' "$work/opkg-install.args" || { echo "FAIL ui-only install set: $(cat "$work/opkg-install.args")"; fail=1; }
+echo "ok   ui-only install set is just the UI package"
+
+# UI-only failure: still no hold, no recover marker
+opkg_rc=1
+rm -f "$LOG.ran"
+if upgrade_opkg "$url" armv7; then echo "FAIL ui-only failure reported success"; fail=1; fi
+[ "$hold_calls" = 0 ] && [ ! -e "$LOG.ran" ] || { echo "FAIL ui-only failure held kill switch"; fail=1; }
+echo "ok   ui-only failure leaves service untouched"
+
+# kmvpn itself is replaced: hold + recover marker, both packages
+current=0.3.4 latest=0.3.5 opkg_rc=0
+rm -f "$LOG.ran"
+upgrade_opkg "$url" armv7
+[ "$hold_calls" = 1 ] && [ -e "$LOG.ran" ] || { echo "FAIL kmvpn install did not hold kill switch"; fail=1; }
+echo "ok   kmvpn install holds kill switch"
+grep -q '/kmvpn_0' "$work/opkg-install.args" && grep -q 'luci-app-kmvpn' "$work/opkg-install.args" || { echo "FAIL kmvpn install set: $(cat "$work/opkg-install.args")"; fail=1; }
+echo "ok   kmvpn install set is both packages"
+
 exit $fail

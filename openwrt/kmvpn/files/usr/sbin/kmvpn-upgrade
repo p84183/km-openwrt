@@ -260,7 +260,7 @@ upgrade_apk() {
 }
 
 upgrade_opkg() {
-	local d="$DIR/ipk" f name want got
+	local d="$DIR/ipk" f name want got installs_kmvpn=""
 	/usr/bin/kmvpn feed sync -url "$1" -path "ipk/$2" -dir "$d" || return 1
 	# .ipk files carry no signature: check the signed index, then that every
 	# package matches the checksum in it
@@ -276,12 +276,23 @@ upgrade_opkg() {
 		[ -n "$want" ] && [ "$want" = "$got" ] || { echo "$name 的 checksum 跟簽章過的 Packages 不符"; return 1; }
 		case "$name" in
 		luci-app-kmvpn_*) opkg status luci-app-kmvpn 2>/dev/null | grep -q '^Status:.* installed' || continue ;;
-		kmvpn_*) [ -z "$force" ] && [ "$current" = "$latest" ] && continue ;;
+		kmvpn_*)
+			[ -z "$force" ] && [ "$current" = "$latest" ] && continue
+			installs_kmvpn=1
+			;;
 		esac
 		set -- "$@" "$f"
 	done
-	hold_kill_switch
-	: > "$LOG.ran"
+	# Only hold the kill switch when kmvpn itself is being replaced:
+	# a UI-only install does not stop kmvpn (its postinst only restarts
+	# rpcd), so there is no handoff to wait for and nothing to recover
+	# if it fails. Holding anyway would leave the shutdown marker for
+	# release_kill_switch to wait out (HANDOFF_WAIT) with the page
+	# stuck on "upgrading".
+	if [ -n "$installs_kmvpn" ]; then
+		hold_kill_switch
+		: > "$LOG.ran"
+	fi
 	opkg install ${force:+--force-reinstall} "$@"
 }
 

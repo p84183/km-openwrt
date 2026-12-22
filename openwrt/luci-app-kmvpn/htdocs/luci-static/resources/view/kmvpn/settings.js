@@ -248,10 +248,10 @@ function renderUpgrade(node, u, note, busy) {
 		result = E('span', { 'style': 'color:red' }, [ u.error ]);
 	else if (u.newer)
 		result = E('strong', {}, _('New version available'));
-	else if (u.latest == u.current && (!u.ui_current || u.ui_current == u.latest ||
-			// ui_current is normalised (0.3.5-10), latest keeps the
-			// commit hash (0.3.5-10-gabcdef0): same build, no update
-			u.latest.indexOf(u.ui_current + '-g') == 0))
+	else if (u.latest == u.current)
+		// not newer (checked above) and kmvpn matches the feed: the
+		// LuCI package is current, newer, absent, or unreadable --
+		// none of those is "the source has an older version"
 		result = _('Up to date');
 	else
 		result = _('The update source has an older version');
