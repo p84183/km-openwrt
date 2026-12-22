@@ -52,6 +52,12 @@ ship_defaults() {
 	setopt auto_upgrade 1
 	setopt upgrade_time 04:00
 }
+# the marked section plus the tail that disables/enables kmvpn-feed
+# and decides the install's exit status, with a stub init.d
+postinst_tail() {
+	( KMVPN_INIT_DIR="$work/initd" eval "$(sed -n '/^# auto-update default: begin/,$p' \
+		"$root/openwrt/kmvpn/control/postinst")" )
+}
 postinst_section() {
 	# in a subshell so "$@" is the postinst's (apk post-upgrade: new old;
 	# opkg: configure old), as on the router
@@ -288,38 +294,142 @@ fi
 rmdir "$KMVPN_FEED_MARKER"
 
 # uci commit failure in postinst: retried once, then the record is
-# kept and the install is failed with kmvpn-feed left disabled, so a
-# reboot cannot fall back to the shipped auto_upgrade=1
+# marked retrying, kmvpn-feed is disabled and the install fails, so
+# a reboot cannot fall back to the shipped auto_upgrade=1. Runs the
+# real postinst tail against the stub init.d.
 rm -rf "$UCI_STATE"; mkdir -p "$UCI_STATE"; : > "$KMVPN_FEED_CONFIG"
 printf 'feed' > "$UCI_STATE/kmvpn_feed.feed"
 setopt auto_upgrade 0; setopt upgrade_time 03:00
 sh "$root/openwrt/kmvpn/control/preinst"
 ship_defaults
-UCI_COMMIT_FAIL=1 postinst_section 2>/dev/null
+: > "$work/initd.log"
+if UCI_COMMIT_FAIL=1 postinst_tail 2>/dev/null; then
+	bad "commit failure: postinst succeeded"
+else
+	ok "commit failure: postinst exits non-zero"
+fi
 [ "$(wc -l < "$UCI_STATE/.commit-attempts")" = 2 ] &&
 	ok "commit failure retried once" ||
 	bad "commit attempts: $(cat "$UCI_STATE/.commit-attempts" 2>/dev/null | wc -l)"
-[ -f "$KMVPN_FEED_MARKER" ] &&
-	ok "commit failure keeps the record" ||
-	bad "commit failure deleted the record"
-grep -q 'apply_failed' "$root/openwrt/kmvpn/control/postinst" &&
-grep -A2 'if \[ -n "$apply_failed" \]; then' "$root/openwrt/kmvpn/control/postinst" |
-	grep -q 'kmvpn-feed disable' &&
-	ok "commit failure disables kmvpn-feed and fails install" ||
-	bad "commit failure does not fail closed"
-rm -f "$KMVPN_FEED_MARKER"
+grep -qx 'kmvpn-feed disable' "$work/initd.log" &&
+	! grep -qx 'kmvpn-feed enable' "$work/initd.log" &&
+	ok "commit failure disables kmvpn-feed" ||
+	bad "commit failure init.d calls: $(cat "$work/initd.log")"
+[ -f "$KMVPN_FEED_MARKER" ] && grep -qx 'state=retrying' "$KMVPN_FEED_MARKER" &&
+	ok "commit failure keeps the record marked retrying" ||
+	bad "commit failure record: $(cat "$KMVPN_FEED_MARKER" 2>/dev/null)"
 
-# uci set failure is likewise not ignored: record kept
+# recovery: reboot (uci delta gone, disk config is the shipped
+# auto_upgrade=1 again), then reinstall. preinst must preserve the
+# retrying record instead of re-recording the shipped defaults, and
+# postinst must restore the original off/03:00 and re-enable feed.
+ship_defaults
+sh "$root/openwrt/kmvpn/control/preinst"
+grep -qx 'state=retrying' "$KMVPN_FEED_MARKER" &&
+	grep -qx 'auto_upgrade=0' "$KMVPN_FEED_MARKER" &&
+	ok "reinstall preinst preserves the retrying record" ||
+	bad "reinstall preinst record: $(cat "$KMVPN_FEED_MARKER" 2>/dev/null)"
+ship_defaults
+: > "$work/initd.log"
+if postinst_tail; then
+	ok "reinstall postinst succeeds"
+else
+	bad "reinstall postinst failed"
+fi
+expect "reboot + reinstall restores off at 03:00" 0 03:00
+[ ! -e "$KMVPN_FEED_MARKER" ] &&
+	grep -qx 'kmvpn-feed enable' "$work/initd.log" &&
+	grep -qx 'kmvpn-feed start' "$work/initd.log" &&
+	ok "recovery clears the record and re-enables kmvpn-feed" ||
+	bad "recovery left marker or feed disabled: $(cat "$work/initd.log")"
+
+# uci set failure is likewise not ignored: tail fails, feed disabled,
+# record marked retrying
 rm -rf "$UCI_STATE"; mkdir -p "$UCI_STATE"; : > "$KMVPN_FEED_CONFIG"
 printf 'feed' > "$UCI_STATE/kmvpn_feed.feed"
 setopt auto_upgrade 0; setopt upgrade_time 03:00
 sh "$root/openwrt/kmvpn/control/preinst"
 ship_defaults
-UCI_SET_FAIL=1 postinst_section 2>/dev/null
-[ -f "$KMVPN_FEED_MARKER" ] &&
-	ok "set failure keeps the record" ||
-	bad "set failure deleted the record"
+: > "$work/initd.log"
+if UCI_SET_FAIL=1 postinst_tail 2>/dev/null; then
+	bad "set failure: postinst succeeded"
+elif grep -qx 'kmvpn-feed disable' "$work/initd.log" &&
+	grep -qx 'state=retrying' "$KMVPN_FEED_MARKER"; then
+	ok "set failure fails install, disables feed, marks retrying"
+else
+	bad "set failure handling: $(cat "$work/initd.log") $(cat "$KMVPN_FEED_MARKER" 2>/dev/null)"
+fi
 rm -f "$KMVPN_FEED_MARKER"
+
+# forced-off path (upgrade, no record) with a commit failure also
+# leaves a retrying record, so reboot + reinstall cannot turn on
+rm -rf "$UCI_STATE" "$KMVPN_FEED_MARKER" "$KMVPN_FEED_MARKER_FALLBACK"
+mkdir -p "$UCI_STATE"
+ship_defaults
+if UCI_COMMIT_FAIL=1 postinst_tail 0.3.8 0.3.7 2>/dev/null; then
+	bad "forced off, commit failure: postinst succeeded"
+else
+	ok "forced off, commit failure: postinst exits non-zero"
+fi
+grep -qx 'state=retrying' "$KMVPN_FEED_MARKER" &&
+	grep -qx 'auto_upgrade=0' "$KMVPN_FEED_MARKER" &&
+	ok "forced off, commit failure leaves retrying record" ||
+	bad "forced off record: $(cat "$KMVPN_FEED_MARKER" 2>/dev/null)"
+ship_defaults
+sh "$root/openwrt/kmvpn/control/preinst"
+ship_defaults
+postinst_tail 0.3.8 0.3.7
+expect "forced off recovery stays off" 0 -
+
+# a damaged retrying record is not cleared and re-recorded from the
+# shipped defaults: preinst fails and leaves it for postinst/manual
+# recovery, which forces updates off on an upgrade
+rm -rf "$UCI_STATE"; mkdir -p "$UCI_STATE"; : > "$KMVPN_FEED_CONFIG"
+ship_defaults
+printf 'existing\nauto_upgrade=1\nstate=retrying\n' > "$KMVPN_FEED_MARKER"
+if sh "$root/openwrt/kmvpn/control/preinst" 2>/dev/null; then
+	bad "damaged retrying record: preinst succeeded"
+else
+	ok "damaged retrying record: preinst fails"
+fi
+[ -f "$KMVPN_FEED_MARKER" ] &&
+	ok "damaged retrying record preserved" ||
+	bad "damaged retrying record was cleared"
+postinst_section 0.3.8 0.3.7 2>/dev/null
+expect "damaged retrying record forces off" 0 04:00
+rm -f "$KMVPN_FEED_MARKER"
+
+# a stale "recorded" record (install stopped after preinst) is still
+# cleared and the current settings recorded afresh
+rm -rf "$UCI_STATE"; mkdir -p "$UCI_STATE"; : > "$KMVPN_FEED_CONFIG"
+printf 'feed' > "$UCI_STATE/kmvpn_feed.feed"
+setopt auto_upgrade 0; setopt upgrade_time 03:00
+printf 'fresh\nstate=recorded\n' > "$KMVPN_FEED_MARKER"
+sh "$root/openwrt/kmvpn/control/preinst"
+grep -qx 'auto_upgrade=0' "$KMVPN_FEED_MARKER" &&
+	ok "stale recorded record replaced by current settings" ||
+	bad "stale recorded record: $(cat "$KMVPN_FEED_MARKER" 2>/dev/null)"
+ship_defaults
+postinst_section
+expect "stale recorded record not applied" 0 03:00
+
+# while a retrying record exists kmvpn-upgrade treats auto as off,
+# so manually enabling kmvpn-feed cannot schedule updates
+eval "$(sed -n '/^pending_restore() {/,/^}/p' \
+	"$root/openwrt/kmvpn/files/usr/sbin/kmvpn-upgrade")"
+printf 'existing\nauto_upgrade=0\nupgrade_time=03:00\nstate=retrying\n' \
+	> "$KMVPN_FEED_MARKER"
+pending_restore &&
+	ok "pending_restore sees the retrying record" ||
+	bad "pending_restore missed the retrying record"
+grep -q 'if pending_restore; then auto=0; fi' \
+	"$root/openwrt/kmvpn/files/usr/sbin/kmvpn-upgrade" &&
+	ok "feed_config forces auto off while restore pending" ||
+	bad "feed_config pending guard missing"
+rm -f "$KMVPN_FEED_MARKER"
+pending_restore &&
+	bad "pending_restore true without a record" ||
+	ok "pending_restore clear after recovery"
 
 
 # shipped config carries the new-install defaults, and both package

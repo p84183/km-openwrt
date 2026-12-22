@@ -66,20 +66,26 @@ ensure_section() {
 }
 valid=
 if [ -n "$record" ]; then
-	# validate the whole record before applying any of it
-	l1= l2= l3= l4=
+	# validate the whole record before applying any of it; the state
+	# line is "recorded" from preinst, or "retrying" when a previous
+	# postinst could not commit the restore and kept the record for
+	# this install (preinst preserves those instead of re-recording)
+	l1= l2= l3= l4= l5=
 	{
 		IFS= read -r l1
 		IFS= read -r l2
 		IFS= read -r l3
 		IFS= read -r l4
+		IFS= read -r l5
 	} < "$record"
-	if [ "$l1" = fresh ] && [ -z "$l2" ]; then
+	if [ "$l1" = fresh ] && [ -z "$l3" ] &&
+	   { [ "$l2" = state=recorded ] || [ "$l2" = state=retrying ]; }; then
 		valid=1
 		ensure_section
 		set_opt auto_upgrade 1
 		set_opt upgrade_time 04:00
-	elif [ "$l1" = existing ] && [ -z "$l4" ]; then
+	elif [ "$l1" = existing ] && [ -z "$l5" ] &&
+	     { [ "$l4" = state=recorded ] || [ "$l4" = state=retrying ]; }; then
 		case "$l2" in auto_upgrade=*|auto_upgrade-absent) ;; *) l2= ;; esac
 		case "$l3" in upgrade_time=*|upgrade_time-absent) ;; *) l3= ;; esac
 		if [ -n "$l2" ] && [ -n "$l3" ]; then
@@ -105,8 +111,57 @@ if [ -n "$changed" ] && [ -z "$apply_failed" ]; then
 	# one retry: a transient failure should not fail the install
 	uci -q commit kmvpn_feed || uci -q commit kmvpn_feed || apply_failed=1
 fi
+# mark_retrying: flip the record's state to "retrying" in place
+# (same length, dd conv=notrunc, so no new allocation on a possibly
+# full overlay). preinst preserves a retrying record instead of
+# clearing and re-recording the shipped defaults, and kmvpn-upgrade
+# refuses to schedule automatic updates while one exists -- so a
+# reboot, a reinstall, or manually enabling kmvpn-feed cannot turn
+# automatic updates on before the restore has been committed. When
+# there was no valid record (the forced-off path), write one holding
+# the safe state that was meant to be committed.
+mark_retrying() {
+	if [ -n "$valid" ] && [ -n "$record" ]; then
+		size=$(wc -c < "$record")
+		# last line is "state=recorded\n": overwrite "recorded"
+		if printf 'retrying' | dd of="$record" bs=1 seek=$((size - 9)) \
+			conv=notrunc 2>/dev/null &&
+		   grep -qx 'state=retrying' "$record" 2>/dev/null; then
+			return 0
+		fi
+	fi
+	if [ -n "$valid" ] && [ "$l1" = fresh ]; then
+		keep="fresh
+state=retrying
+"
+	elif [ -n "$valid" ]; then
+		keep="existing
+$l2
+$l3
+state=retrying
+"
+	else
+		keep="existing
+auto_upgrade=0
+upgrade_time-absent
+state=retrying
+"
+	fi
+	for path in "$marker" "$fallback"; do
+		[ -n "$path" ] || continue
+		rm -f "$path" 2>/dev/null
+		if (umask 077; set -C; printf '%s' "$keep" > "$path") 2>/dev/null; then
+			record=$path
+			return 0
+		fi
+		rm -f "$path" 2>/dev/null
+	done
+	return 1
+}
 if [ -n "$apply_failed" ]; then
-	echo "kmvpn postinst: could not save the update settings (uci commit failed); keeping the record and leaving kmvpn-feed disabled so automatic updates stay off" >&2
+	mark_retrying ||
+		echo "kmvpn postinst: could not keep the pending-restore record either" >&2
+	echo "kmvpn postinst: could not save the update settings (uci set/commit failed); kmvpn-feed is left disabled and automatic updates stay off. Fix the storage problem, then reinstall the kmvpn package to finish restoring the settings -- do not just enable kmvpn-feed, the config on disk may still carry the shipped auto_upgrade=1" >&2
 else
 	rm -f "$marker" "$fallback"
 fi
@@ -121,12 +176,15 @@ fi
 # auto_upgrade=1: starting (or boot-enabling) kmvpn-feed would create
 # the cron entry now or after reboot, silently turning automatic
 # updates on. Fail closed instead: leave the service disabled and
-# report the install as failed; the kept record lets a reinstall
-# retry the restore. The VPN itself is already running.
+# report the install as failed; the record, marked retrying, lets a
+# reinstall finish the restore (preinst preserves it, kmvpn-upgrade
+# will not schedule automatic updates while it exists). The VPN
+# itself is already running.
+initd=${KMVPN_INIT_DIR:-/etc/init.d}
 if [ -n "$apply_failed" ]; then
-	/etc/init.d/kmvpn-feed disable 2>/dev/null
+	"$initd/kmvpn-feed" disable 2>/dev/null
 	exit 1
 fi
-/etc/init.d/kmvpn-feed enable
-/etc/init.d/kmvpn-feed start >/dev/null 2>&1
+"$initd/kmvpn-feed" enable
+"$initd/kmvpn-feed" start >/dev/null 2>&1
 exit 0

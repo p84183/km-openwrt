@@ -9,6 +9,15 @@
 # "option absent"); postinst restores them, or writes the defaults on a
 # fresh install. Runs as ipk preinst and apk pre-install/pre-upgrade.
 #
+# A record whose state postinst flipped to "retrying" means the last
+# install could not commit the restore (uci set/commit failed) and
+# left kmvpn-feed disabled. That record is the only copy of the
+# user's settings -- after a reboot the config on disk is the shipped
+# auto_upgrade=1 again -- so it is kept and applied by this install's
+# postinst instead of being cleared and re-recorded from the shipped
+# defaults. A plain "recorded" record is stale (an install that
+# stopped after preinst) and is cleared as before.
+#
 # Fail closed: if the record cannot be made, exit non-zero. opkg and
 # apk pre-install then abort before unpacking. apk pre-upgrade does
 # NOT abort on script failure (it only marks the package broken and
@@ -72,6 +81,53 @@ write_record() {
 	return 1
 }
 
+# pending_record <path>: succeeds when the file is a well-formed
+# record postinst marked "retrying" after a failed restore. A file
+# that mentions retrying but is not well-formed is fatal rather than
+# cleared: clearing it and re-recording the shipped defaults is
+# exactly the silent turn-on this guards against, while leaving it
+# makes postinst force automatic updates off on an upgrade.
+pending_record() {
+	[ -f "$1" ] && [ ! -L "$1" ] || return 1
+	grep -qx 'state=retrying' "$1" 2>/dev/null || return 1
+	l1= l2= l3= l4= l5=
+	{
+		IFS= read -r l1
+		IFS= read -r l2
+		IFS= read -r l3
+		IFS= read -r l4
+		IFS= read -r l5
+	} < "$1"
+	if [ "$l1" = fresh ] && [ "$l2" = state=retrying ] && [ -z "$l3" ]; then
+		return 0
+	fi
+	if [ "$l1" = existing ] && [ "$l4" = state=retrying ] && [ -z "$l5" ]; then
+		case "$l2" in auto_upgrade=*|auto_upgrade-absent) ;; *) l2= ;; esac
+		case "$l3" in upgrade_time=*|upgrade_time-absent) ;; *) l3= ;; esac
+		[ -n "$l2" ] && [ -n "$l3" ] && return 0
+	fi
+	fail "the pending update-settings record ($1) is damaged; automatic updates stay off until it is removed by hand after setting auto_upgrade in /etc/config/kmvpn_feed"
+}
+
+# Keep a pending-restore record from a failed postinst (see above):
+# clear only the other path, then let this install's postinst apply
+# the record. Checked before the stale-record clearing below.
+pending=
+for path in "$marker" "$fallback"; do
+	[ -n "$path" ] || continue
+	if pending_record "$path"; then pending=$path; break; fi
+done
+if [ -n "$pending" ]; then
+	for path in "$marker" "$fallback"; do
+		[ -n "$path" ] && [ "$path" != "$pending" ] || continue
+		rm -f "$path" 2>/dev/null
+		if [ -e "$path" ] || [ -L "$path" ]; then
+			fail "cannot clear the stale update-settings record ($path)"
+		fi
+	done
+	exit 0
+fi
+
 # Clear any record left behind by an earlier install that stopped
 # after preinst, before doing anything that can fail: otherwise an
 # early failure here (mktemp, uci parse error, config not a regular
@@ -107,6 +163,7 @@ read_opt() {
 
 if [ ! -e "$config" ]; then
 	record='fresh
+state=recorded
 '
 elif [ -f "$config" ]; then
 	read_opt auto_upgrade; auto=$opt_value auto_absent=$opt_absent
@@ -127,6 +184,8 @@ elif [ -f "$config" ]; then
 		record="${record}upgrade_time=$time
 "
 	fi
+	record="${record}state=recorded
+"
 else
 	fail "$config exists but is not a regular file"
 fi

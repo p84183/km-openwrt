@@ -143,6 +143,19 @@ just_started() {
 
 # ---- check ------------------------------------------------------------------
 
+# pending_restore: a postinst that could not commit the restored
+# update settings leaves its record marked state=retrying (see
+# control/postinst); preinst preserves it for the next install.
+pending_restore() {
+	local path
+	for path in "${KMVPN_FEED_MARKER:-/etc/kmvpn-feed-prev}" \
+		"${KMVPN_FEED_MARKER_FALLBACK:-/tmp/kmvpn-feed-prev}"; do
+		[ -f "$path" ] && [ ! -L "$path" ] &&
+			grep -qx 'state=retrying' "$path" 2>/dev/null && return 0
+	done
+	return 1
+}
+
 feed_config() {
 	config_load kmvpn_feed
 	config_get url feed url
@@ -154,6 +167,12 @@ feed_config() {
 	fi
 	config_get_bool auto feed auto_upgrade 0
 	config_get time feed upgrade_time 03:00
+	# a pending-restore record means an install could not commit the
+	# restored update settings and the config on disk may still carry
+	# the shipped auto_upgrade=1: never schedule or run automatic
+	# updates until a reinstall finishes the restore and removes it,
+	# even if kmvpn-feed was enabled by hand (DECISIONS D6f)
+	if pending_restore; then auto=0; fi
 	export KMVPN_FEED_TOKEN="$token"
 }
 
