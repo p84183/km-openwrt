@@ -17,6 +17,7 @@ func testClient() *Client {
 	cfg := &Config{Account: 42, Token: "tok"}
 	cfg.setDefaults()
 	cfg.StateDir = "/tmp/kmvpn-test"
+	cfg.FWBackend = fwNft // no probe: the tests replace nft with a script
 	c := New(cfg)
 	c.dnsWait = 0 // no dnsmasq here
 	return c

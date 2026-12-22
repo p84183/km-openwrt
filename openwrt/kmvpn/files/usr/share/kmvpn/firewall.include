@@ -1,0 +1,8 @@
+#!/bin/sh
+# fw3 runs this include after it has (re)built the firewall, also on
+# "fw3 reload" (option reload 1). kmvpn's iptables backend lives in its own
+# chains, but fw3 may drop the jumps into them: ask the running kmvpn to put
+# them back at once (it also checks every 10 s). Does nothing when kmvpn is
+# stopped or uses nftables (DECISIONS D4h).
+[ -x /usr/bin/kmvpn ] && /usr/bin/kmvpn fw-restore >/dev/null 2>&1
+exit 0

@@ -34,6 +34,13 @@ config kmvpn 'main'
 	# 開啟時路由器不回傳 IPv6 地址（AAAA），並擋住區網裝置往外的 IPv6，裝置會自動改用 IPv4 走 VPN。
 	# 智能模式不受影響（大陸網域的 IPv6 本來就會被隱藏，其他網站照常直連）。
 	option block_ipv6 '1'
+	# 防護規則（kill switch、強制區網 DNS、擋 IPv6、NTP 直連）用哪個防火牆載入：
+	# auto = 核心能跑 nftables 就用 nftables，不能（例如 Linksys MBE70 的 19.07 核心沒有 nft set／nat）就改用 iptables + ipset
+	# 也可以強制 nft 或 iptables（測試用）
+	option fw_backend 'auto'
+	# 高通硬體加速（ECM，例如 Linksys MBE70）：kmvpn 啟動、連上、切換模式、大陸清單更新時都會清掉已加速的連線，
+	# 讓它們重新經過路由和 kill switch。設成 1 則在 kmvpn 執行期間完全停用硬體加速（直連會變慢），停止服務時恢復
+	option accel_off '0'
 	# 大陸 IP 清單線上更新（同 App）：每天檢查 APNIC，有變才下載，存到 /etc/kmvpn/cn_ip.txt
 	option cn_update '1'
 	# 進階

@@ -161,6 +161,7 @@ func TestGuardRulesetKernel(t *testing.T) {
 		"off":    {LAN: []string{"br-lan"}, Tun: "kmvpn0"}, // only deletes (guardDown)
 	}
 	scripts := map[string]string{
+		"probe":    nftProbe, // must pass where the rules load (firewall.go)
 		"ntp":      ntpRuleset("eth0", "kmvpn0"),
 		"ntp-down": fmt.Sprintf("table ip %[1]s\ndelete table ip %[1]s\n", ntpNftTable),
 	}
@@ -430,5 +431,141 @@ func TestNftUsesFile(t *testing.T) {
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Errorf("temporary file %s left behind", path)
+	}
+}
+
+// fakeNft makes nft a script that fails while dir/fail exists.
+func fakeNft(t *testing.T) (dir string, fail func(bool)) {
+	dir = t.TempDir()
+	_ = os.WriteFile(dir+"/nft", []byte("#!/bin/sh\n[ -e "+dir+"/fail ] && { echo 'Could not process rule' >&2; exit 1; }\ncat \"$2\" >> "+dir+"/log\n"), 0o755)
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	return dir, func(on bool) {
+		if on {
+			_ = os.WriteFile(dir+"/fail", nil, 0o644)
+		} else {
+			_ = os.Remove(dir + "/fail")
+		}
+	}
+}
+
+// A guard that failed to load is tried again (fwWatch, every minute), also
+// with only the DNS redirect on (no login re-arms it then).
+func TestGuardRetryAfterFailure(t *testing.T) {
+	dir, fail := fakeNft(t)
+	c := testClient()
+	c.cfg.StateDir, c.cfg.Hook = dir, ""
+	c.status = newStatusWriter(dir)
+	c.cfg.KillSwitch = new(bool) // off
+	c.cfg.DNSRedirect = true
+	c.guard, c.wantKS = c.guardOptions(), false
+	fail(true)
+	c.armKillSwitch()
+	if c.guard.DNSRedirect || c.guardErr == "" || c.guardPending == nil {
+		t.Fatalf("after the failure: guard %+v err %q", c.guard, c.guardErr)
+	}
+	c.retryGuard() // still failing: nothing changes
+	if c.guard.DNSRedirect || c.guardPending == nil {
+		t.Fatal("failed retry changed the state")
+	}
+	fail(false)
+	c.retryGuard()
+	if !c.guard.DNSRedirect || c.guardErr != "" || c.guardPending != nil {
+		t.Fatalf("after the retry: guard %+v err %q", c.guard, c.guardErr)
+	}
+	if st := readStatus(t, dir); !st.DNSRedirect || st.GuardError != "" {
+		t.Fatalf("status: %+v", st)
+	}
+}
+
+// When arming again fails, what is still loaded (the DNS redirect kept
+// through the pause) is what the page shows.
+func TestGuardFailedReArmKeepsState(t *testing.T) {
+	dir, fail := fakeNft(t)
+	c := testClient()
+	c.cfg.StateDir, c.cfg.Hook = dir, ""
+	c.status = newStatusWriter(dir)
+	c.cfg.DNSRedirect = true
+	c.guard, c.wantKS = c.guardOptions(), true
+	c.armKillSwitch()
+	c.pauseKillSwitch()
+	if c.guard.KillSwitch || !c.guard.DNSRedirect {
+		t.Fatalf("paused: %+v", c.guard)
+	}
+	fail(true)
+	c.armKillSwitch()
+	if c.guard.KillSwitch || !c.guard.DNSRedirect || c.guardErr == "" {
+		t.Fatalf("failed re-arm: %+v err %q", c.guard, c.guardErr)
+	}
+	if st := readStatus(t, dir); st.KillSwitch || !st.DNSRedirect || st.GuardError == "" {
+		t.Fatalf("status: %+v", st)
+	}
+	// paused again before the retry: the retry must not arm the kill switch
+	c.pauseKillSwitch()
+	fail(false)
+	c.retryGuard()
+	if c.guard.KillSwitch || !c.guard.DNSRedirect {
+		t.Fatalf("retry armed the kill switch during the pause: %+v", c.guard)
+	}
+}
+
+// A mainland list that fails to load keeps the old one in c.guard; the
+// retry loads the new one.
+func TestGuardCNUpdateFailure(t *testing.T) {
+	dir, fail := fakeNft(t)
+	c := testClient()
+	c.cfg.Mode = "smart"
+	c.cfg.StateDir, c.cfg.Hook = dir, ""
+	c.status = newStatusWriter(dir)
+	c.cn, _ = cnip.Parse(strings.NewReader("1.0.1.0/24\n"))
+	c.guard, c.wantKS = c.guardOptions(), true
+	c.armKillSwitch()
+	fail(true)
+	l, _ := cnip.Parse(strings.NewReader("1.0.1.0/24\n36.0.0.0/8\n"))
+	c.applyCN(l)
+	if len(c.guard.CN) != 1 || c.guardPending == nil || len(c.guardPending.CN) != 2 {
+		t.Fatalf("guard %v pending %v", c.guard.CN, c.guardPending)
+	}
+	fail(false)
+	c.retryGuard()
+	if len(c.guard.CN) != 2 || c.guardPending != nil {
+		t.Fatalf("after the retry: %v", c.guard.CN)
+	}
+}
+
+// A mode switch whose guard fails is rolled back; nothing of the new mode
+// may be loaded later by retryGuard.
+func TestGuardSwitchModeFailureNoRetry(t *testing.T) {
+	dir, fail := fakeNft(t)
+	c := testClient()
+	c.cfg.StateDir, c.cfg.Hook, c.cfg.DNS = dir, "", "none"
+	c.cfg.CNRouteFile = dir + "/cn.txt"
+	c.cfg.CNUpdateFile = dir + "/none"
+	_ = os.WriteFile(c.cfg.CNRouteFile, []byte("1.0.1.0/24\n"), 0o644)
+	c.status = newStatusWriter(dir)
+	c.guard, c.wantKS = c.guardOptions(), true
+	c.armKillSwitch()
+	fail(true)
+	c.cnMu.Lock()
+	err := c.switchMode("smart")
+	c.cnMu.Unlock()
+	if err == nil || c.cfg.Mode != "global" {
+		t.Fatalf("switch: err %v mode %s", err, c.cfg.Mode)
+	}
+	if c.guardPending != nil {
+		t.Fatalf("failed switch left a pending guard: %+v", c.guardPending)
+	}
+	fail(false)
+	_ = os.Remove(dir + "/log")
+	c.retryGuard()
+	if b, _ := os.ReadFile(dir + "/log"); len(b) != 0 || c.guard.CN != nil {
+		t.Fatalf("retry loaded the smart mode guard:\n%s", b)
+	}
+	// a switch that works clears an earlier failure from the page
+	c.guardErr = "earlier"
+	c.cnMu.Lock()
+	err = c.switchMode("smart")
+	c.cnMu.Unlock()
+	if err != nil || c.guardErr != "" || readStatus(t, dir).GuardError != "" {
+		t.Fatalf("err %v guardErr %q", err, c.guardErr)
 	}
 }

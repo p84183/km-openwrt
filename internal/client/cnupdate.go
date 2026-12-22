@@ -78,7 +78,12 @@ func (c *Client) applyCN(l *cnip.List) {
 		c.dns.SetCN(l)
 	}
 	c.updateGuardCN(l)
-	if c.up == nil || c.cfg.Mode != "smart" {
+	if c.cfg.Mode != "smart" {
+		return
+	}
+	// existing direct connections to networks now on the list
+	defer c.flushAccel("mainland list updated")
+	if c.up == nil {
 		return
 	}
 	add, del := diffNets(old.Nets, l.Nets)

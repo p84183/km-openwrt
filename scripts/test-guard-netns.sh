@@ -5,6 +5,10 @@
 #
 #   go build -o /tmp/kmvpn ./cmd/kmvpn && sudo scripts/test-guard-netns.sh /tmp/kmvpn
 #
+# KMVPN_FW=iptables tests the iptables backend instead (firewall.go; needs
+# iptables, ip6tables, ipset): "kmvpn guard up" loads the rules, the way
+# kmvpn does on routers without nftables sets / nat (DECISIONS D4h).
+#
 #   km-lan (10.9.0.2) --br-lan-- km-rt --wan--    km-wan (8.8.8.8, 1.0.1.1)
 #                                      --kmvpn0-- km-vpn (8.8.8.8, 1.0.1.1)
 #
@@ -14,6 +18,7 @@
 # IPv6: km-lan fd09::2 / 2001:db8:9::2, km-wan 2001:db8:1::2 (the tunnel
 # never carries IPv6, like the real one).
 set -u
+FW=${KMVPN_FW:-nft}
 KMVPN=${1:?usage: $0 <kmvpn binary built for this machine>}
 KMVPN=$(cd "$(dirname "$KMVPN")" && pwd)/$(basename "$KMVPN")
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -93,9 +98,13 @@ except socket.timeout:
 except OSError as e:
     print("blocked")
 EOF
+# bound to each address, not 0.0.0.0: the answer must come from the address
+# asked, or NAT (the NTP masquerade) cannot match it
 for p in 53 123; do
-	nsx km-wan python3 "$WORK/udp.py" 0.0.0.0 $p wan >/dev/null 2>&1 &
-	nsx km-vpn python3 "$WORK/udp.py" 0.0.0.0 $p vpn >/dev/null 2>&1 &
+	for a in 8.8.8.8 1.0.1.1; do
+		nsx km-wan python3 "$WORK/udp.py" $a $p wan >/dev/null 2>&1 &
+		nsx km-vpn python3 "$WORK/udp.py" $a $p vpn >/dev/null 2>&1 &
+	done
 done
 nsx km-rt python3 "$WORK/udp.py" 10.9.0.1 53 router >/dev/null 2>&1 &
 sleep 1
@@ -119,13 +128,18 @@ tunnel_down() { nsx km-rt ip link del kmvpn0 2>/dev/null; }
 load() { # mode kill_switch dns_redirect [block_ipv6]
 	cat > "$WORK/cfg.json" <<EOF
 {"account":1,"token":"t","mode":"$1","kill_switch":$2,"dns_redirect":$3,"block_ipv6":${4:-false},"ntp_direct":true,
- "lan_devices":["br-lan"],"cn_route_file":"$ROOT/openwrt/kmvpn/files/usr/share/kmvpn/cn_ip.txt"}
+ "lan_devices":["br-lan"],"cn_route_file":"$ROOT/openwrt/kmvpn/files/usr/share/kmvpn/cn_ip.txt","fw_backend":"$FW"}
 EOF
-	nsx km-rt nft delete table ip kmvpn_guard 2>/dev/null
-	nsx km-rt nft delete table ip6 kmvpn_guard6 2>/dev/null
-	"$KMVPN" rules -c "$WORK/cfg.json" > "$WORK/rules.nft" || { echo "kmvpn rules failed"; exit 1; }
-	[ -s "$WORK/rules.nft" ] && nsx km-rt nft -f "$WORK/rules.nft"
-	echo "== mode=$1 kill_switch=$2 dns_redirect=$3 block_ipv6=${4:-false}"
+	if [ "$FW" = iptables ]; then
+		# replaces what the previous load put there, like kmvpn
+		nsx km-rt "$KMVPN" guard up -c "$WORK/cfg.json" >/dev/null || { echo "kmvpn guard up failed"; exit 1; }
+	else
+		nsx km-rt nft delete table ip kmvpn_guard 2>/dev/null
+		nsx km-rt nft delete table ip6 kmvpn_guard6 2>/dev/null
+		"$KMVPN" rules -c "$WORK/cfg.json" > "$WORK/rules.nft" || { echo "kmvpn rules failed"; exit 1; }
+		grep -qv '^#' "$WORK/rules.nft" && nsx km-rt nft -f "$WORK/rules.nft"
+	fi
+	echo "== [$FW] mode=$1 kill_switch=$2 dns_redirect=$3 block_ipv6=${4:-false}"
 }
 
 expect_ping() { # ns target ok|blocked what
@@ -186,9 +200,53 @@ tunnel_down
 load smart true false true
 expect_ping km-lan 2001:db8:1::2 ok "智能模式：block_ipv6 不生效，IPv6 照常直連"
 
+if [ "$FW" = iptables ]; then
+	# loaded twice: one jump, not two
+	load global true true true
+	load global true true true
+	n=$(nsx km-rt iptables -S FORWARD | grep -c -- '-j kmvpn_guard')
+	[ "$n" = 1 ] && echo "  pass: 重複載入：FORWARD 只有一條 jump" || { echo "  FAIL: $n jumps in FORWARD"; fail=1; }
+	# fw3 reload drops the jumps; kmvpn (fw-restore, 10 s check) puts them back
+	nsx km-rt iptables -D FORWARD -i br-lan -j kmvpn_guard
+	nsx km-rt iptables -t nat -D PREROUTING -i br-lan -j kmvpn_dns
+	nsx km-rt ip6tables -D FORWARD -i br-lan -j kmvpn_guard
+	expect_ping km-lan 8.8.8.8 ok "模擬 fw3 清掉 jump：補回前沒擋"
+	nsx km-rt "$KMVPN" guard up -c "$WORK/cfg.json" >/dev/null
+	expect_ping km-lan 8.8.8.8 blocked "補回 jump 後：區網 -> 國外 IP"
+	expect_ping km-lan 2001:db8:1::2 blocked "補回 jump 後：區網 -> 外部 IPv6"
+	expect_udp 8.8.8.8 53 router "補回 jump 後：強制區網 DNS"
+	# a flushed chain is refilled too
+	nsx km-rt iptables -F kmvpn_guard
+	nsx km-rt "$KMVPN" guard up -c "$WORK/cfg.json" >/dev/null
+	expect_ping km-lan 8.8.8.8 blocked "chain 被清空後補回：區網 -> 國外 IP"
+fi
+
+# NTP direct while connected: kmvpn's mark / masquerade rules, and the
+# policy route the way kmvpn adds it (ntp.go)
+load global true false
+nsx km-rt "$KMVPN" guard up -ntp-wan wan -c "$WORK/cfg.json" >/dev/null || { echo "kmvpn guard up -ntp-wan failed"; exit 1; }
+nsx km-rt ip rule add fwmark 0x10000000/0x10000000 lookup 7123 priority 7123
+nsx km-rt ip route add default via 172.31.0.2 dev wan table 7123
+tunnel_up global
+expect_udp 8.8.8.8 123 wan "NTP 直連，連線中：區網 NTP 走 WAN"
+expect_udp 8.8.8.8 53 vpn "NTP 直連，連線中：區網其他 UDP 仍走 VPN"
+got=$(nsx km-rt python3 "$WORK/ask.py" 8.8.8.8 123)
+if [ "$got" = wan ]; then echo "  pass: NTP 直連，連線中：路由器自己的 NTP 走 WAN（masquerade） -> $got"; else echo "  FAIL: 路由器自己的 NTP -> $got (want wan)"; fail=1; fi
+tunnel_down
+nsx km-rt ip rule del priority 7123
+nsx km-rt ip route flush table 7123
+nsx km-rt "$KMVPN" guard down -c "$WORK/cfg.json" >/dev/null
+
 load global false false false
-nsx km-rt nft list table ip kmvpn_guard >/dev/null 2>&1 && { echo "  FAIL: table left behind"; fail=1; }
-nsx km-rt nft list table ip6 kmvpn_guard6 >/dev/null 2>&1 && { echo "  FAIL: ip6 table left behind"; fail=1; }
+if [ "$FW" = iptables ]; then
+	for t in iptables ip6tables; do
+		nsx km-rt $t-save | grep -q kmvpn_ && { echo "  FAIL: $t rules left behind"; nsx km-rt $t-save | grep kmvpn_; fail=1; }
+	done
+	nsx km-rt ipset list -n | grep -q kmvpn_ && { echo "  FAIL: ipset left behind"; fail=1; }
+else
+	nsx km-rt nft list table ip kmvpn_guard >/dev/null 2>&1 && { echo "  FAIL: table left behind"; fail=1; }
+	nsx km-rt nft list table ip6 kmvpn_guard6 >/dev/null 2>&1 && { echo "  FAIL: ip6 table left behind"; fail=1; }
+fi
 
 [ $fail = 0 ] && echo "ALL PASSED" || echo "SOME TESTS FAILED"
 exit $fail

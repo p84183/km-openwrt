@@ -31,7 +31,13 @@ func usage() {
   kmvpn lines -ping [-c config.json]
                                   測量已存清單裡每條線路的延遲（毫秒，JSON；-1 = 逾時），不經過 VPN
   kmvpn status [-c config.json]   顯示目前狀態（JSON）
-  kmvpn rules  [-c config.json]   顯示 kill switch／強制區網 DNS 的 nftables 規則（不會套用）
+  kmvpn rules  [-c config.json]   顯示 kill switch／強制區網 DNS／擋 IPv6 的規則（不會套用），
+                                  第一行註明會用 nftables 還是 iptables
+  kmvpn guard up|down [-c config.json] [-ntp-wan DEV]
+                                  只套用／移除上面那些規則，不連 VPN（測試用；kmvpn 執行中不要用）；
+                                  -ntp-wan 一併載入 NTP 直連的規則（不含 policy route）
+  kmvpn fw-restore [-c config.json]
+                                  請執行中的 kmvpn 補回 iptables 規則（fw3 重建防火牆後由 include 呼叫）
   kmvpn cleanup [-c config.json]  清除 kmvpn 留下的防火牆規則與 DNS 設定（停止服務時自動執行）
   kmvpn feed version [-url URL]   顯示更新來源（feed）上的版本
   kmvpn feed sync -path apk/<arch> -dir DIR [-url URL]
@@ -59,13 +65,14 @@ func main() {
 		return
 	}
 	sub := ""
-	if cmd == "cnip" && len(args) > 0 {
+	if (cmd == "cnip" || cmd == "guard") && len(args) > 0 {
 		sub, args = args[0], args[1:]
 	}
 	fs := flag.NewFlagSet(cmd, flag.ExitOnError)
 	cfgPath := fs.String("c", defaultConfig, "config file")
 	outPath := fs.String("o", "", "lines: write the list here instead of the cache")
 	ping := fs.Bool("ping", false, "lines: measure the saved lines instead")
+	ntpWan := fs.String("ntp-wan", "", "guard up: also load the NTP bypass rules for this WAN device")
 	_ = fs.Parse(args)
 	log.SetFlags(0)
 	log.SetOutput(os.Stdout) // procd logs stdout as daemon.info, stderr as daemon.err
@@ -77,6 +84,9 @@ func main() {
 		// mode did (init script).
 		hup := make(chan os.Signal, 1)
 		signal.Notify(hup, syscall.SIGHUP)
+		// SIGUSR1 (kmvpn fw-restore): fw3 rebuilt the firewall
+		usr1 := make(chan os.Signal, 1)
+		signal.Notify(usr1, syscall.SIGUSR1)
 		cfg := mustConfig(*cfgPath)
 		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 		defer stop()
@@ -90,6 +100,11 @@ func main() {
 			for range hup {
 				c.ReloadCN()
 				c.ReloadMode(ctx, *cfgPath)
+			}
+		}()
+		go func() {
+			for range usr1 {
+				c.RestoreFirewall()
 			}
 		}()
 		_ = c.Run(ctx)
@@ -145,12 +160,32 @@ func main() {
 			fmt.Fprintf(os.Stderr, "設定錯誤: %v\n", err)
 			os.Exit(1)
 		}
-		r, err := client.GuardRuleset(cfg)
+		r, err := client.Rules(cfg)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "%v\n", err)
 			os.Exit(1)
 		}
 		fmt.Print(r)
+	case "guard":
+		if sub != "up" && sub != "down" {
+			usage()
+			os.Exit(2)
+		}
+		cfg, err := client.LoadConfig(*cfgPath)
+		if cfg == nil {
+			fmt.Fprintf(os.Stderr, "設定錯誤: %v\n", err)
+			os.Exit(1)
+		}
+		if err := client.ApplyGuard(cfg, sub == "up", *ntpWan); err != nil {
+			fmt.Fprintf(os.Stderr, "%v\n", err)
+			os.Exit(1)
+		}
+	case "fw-restore":
+		cfg := client.LoadConfigLoose(*cfgPath)
+		if err := client.SignalFirewallRestore(cfg); err != nil {
+			fmt.Fprintf(os.Stderr, "%v\n", err)
+			os.Exit(1)
+		}
 	case "cleanup":
 		cfg, err := client.LoadConfig(*cfgPath)
 		if cfg == nil {

@@ -105,6 +105,12 @@ type Client struct {
 	guard    guardOptions // what is installed now
 	wantKS   bool         // kill switch enabled in the config
 	guardSet bool
+	guardErr string // why the guard could not be installed
+	// guardPending: wanted but not loaded (the load failed; what was loaded
+	// before stays, and c.guard says what that is). retryGuard tries again.
+	guardPending *guardOptions
+	fw           firewall      // chosen in takeOver (firewall.go)
+	fwKick       chan struct{} // SIGUSR1: put the iptables rules back now
 
 	dnsWait time.Duration // how long to wait for dnsmasq after restarting it
 }
@@ -115,6 +121,7 @@ func New(cfg *Config) *Client {
 		api:    api.New(cfg.APIURL, cfg.DomainFallback, cfg.ClientType, cfg.Lang, cfg.AppVersion),
 		status: newStatusWriter(cfg.StateDir),
 		token:  cfg.Token,
+		fwKick: make(chan struct{}, 1),
 
 		dnsWait: dnsRestartWait,
 	}
@@ -130,7 +137,7 @@ func (c *Client) Run(ctx context.Context) error {
 	go c.statusLoop(statusCtx)
 	defer c.status.update(func(s *Status) {
 		s.State, s.Message, s.KillSwitch, s.DNSRedirect, s.KillSwitchPaused = StateStopped, "", false, false, false
-		s.BlockIPv6 = false
+		s.BlockIPv6, s.GuardError, s.NTPError, s.AccelError, s.AccelOff = false, "", "", "", false
 	})
 
 	c.cnMu.Lock()
@@ -166,9 +173,18 @@ func (c *Client) Run(ctx context.Context) error {
 			if c.dnsPinned {
 				c.setDNS("")
 			}
-			guardDown()
+			c.firewall().guardRemove()
+			_ = restoreAccel(c.cfg)
+			_ = os.Remove(c.fwBackendFile())
 		}
 	}()
+	{
+		// iptables: put the rules back after fw3 rebuilt the firewall
+		// (stopped before the guard is removed above)
+		ctx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		go c.fwWatch(ctx)
+	}
 
 	if c.cfg.CNAutoUpdate() { // does nothing while no list is in use
 		ctx, cancel := context.WithCancel(ctx)
@@ -731,10 +747,12 @@ func (c *Client) bringUp(serverIP net.IP, li proto.LoginInfo) (*upState, error) 
 
 	if c.cfg.NTPBypass() {
 		// not fatal: the tunnel works without it
-		if err := ntpBypassUp(rb, wan, tun.Name); err != nil {
+		if err := ntpBypassUp(c.firewall(), rb, wan, tun.Name); err != nil {
 			log.Printf("ntp bypass disabled: %v", err)
+			c.status.update(func(s *Status) { s.NTPError = err.Error() })
 		} else {
 			u.ntpBypass = true
+			c.status.update(func(s *Status) { s.NTPError = "" })
 		}
 	}
 
@@ -754,6 +772,9 @@ func (c *Client) bringUp(serverIP net.IP, li proto.LoginInfo) (*upState, error) 
 	u.pointDNS()
 	ok = true
 	c.up = u
+	// connections that went direct before (and were taken over by the
+	// hardware) get routed again: into the tunnel now
+	c.flushAccel("tunnel up")
 	return u, nil
 }
 
@@ -793,7 +814,7 @@ func (u *upState) down() {
 	}
 	u.c.guardMu.Unlock()
 	if u.ntpBypass && u.c.isOwner() {
-		ntpBypassDown()
+		ntpBypassDown(u.c.firewall())
 	}
 	// routes through the device disappear with it
 	if u.tun != nil {
@@ -827,16 +848,25 @@ func hostNet(ip net.IP) *net.IPNet {
 func (c *Client) armKillSwitch() {
 	c.guardMu.Lock()
 	defer c.guardMu.Unlock()
-	if !c.guardSet || (c.wantKS && !c.guard.KillSwitch) {
+	if !c.guardSet || (c.wantKS && !c.guard.KillSwitch) || c.guardPending != nil {
 		g := c.guard
-		g.KillSwitch = c.wantKS
-		if g.any() {
-			if err := guardUp(g); err != nil {
-				log.Printf("kill switch / dns redirect / ipv6 block NOT active: %v", err)
-				g.KillSwitch, g.DNSRedirect, g.BlockIPv6 = false, false, false
-			}
+		if c.guardPending != nil {
+			g = *c.guardPending // what the config wants, not what failed to load
 		}
-		c.guard, c.guardSet = g, true
+		g.KillSwitch = c.wantKS
+		c.guardErr = ""
+		if err := c.guardUp(g); err != nil { // nothing enabled: removes leftovers
+			log.Printf("kill switch / dns redirect / ipv6 block NOT active: %v", err)
+			p := g
+			c.guardErr, c.guardPending = err.Error(), &p
+			if !c.guardSet { // nothing loaded yet
+				g.KillSwitch, g.DNSRedirect, g.BlockIPv6 = false, false, false
+				c.guard = g
+			} // else: the guard of before is still loaded, and c.guard says so
+		} else {
+			c.guard, c.guardPending = g, nil
+		}
+		c.guardSet = true
 	}
 	if c.wantKS && c.dns != nil && !c.dnsPinned {
 		// dnsmasq -> forwarder until kmvpn stops; while the tunnel is down
@@ -849,6 +879,7 @@ func (c *Client) armKillSwitch() {
 		s.ChosenMode = c.cfg.ChosenMode
 		s.Mode, s.KillSwitch, s.DNSRedirect, s.KillSwitchPaused = c.cfg.Mode, c.guard.KillSwitch, c.guard.DNSRedirect, false
 		s.BlockIPv6 = c.guard.BlockIPv6
+		s.GuardError = c.guardErr
 	})
 }
 
@@ -860,11 +891,17 @@ func (c *Client) pauseKillSwitch() {
 	if !c.wantKS {
 		return
 	}
+	if c.guardPending != nil {
+		c.guardPending.KillSwitch = false // a retry must not arm it again
+	}
 	if c.guard.KillSwitch {
 		g := c.guard
 		g.KillSwitch = false
-		if err := guardUp(g); err != nil {
+		if err := c.guardUp(g); err != nil {
 			log.Printf("kill switch: %v", err)
+			if c.guardPending == nil { // still blocking: try lifting it again
+				c.setPending(g, "kill switch not paused: "+err.Error())
+			}
 		} else {
 			c.guard = g
 			log.Printf("kill switch paused until the next connection")

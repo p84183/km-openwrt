@@ -247,13 +247,19 @@ func (c *Client) switchMode(mode string) (err error) {
 	}
 	g := c.guardOptions()
 	g.KillSwitch = c.guard.KillSwitch
-	if err := guardUp(g); err != nil {
+	if err := c.guardUp(g); err != nil {
 		if c.up != nil {
 			_, _ = changeRoutes(c.up.tun.Name, nil, add)
 		}
 		return err
 	}
 	c.guard = g
+	if c.guardPending != nil || c.guardErr != "" {
+		// what failed to load before is replaced by this mode's guard
+		c.guardPending, c.guardErr = nil, ""
+		c.status.update(func(s *Status) { s.GuardError = "" })
+	}
+	c.flushAccel("mode switched")
 	if mode != "smart" && c.cfg.DNSMode() != "split" {
 		c.cn = nil // not needed; also stops the daily update
 	}

@@ -16,7 +16,15 @@
    - 12-18（每 5 分鐘擋 30 秒）：59 次全部自己連回，香港 0–8 秒，深圳 8–18 秒（中位數 9 秒）。記錄程式 14:48 停止，原因不明。
 5. [ ] **伺服器要求換線**：用真實帳號觸發 `SHOULD_CHANGE_SERVER`，確認會換到別台。
 6. [ ] **指定線路實測**：LuCI 選一台指定線路，確認只連那台、訊號格正確；國家線路行為不變。依國家分組的選單（12-22）要在 Bootstrap 和實際用的主題各看一次：展開時線路縮排、收起時顯示「國家 線路名」。
-7. [ ] **OpenWrt 19.07 實測**（MBE70，D4g）：kill switch、強制區網 DNS、IPv6 阻擋、NTP 直連在 nft 0.9.2 + 4.14 核心生效；`nft list tables` 要看到 kmvpn_guard、kmvpn_ntp，DNS 轉向和 NTP masquerade 是 nat 鏈，要確認跟 fw3（iptables）的 nat 並存正常。
+7. [ ] **OpenWrt 19.07 實測**（MBE70，D4g、D4h）：nft 規則在這台核心載不進去，下一版起應自動改用 iptables。在 MBE70 上依序確認（結果貼回來）：
+   - 後端：`logread | grep -e firewall: -e guard -e "hardware acceleration"`，要看到 `firewall: iptables (nftables probe failed ...)`、`guard (iptables): kill switch on ...`；LuCI 狀態表有「防火牆後端：iptables + ipset」、沒有紅字。
+   - 規則：`iptables -S FORWARD | head -3`（第一條是 `-i br-lan -j kmvpn_guard`）、`iptables -t nat -S | grep kmvpn`、`ip6tables -S FORWARD | head -2`、`iptables -t mangle -S | grep kmvpn`；`ipset list kmvpn_cn | head -8`（智能模式，Number of entries 約 8800）。
+   - 斷線擋住：連線中把 VPN 伺服器擋掉（或 `kill -STOP $(pidof kmvpn)`，記得 `kill -CONT`），區網電腦開國外網站要立刻失敗，不會改走原本的網路。
+   - fw3 reload：`iptables -S FORWARD | head -3; fw3 reload; iptables -S FORWARD | head -3; sleep 11; iptables -S FORWARD | head -3`（`-t nat -S PREROUTING`、`-t mangle -S PREROUTING`、`-t mangle -S OUTPUT`、`-t nat -S POSTROUTING` 也各看一次）。kmvpn 的 jump 要排在第一條（`-P` 那行之後），不能只是還在。第二次就在最前面表示 include 生效；第三次才在最前面表示靠 10 秒檢查，`logread | grep "rules were missing"`。
+   - NTP 直連：連線中 `logread | grep "ntp bypass"`；`iptables -t mangle -S kmvpn_ntp_mark | tail -1` 的計數在校時後會增加（`iptables -t mangle -L kmvpn_ntp_mark -v -n`）；路由器 `ntpd -q -p pool.ntp.org` 能校時；區網電腦校時（Windows：`w32tm /resync`）成功。
+   - ipset 載入時間：智能模式下 `logread` 看 `guard (iptables)` 和前一行的時間差；`kmvpn cnip update` 後看更新時有沒有斷線。
+   - mark 有沒有撞：`iptables-save -t mangle | grep -i mark; ip rule`，除了 kmvpn 的 0x10000000/0x10000000 以外，不要有別的規則用到 0x10000000 這個 bit。
+   - 硬體加速：`logread | grep "hardware acceleration"` 要看到 flushed。先停 kmvpn，在區網電腦開一個大檔下載（國外網站），再用全域模式啟動 kmvpn：下載應該斷掉或卡住後從 VPN 重新開始；如果繼續全速跑完，就是加速的連線漏出去了，請貼 `cat /sys/kernel/debug/ecm/ecm_db/connection_count_simple` 和 log。
 8. [ ] **MIPS 實測**：`mips`／`mipsel` 只有編譯過，沒在真機上跑（記憶體、效能）。
 9. [ ] **自訂分流規則**：LuCI 指定網域／IP 一定走 VPN 或一定直連。
 10. [ ] 確定目標機型；有低階機（≤16MB flash / ≤64MB RAM）需求時評估改 C 或 UPX 壓縮。

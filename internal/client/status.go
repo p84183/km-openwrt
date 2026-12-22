@@ -50,6 +50,12 @@ type Status struct {
 	BlockIPv6   bool   `json:"block_ipv6"`   // LAN IPv6 block installed
 	// KillSwitchPaused: lifted because of an account error
 	KillSwitchPaused bool `json:"kill_switch_paused,omitempty"`
+
+	FWBackend  string `json:"fw_backend,omitempty"`  // nft or iptables (firewall.go)
+	GuardError string `json:"guard_error,omitempty"` // why the guard is not installed
+	NTPError   string `json:"ntp_error,omitempty"`   // why the NTP bypass is not installed
+	AccelError string `json:"accel_error,omitempty"` // hardware acceleration not flushed / stopped (accel.go)
+	AccelOff   bool   `json:"accel_off,omitempty"`   // hardware acceleration stopped by kmvpn
 }
 
 // heapKB is the live Go heap. runtime/metrics doesn't stop the world, unlike
