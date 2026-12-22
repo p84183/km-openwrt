@@ -11,7 +11,7 @@ kmvpn-upgrade         # 有新版就下載並安裝（VPN 會中斷幾秒）
 
 - 推 `v*` tag 時，CI 把該版套件推到 **private** repo `p84183/km-openwrt-feed`（只放套件、每次整個覆蓋，舊版在 Releases）。
 - `kmvpn-upgrade` 用 token 經 GitHub API 只下載自己架構的那份（約 3MB）到 `/tmp/kmvpn-feed/`，再交給 apk（25.12）或 opkg（24.10）。不寫進套件來源的原因見 [DECISIONS D6](DECISIONS.md)。
-- 安全性：apk 用 `/etc/apk/keys/km-openwrt.pem` 驗每個 `.apk`；`.ipk` 沒有簽章，所以先用 `usign` 與 `/etc/opkg/keys/` 驗 `Packages` 索引，再比對每個 `.ipk` 的 SHA256。兩把公鑰都包在 kmvpn 套件裡。
+- 安全性：apk 用 `/etc/apk/keys/km-openwrt.pem` 驗每個 `.apk`；`.ipk` 沒有簽章，所以先用 `usign` 與 `/etc/opkg/keys/` 驗 `Packages` 索引，再比對每個 `.ipk` 的 SHA256。兩把公鑰都包在 kmvpn 套件裡（apk 的是 `/etc/apk/keys/km-openwrt-kmvpn.pem`，postinst 另外留一份不屬於套件的 `km-openwrt.pem`，移除 kmvpn 也不會刪，見 DECISIONS D6c）。
 
 feed 的目錄結構：
 
@@ -136,5 +136,5 @@ apk update && apk upgrade
 | `HTTP 401（token 無效或已過期）` | token 打錯或過期，產生新的換上 |
 | `HTTP 404（網址錯誤，或 token 沒有這個 repo 的讀取權限）` | token 沒選到 `km-openwrt-feed`，或 feed 還沒發佈過 |
 | `Packages 簽章驗證失敗` | `/etc/opkg/keys/` 裡沒有我們的公鑰（舊版套件沒帶），先手動裝一次新版 |
-| `UNTRUSTED signature` | `/etc/apk/keys/km-openwrt.pem` 不見了或金鑰換過 |
+| `UNTRUSTED signature` | `/etc/apk/keys/km-openwrt.pem` 不見了（0.3.5 以前移除 kmvpn 會一起刪掉，見 DECISIONS D6c）或金鑰換過，再放一次 |
 | `x509: certificate has expired or is not yet valid` | 路由器時間不對，等 NTP 校時完再試 |

@@ -21,7 +21,7 @@
 
 - 25.12 用 apk，24.10 以前與 GL.iNet 原廠韌體用 ipk，兩種都出。
 - apk 要用 apk-tools v3 的 `mkpkg`，macOS 沒有，所以在 CI 用 SDK 內附的 apk 產生（`scripts/mkapk.sh`）。打包前先 `chown 0:0`，CI 會檢查檔案擁有者。
-- apk 由 CI 用 secret `APK_SIGN_KEY` 簽章；公鑰也包在套件裡（`/etc/apk/keys/km-openwrt.pem`）。
+- apk 由 CI 用 secret `APK_SIGN_KEY` 簽章；公鑰也包在套件裡（`/etc/apk/keys/km-openwrt-kmvpn.pem`，0.3.5 以前是 `km-openwrt.pem`，見 D6c）。
 
 ### D4. 行為對齊 App
 
@@ -95,6 +95,12 @@
 - 「回報版本」排在「用戶端類型」下面（使用者決定）。
 - 訊號格：比照 App，展開選單時 `kmvpn lines -ping` 量每台伺服器（UDP 測速最多 2 次、各 2 秒，沒回應改量 TCP 連線），每條線路取最快，指定線路顯示該台（鍵 `s<LineServerId>`）；分級同 App（≤100ms 4 格、≤300 3 格、≤500 2 格、≤2000 1 格、其餘打叉）。量測綁 WAN 介面。
 
+### D4g. 支援 OpenWrt 19.07（nft 0.9.2）（2026-12-22）
+
+- Linksys MBE70（19.07，nft 0.9.2）上 kill switch、強制區網 DNS、IPv6 阻擋、NTP 直連都沒生效，log 是 `nft: Could not open file "/dev/stdin"`：kmvpn 用 `nft -f -` 從 stdin 載入，nft 會去開 `/dev/stdin`，19.07 沒有這個檔。改成先寫進暫存檔（`/tmp/kmvpn-*.nft`，RAM）再 `nft -f <檔案>`，載入完就刪。`scripts/soak.sh` 在路由器上的那段也改成檔案。
+- 規則語法以 nft 0.9.2 為準：強制區網 DNS 原本用 `meta l4proto { tcp, udp } th dport 53`，`th` 可能比 0.9.2 新，改成 udp、tcp 各一條。其他（命名 priority 加減、`!= { }`、interval set 的 `auto-merge`、`ct direction`、`reject with icmp(v6) type`、`masquerade`、`type route`）0.9.2 都能載。
+- CI 新增 `nft-0-9-2` job：從 netfilter.org 編 libnftnl 1.1.4 + nftables 0.9.2，在 network namespace 載入每一組規則（含 NTP 表），再用它跑 `scripts/test-guard-netns.sh`。限制：runner 是新核心，19.07 的 4.14 核心與所需 kmod-nft-* 模組沒有驗到；19.07 的防火牆是 iptables（fw3），nft 的 nat 鏈（DNS 轉向、NTP masquerade）能否和它並存也只能在路由器上確認。
+
 ### D5. 程式碼放在 GitHub private repo
 
 - `p84183/km-openwrt`：private。
@@ -113,11 +119,23 @@
 - 使用者要的流程：先裝一個很小、不分架構的 `luci-app-kmvpn`，打開後填 token，依路由器架構從 feed 下載 kmvpn 並安裝。代價：第一次安裝多一步填 token，裝好之前 VPN 不能用；簽章公鑰也要包在 LuCI 套件裡。
 - `luci-app-kmvpn` 不再相依 `kmvpn`；選單不再要求 `/etc/config/kmvpn`。沒有 `/usr/bin/kmvpn` 時頁面只顯示安裝畫面。
 - **由瀏覽器下載**：feed 是私有的，要送 `Authorization` 標頭，路由器預設的 uclient-fetch 做不到（見 D6），kmvpn 本身又還沒裝。所以頁面在瀏覽器裡帶 token 向 GitHub API 下載（GitHub API 允許跨來源請求），再經 LuCI 的 cgi-upload 傳到路由器 `/tmp/kmvpn-setup/`。不加裝 curl 等套件。
-- 路由器端 `/usr/libexec/kmvpn-setup` 檢查後安裝，跟 kmvpn-upgrade 同樣的檢查：每個檔案比對 `files.txt` 的 SHA256；opkg 用套件內的 usign 公鑰（`/usr/share/kmvpn-setup/keys/`）驗 `Packages` 再比對每個 `.ipk`；apk 先把公鑰放進 `/etc/apk/keys/`（沒有時才放），由 apk 驗簽章。依賴套件不在時先 `opkg update`／`apk update`。在背景安裝，頁面輪詢結果，完成後重新整理。feed 上的 `luci-app-kmvpn` 也一起裝，讓兩者版本一致。
+- 路由器端 `/usr/libexec/kmvpn-setup` 檢查後安裝，跟 kmvpn-upgrade 同樣的檢查：每個檔案比對 `files.txt` 的 SHA256；opkg 用套件內的 usign 公鑰（`/usr/share/kmvpn-setup/keys/`）驗 `Packages` 再比對每個 `.ipk`；apk 先把公鑰放進 `/etc/apk/keys/km-openwrt.pem`（沒有時才放，不屬於任何套件，見 D6c），由 apk 驗簽章。依賴套件不在時先 `opkg update`／`apk update`。在背景安裝，頁面輪詢結果，完成後重新整理。feed 上的 `luci-app-kmvpn` 也一起裝，讓兩者版本一致。
 - 架構對應 `DISTRIB_ARCH`：`mipsel_*`、`mips_*`、`aarch64_*`、`x86_64`、`i386_*`、`arm_cortex-a*` → armv7、`arm_arm926ej-s`／`xscale`／`arm1176jzf-s`／`mpcore` → armv5；其他（含 ARMv4 的 `arm_fa526`、riscv64、mips64）顯示不支援。
 - token 存進 `/etc/config/kmvpn_feed`（不存在就先建立），之後 kmvpn-upgrade 沿用。
 - 2026-12-22：頁面不再用 rpcd 的 `uci set`/`uci commit` 存 token 和網址，改成上傳 `/tmp/kmvpn-setup/feed.json`，由 `kmvpn-setup start` 用 uci 指令寫入後刪除（下載成功後才寫，同前）。原因：LuCI 各版（19.07 到 master）的 ACL 都只開 ubus `uci` 的 add/apply/confirm/delete/order/rename/set，沒有 `commit`（LuCI 自己走 apply 流程），uhttpd 在 ACL 這層就回 -32002 Access denied，所以安裝頁填了 token 一定失敗（留空用內建 token 時不寫設定，才沒發現）；MBE70 實際遇到。不在 ACL 加 `commit`：rpcd 在 apply 等待確認期間也會拒絕 commit。寫入時 token 不放在指令參數（`jshn -R` 讀檔、`uci batch` 從 stdin），先檢查暫存的值再 commit（`uci batch` 有指令失敗也回 0），不符就還原並在安裝前停下。命令列已有未提交的 `kmvpn_feed` 變更時拒絕寫入（提示先 commit 或 revert），不碰別人的暫存；LuCI 的暫存在 rpcd 各 session 的目錄，不受影響。已知限制：檢查到 commit 之間若有人同時用命令列改 `kmvpn_feed`，會一起被提交或還原。
 - 2026-12-21 使用者決定**把 token 內建進 LuCI 套件**，只裝 UI 就好：tag 建置時 CI 從 secret `FEED_TOKEN` 注入 `/usr/share/kmvpn-setup/feed-token`，內建 token 不寫進設定檔、也不顯示：安裝頁面和進階設定的 token 欄留空（預設網址）就用內建的，填了就用填的，自訂網址用填的那個。代價：套件等同密鑰，拿到的人能抽出 token 下載 feed binary（D6 不公開的理由就只剩不外流），所以用專門的唯讀 token、PR／main 建置不包、套件不外流；token 到期前要換 secret 並推新 tag，路由器更新 LuCI 套件後自動用新 token。簽章私鑰永遠不包，公鑰本來就在套件裡；25.12 第一次裝 UI 套件仍要先放公鑰或 `--allow-untrusted`，內建公鑰驗不了套件自己。
+
+### D6c. 套件自帶的 apk 公鑰改名（2026-12-22）
+
+- 問題：kmvpn 0.3.5 以前的 apk 套件自帶 `/etc/apk/keys/km-openwrt.pem`，跟 README 要使用者手動放的公鑰同名。apk 安裝時把手動放的檔案收編成套件的檔案，`apk del kmvpn` 就一起刪掉，之後裝 `luci-app-kmvpn`（或再裝 kmvpn）出現 `UNTRUSTED signature`。`scripts/test-apk-keys.sh` 用 SDK 的 apk 在暫存 root 重現：手動放公鑰 → 裝舊版 → 移除 → 公鑰不見、下一個套件 UNTRUSTED。安裝時 apk 直接蓋過手動放的同名檔，不報衝突（TODO 裡 25.12 公鑰衝突那一項的答案）；`luci-app-kmvpn` 的 kmvpn-setup 先放的公鑰也一樣被收編。
+- 做法：套件改帶 `/etc/apk/keys/km-openwrt-kmvpn.pem`（apk v3 依公鑰本身比對簽章，檔名不影響）。postinst 在 apk 系統上，`km-openwrt.pem` 不存在時從套件那份複製一份，這份不屬於任何套件，移除 kmvpn 也留著。
+- 舊版升級：從 0.3.5 升上來時 apk 會刪掉舊版擁有的 `km-openwrt.pem`（新版沒有這個檔），postinst（post-upgrade 也跑）再補回來，所以升級後移除 kmvpn 也不會 UNTRUSTED。已經在舊版移除過、公鑰被刪的路由器，要照 README 再放一次公鑰。
+- 代價：移除 kmvpn 後路由器仍信任我們的公鑰，跟 README 手動放公鑰、kmvpn-setup 先放公鑰的結果一樣。CI 每次跑 `scripts/test-apk-keys.sh`（舊版行為、新版、只用 `--allow-untrusted` 安裝、舊版升新版四種情況）。
+
+### D6d. 更新來源 token 欄位不讓瀏覽器自動填入（2026-12-22）
+
+- 使用者發現進階設定「更新來源」的 token 好像被預填。程式不會預填：`/etc/config/kmvpn_feed` 的 token 預設是空的，內建 token 只在下載時讀出、不寫進設定也不顯示（D6b）。原因是 LuCI 的密碼欄（`password = true`）沒有設定 `autocomplete`，瀏覽器或密碼管理器會把存過的登入密碼（例如路由器 root 密碼）填進去，前面的「網址」欄被當成帳號欄；這時按儲存，填入的值就存成 feed token，之後更新改用它而不是內建 token，下載失敗。
+- 做法：更新來源 token 欄和安裝頁的 token 欄設 `autocomplete="new-password"`（另加 LastPass、1Password 的忽略屬性）。已經被存進去的值要清掉：`uci delete kmvpn_feed.feed.token; uci commit kmvpn_feed`，或在頁面清空 token 欄後儲存。沒在真的瀏覽器加密碼管理器上驗證；基本設定的帳號密碼／token 欄沒有改。
 
 ### D7. IPv6：全域模式擋住（2026-12-15）
 
