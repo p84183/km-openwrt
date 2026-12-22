@@ -525,10 +525,17 @@ func TestGuardCNUpdateFailure(t *testing.T) {
 	if len(c.guard.CN) != 1 || c.guardPending == nil || len(c.guardPending.CN) != 2 {
 		t.Fatalf("guard %v pending %v", c.guard.CN, c.guardPending)
 	}
+	// shown on the page, saying the old list still works
+	if st := readStatus(t, dir); !strings.Contains(st.GuardError, "previous list is still in use") || !st.KillSwitch {
+		t.Fatalf("status after the failed update: %+v", st)
+	}
 	fail(false)
 	c.retryGuard()
 	if len(c.guard.CN) != 2 || c.guardPending != nil {
 		t.Fatalf("after the retry: %v", c.guard.CN)
+	}
+	if st := readStatus(t, dir); st.GuardError != "" {
+		t.Fatalf("red text left after the retry: %q", st.GuardError)
 	}
 }
 
@@ -567,5 +574,41 @@ func TestGuardSwitchModeFailureNoRetry(t *testing.T) {
 	c.cnMu.Unlock()
 	if err != nil || c.guardErr != "" || readStatus(t, dir).GuardError != "" {
 		t.Fatalf("err %v guardErr %q", err, c.guardErr)
+	}
+}
+
+// A pause that failed to lift the kill switch is not undone by a mode
+// switch: the switch loads the new mode with the kill switch lifted.
+func TestGuardSwitchModeKeepsFailedPause(t *testing.T) {
+	dir, fail := fakeNft(t)
+	c := testClient()
+	c.cfg.StateDir, c.cfg.Hook, c.cfg.DNS = dir, "", "none"
+	c.cfg.CNRouteFile = dir + "/cn.txt"
+	c.cfg.CNUpdateFile = dir + "/none"
+	_ = os.WriteFile(c.cfg.CNRouteFile, []byte("1.0.1.0/24\n"), 0o644)
+	c.status = newStatusWriter(dir)
+	c.guard, c.wantKS = c.guardOptions(), true
+	c.armKillSwitch()
+	fail(true)
+	c.pauseKillSwitch() // account error, but the kill switch stays loaded
+	if !c.guard.KillSwitch || c.guardPending == nil || c.guardPending.KillSwitch {
+		t.Fatalf("failed pause: guard %+v pending %+v", c.guard, c.guardPending)
+	}
+	fail(false)
+	_ = os.Remove(dir + "/log")
+	c.cnMu.Lock()
+	err := c.switchMode("smart")
+	c.cnMu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.guard.KillSwitch || c.guardPending != nil {
+		t.Fatalf("switch armed the paused kill switch: guard %+v pending %+v", c.guard, c.guardPending)
+	}
+	if b, _ := os.ReadFile(dir + "/log"); strings.Contains(string(b), `comment "kill switch"`) {
+		t.Fatalf("kill switch loaded by the switch:\n%s", b)
+	}
+	if st := readStatus(t, dir); st.KillSwitch || st.Mode != "smart" {
+		t.Fatalf("status: %+v", st)
 	}
 }
