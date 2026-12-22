@@ -184,7 +184,7 @@ func TestGuardRulesetKernel(t *testing.T) {
 		if o.KillSwitch && !strings.Contains(string(out), "reject with tcp reset") {
 			t.Errorf("%s: rules not loaded:\n%s", name, out)
 		}
-		if has := strings.Contains(string(out), "reject with icmpv6 admin-prohibited"); has != o.BlockIPv6 {
+		if has := strings.Contains(string(out), `comment "ipv6 block"`); has != o.BlockIPv6 {
 			t.Errorf("%s: ipv6 block loaded=%v, want %v:\n%s", name, has, o.BlockIPv6, out)
 		}
 		if o.CN != nil && !strings.Contains(string(out), "223.255.252.0/23") {
