@@ -27,9 +27,12 @@ get)
 	fi
 	[ -f "$UCI_STATE/$2" ] || { [ -n "$quiet" ] || echo "uci: Entry not found" >&2; exit 1; }
 	cat "$UCI_STATE/$2" ;;
-set) printf '%s' "${2#*=}" > "$UCI_STATE/${2%%=*}" ;;
+set) [ -n "${UCI_SET_FAIL:-}" ] && exit 1
+	printf '%s' "${2#*=}" > "$UCI_STATE/${2%%=*}" ;;
 delete) rm -f "$UCI_STATE/$2" ;;
-commit) echo x >> "$UCI_STATE/.commits" ;;
+commit) echo x >> "$UCI_STATE/.commit-attempts"
+	[ -n "${UCI_COMMIT_FAIL:-}" ] && exit 1
+	echo x >> "$UCI_STATE/.commits" ;;
 *) exit 1 ;;
 esac
 STUB
@@ -234,6 +237,89 @@ printf 'existing\nauto_upgrade=1\nupgrade_time=04:00\n' > "$work/victim"
 ln -s "$work/victim" "$KMVPN_FEED_MARKER"
 postinst_section 0.3.8 0.3.7 2>/dev/null
 expect "upgrade with symlinked marker forces off" 0 04:00
+
+
+# stale marker from an earlier install that stopped after preinst,
+# then an early recording failure (uci parse error): preinst must
+# clear the stale record first, so the apk upgrade that proceeds
+# anyway sees no record and forces updates off instead of applying
+# the old "fresh"/on record
+rm -rf "$UCI_STATE"; mkdir -p "$UCI_STATE"; : > "$KMVPN_FEED_CONFIG"
+printf 'feed' > "$UCI_STATE/kmvpn_feed.feed"
+setopt auto_upgrade 0; setopt upgrade_time 03:00
+printf 'fresh\n' > "$KMVPN_FEED_MARKER"
+printf 'existing\nauto_upgrade=1\nupgrade_time=04:00\n' > "$KMVPN_FEED_MARKER_FALLBACK"
+if UCI_PARSE_ERROR=1 sh "$root/openwrt/kmvpn/control/preinst" 2>/dev/null; then
+	bad "stale marker, early failure: preinst succeeded"
+else
+	ok "stale marker, early failure: preinst fails"
+fi
+[ ! -e "$KMVPN_FEED_MARKER" ] && [ ! -e "$KMVPN_FEED_MARKER_FALLBACK" ] &&
+	ok "stale markers cleared on early failure" ||
+	bad "stale marker survived early failure"
+ship_defaults
+postinst_section 0.3.8 0.3.7 2>/dev/null
+expect "apk upgrade after early failure forces off, stale record not applied" 0 04:00
+
+# a successful record at the primary path clears a stale fallback
+rm -rf "$UCI_STATE"; mkdir -p "$UCI_STATE"; : > "$KMVPN_FEED_CONFIG"
+printf 'feed' > "$UCI_STATE/kmvpn_feed.feed"
+setopt auto_upgrade 0; setopt upgrade_time 03:00
+printf 'fresh\n' > "$KMVPN_FEED_MARKER_FALLBACK"
+sh "$root/openwrt/kmvpn/control/preinst"
+[ -f "$KMVPN_FEED_MARKER" ] && [ ! -e "$KMVPN_FEED_MARKER_FALLBACK" ] &&
+	ok "record at primary clears stale fallback" ||
+	bad "stale fallback survived successful record"
+ship_defaults
+postinst_section
+expect "primary record restored, stale fallback ignored" 0 03:00
+
+# a stale marker that cannot be cleared (a directory in the way)
+# fails preinst instead of being left for postinst to misread
+rm -rf "$UCI_STATE" "$KMVPN_FEED_MARKER" "$KMVPN_FEED_MARKER_FALLBACK"
+mkdir -p "$UCI_STATE" "$KMVPN_FEED_MARKER"; : > "$KMVPN_FEED_CONFIG"
+printf 'feed' > "$UCI_STATE/kmvpn_feed.feed"
+setopt auto_upgrade 0; setopt upgrade_time 03:00
+if sh "$root/openwrt/kmvpn/control/preinst" 2>/dev/null; then
+	bad "unclearable stale marker: preinst succeeded"
+else
+	ok "unclearable stale marker: preinst fails"
+fi
+rmdir "$KMVPN_FEED_MARKER"
+
+# uci commit failure in postinst: retried once, then the record is
+# kept and the install is failed with kmvpn-feed left disabled, so a
+# reboot cannot fall back to the shipped auto_upgrade=1
+rm -rf "$UCI_STATE"; mkdir -p "$UCI_STATE"; : > "$KMVPN_FEED_CONFIG"
+printf 'feed' > "$UCI_STATE/kmvpn_feed.feed"
+setopt auto_upgrade 0; setopt upgrade_time 03:00
+sh "$root/openwrt/kmvpn/control/preinst"
+ship_defaults
+UCI_COMMIT_FAIL=1 postinst_section 2>/dev/null
+[ "$(wc -l < "$UCI_STATE/.commit-attempts")" = 2 ] &&
+	ok "commit failure retried once" ||
+	bad "commit attempts: $(cat "$UCI_STATE/.commit-attempts" 2>/dev/null | wc -l)"
+[ -f "$KMVPN_FEED_MARKER" ] &&
+	ok "commit failure keeps the record" ||
+	bad "commit failure deleted the record"
+grep -q 'apply_failed' "$root/openwrt/kmvpn/control/postinst" &&
+grep -A2 'if \[ -n "$apply_failed" \]; then' "$root/openwrt/kmvpn/control/postinst" |
+	grep -q 'kmvpn-feed disable' &&
+	ok "commit failure disables kmvpn-feed and fails install" ||
+	bad "commit failure does not fail closed"
+rm -f "$KMVPN_FEED_MARKER"
+
+# uci set failure is likewise not ignored: record kept
+rm -rf "$UCI_STATE"; mkdir -p "$UCI_STATE"; : > "$KMVPN_FEED_CONFIG"
+printf 'feed' > "$UCI_STATE/kmvpn_feed.feed"
+setopt auto_upgrade 0; setopt upgrade_time 03:00
+sh "$root/openwrt/kmvpn/control/preinst"
+ship_defaults
+UCI_SET_FAIL=1 postinst_section 2>/dev/null
+[ -f "$KMVPN_FEED_MARKER" ] &&
+	ok "set failure keeps the record" ||
+	bad "set failure deleted the record"
+rm -f "$KMVPN_FEED_MARKER"
 
 
 # shipped config carries the new-install defaults, and both package

@@ -29,6 +29,11 @@ fail() {
 	# put them back so an aborted upgrade does not leave the VPN down.
 	# Only opkg passes "upgrade" as $1; apk pre-upgrade gets versions
 	# and its failure does not abort, so postinst handles that path.
+	# Trade-off: enable+start is unconditional because prerm already
+	# disabled the services and preinst cannot know whether the user
+	# had them disabled on purpose -- an aborted upgrade may turn a
+	# deliberately disabled service back on (DECISIONS D6f). Leaving
+	# the VPN down after a failed upgrade is the worse outcome.
 	if [ "$script_arg" = upgrade ]; then
 		initd=${KMVPN_INIT_DIR:-/etc/init.d}
 		"$initd/kmvpn" enable 2>/dev/null
@@ -48,12 +53,38 @@ write_record() {
 		[ -n "$path" ] || continue
 		rm -f "$path" 2>/dev/null
 		if (umask 077; set -C; printf '%s' "$1" > "$path") 2>/dev/null; then
+			# a stale record at the other path must not outlive
+			# this one: postinst reads the primary first, but if
+			# this record is later removed the stale one would
+			# be applied instead
+			other=$fallback; [ "$path" = "$fallback" ] && other=$marker
+			if [ -n "$other" ]; then
+				rm -f "$other" 2>/dev/null
+				if [ -e "$other" ] || [ -L "$other" ]; then
+					rm -f "$path" 2>/dev/null
+					return 1
+				fi
+			fi
 			return 0
 		fi
 		rm -f "$path" 2>/dev/null
 	done
 	return 1
 }
+
+# Clear any record left behind by an earlier install that stopped
+# after preinst, before doing anything that can fail: otherwise an
+# early failure here (mktemp, uci parse error, config not a regular
+# file) leaves the stale record in place, and on apk -- where a
+# pre-upgrade failure does not abort the upgrade -- postinst would
+# apply that old record instead of forcing automatic updates off.
+for path in "$marker" "$fallback"; do
+	[ -n "$path" ] || continue
+	rm -f "$path" 2>/dev/null
+	if [ -e "$path" ] || [ -L "$path" ]; then
+		fail "cannot clear the stale update-settings record ($path)"
+	fi
+done
 
 # read_opt <option>: prints the value, or "absent" when the option (or
 # section) does not exist. Any other uci failure (parse error, I/O)
