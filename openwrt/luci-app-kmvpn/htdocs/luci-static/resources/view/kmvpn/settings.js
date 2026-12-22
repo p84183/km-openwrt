@@ -339,7 +339,8 @@ function startUpgrade(node) {
 }
 
 // polls the state file until the background install ends; installing
-// luci-app-kmvpn restarts rpcd, so failed reads are expected for a while
+// luci-app-kmvpn reloads rpcd (it re-execs, keeping the session), so a
+// read may fail briefly around that; keep polling through it
 function waitUpgrade(node) {
 	var deadline = Date.now() + 5 * 60 * 1000;
 	return new Promise(function(resolve) {
@@ -354,7 +355,7 @@ function waitUpgrade(node) {
 					return resolve();
 				}
 				// failed, or nothing to install. No state at all: the file
-				// could not be read (rpcd restarting), keep waiting
+				// could not be read (rpcd reloading), keep waiting
 				if (u.state && u.state != 'upgrading') {
 					renderUpgrade(node, u);
 					return resolve();
@@ -600,7 +601,8 @@ function runSetup(node, info, token, url) {
 }
 
 // polls the state file until the background install ends; installing
-// luci-app-kmvpn restarts rpcd, so failed reads are expected for a while
+// luci-app-kmvpn reloads rpcd (it re-execs, keeping the session), so a
+// read may fail briefly around that; keep polling through it
 function waitSetup(node, info) {
 	var deadline = Date.now() + 5 * 60 * 1000;
 	return new Promise(function(resolve) {

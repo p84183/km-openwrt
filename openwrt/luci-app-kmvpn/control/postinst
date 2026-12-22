@@ -8,5 +8,8 @@ uci -q get luci.languages.zh_tw >/dev/null || {
 	uci -q commit luci
 }
 rm -rf /tmp/luci-indexcache* /tmp/luci-modulecache
-/etc/init.d/rpcd restart 2>/dev/null
+# reload, not restart (like luci.mk's default postinst): rpcd freezes the
+# sessions, re-execs itself and thaws them back, recomputing ACLs from the
+# new acl.d, so updating the UI does not log the user out of LuCI
+/etc/init.d/rpcd reload 2>/dev/null
 exit 0

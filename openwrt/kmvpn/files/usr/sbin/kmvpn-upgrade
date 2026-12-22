@@ -284,7 +284,7 @@ upgrade_opkg() {
 		set -- "$@" "$f"
 	done
 	# Only hold the kill switch when kmvpn itself is being replaced:
-	# a UI-only install does not stop kmvpn (its postinst only restarts
+	# a UI-only install does not stop kmvpn (its postinst only reloads
 	# rpcd), so there is no handoff to wait for and nothing to recover
 	# if it fails. Holding anyway would leave the shutdown marker for
 	# release_kill_switch to wait out (HANDOFF_WAIT) with the page
@@ -514,8 +514,8 @@ main() {
 		fi
 		cp "$STATE" "$STATE.prev" 2>/dev/null || rm -f "$STATE.prev"
 		save_install upgrading "準備中"
-		# detached, so it survives the rpcd restart that installing
-		# luci-app-kmvpn causes. The pid file stops start-stop-daemon from
+		# detached, so it survives the rpcd reload (re-exec) that
+		# installing luci-app-kmvpn causes. The pid file stops start-stop-daemon from
 		# taking other running shells (this one included) as "already running"
 		if command -v start-stop-daemon >/dev/null 2>&1; then
 			start-stop-daemon -S -b -m -p "$PIDFILE" -x /usr/sbin/kmvpn-upgrade -- background 7>&-
