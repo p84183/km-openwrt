@@ -40,6 +40,8 @@ jobs:
           curl -fsSL "$OPENWRT_SDK" | tar --zstd -x -C "$RUNNER_TEMP/sdk" --strip-components=1 --wildcards '*/staging_dir/host/*'
           echo "APK=$RUNNER_TEMP/sdk/staging_dir/host/bin/apk" >> "$GITHUB_ENV"
           "$RUNNER_TEMP/sdk/staging_dir/host/bin/apk" --version
+      - name: Our public key in /etc/apk/keys survives removing kmvpn
+        run: sudo env APK="$APK" scripts/test-apk-keys.sh
       - name: Load the apk signing key
         env:
           APK_SIGN_KEY_PEM: ${{ secrets.APK_SIGN_KEY }}
@@ -127,6 +129,21 @@ jobs:
             grep -A3 "acl:" "$RUNNER_TEMP/pkg.txt" | sort | uniq -c
             if grep -E "nobody|nogroup|(user|group): runner" "$RUNNER_TEMP/pkg.txt"; then echo "::error::$f: files not owned by root"; exit 1; fi
           done
+      - name: The kmvpn .apk ships km-openwrt-kmvpn.pem and runs the postinst on install and upgrade
+        if: env.APK_SIGN_KEY != ''
+        run: |
+          # DECISIONS D6c: never km-openwrt.pem (the hand-placed name); the
+          # postinst, which keeps an unowned km-openwrt.pem, must be both scripts
+          for f in dist/kmvpn-*.apk; do
+            "$APK" adbdump "$f" > "$RUNNER_TEMP/pkg.txt"
+            grep -n 'km-openwrt' "$RUNNER_TEMP/pkg.txt" | grep -v '#' || true
+            grep -qE 'name: km-openwrt-kmvpn\.pem$' "$RUNNER_TEMP/pkg.txt" || { echo "::error::$f: no /etc/apk/keys/km-openwrt-kmvpn.pem"; exit 1; }
+            if grep -qE 'name: km-openwrt\.pem$' "$RUNNER_TEMP/pkg.txt"; then echo "::error::$f: ships km-openwrt.pem"; exit 1; fi
+            for s in post-install post-upgrade; do
+              awk -v s="$s:" '$1 == s { on = 1; next } on && /^ *[a-z-]+:/ && $1 !~ /^#/ { on = 0 } on' "$RUNNER_TEMP/pkg.txt" > "$RUNNER_TEMP/script.txt"
+              grep -q 'apk key: begin' "$RUNNER_TEMP/script.txt" || { echo "::error::$f: $s script lacks the apk key lines"; sed -n '/scripts:/,+12p' "$RUNNER_TEMP/pkg.txt"; exit 1; }
+            done
+          done
       - name: Check that apk can read the feed index
         if: env.APK_SIGN_KEY != ''
         run: |
@@ -161,3 +178,45 @@ jobs:
           FEED_DEPLOY_KEY: ${{ secrets.FEED_DEPLOY_KEY }}
           FEED_REPO: ${{ vars.FEED_REPO || 'p84183/km-openwrt-feed' }}
         run: scripts/publish-feed.sh
+
+  # OpenWrt 19.07 ships nftables 0.9.2: the rules kmvpn loads (kill switch,
+  # DNS redirect, IPv6 block, NTP direct) must parse there too (DECISIONS D4g)
+  nft-0-9-2:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Build libnftnl 1.1.4 and nftables 0.9.2
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libmnl-dev bison flex pkg-config iproute2 python3
+          p=$RUNNER_TEMP/nft092
+          cd "$RUNNER_TEMP"
+          curl -fsSLO https://www.netfilter.org/projects/libnftnl/files/libnftnl-1.1.4.tar.bz2
+          curl -fsSLO https://www.netfilter.org/projects/nftables/files/nftables-0.9.2.tar.bz2
+          # sha256 from netfilter.org download pages:
+          #   https://www.netfilter.org/projects/libnftnl/downloads.html
+          #   https://www.netfilter.org/projects/nftables/downloads.html
+          echo "c8c7988347adf261efac5bba59f8e5f995ffb65f247a88cc144e69620573ed20  libnftnl-1.1.4.tar.bz2" | sha256sum -c -
+          echo "5cb66180143e6bfc774f4eb316206d40ac1cb6df269a90882404cbf7165513f5  nftables-0.9.2.tar.bz2" | sha256sum -c -
+          tar -xjf libnftnl-1.1.4.tar.bz2
+          tar -xjf nftables-0.9.2.tar.bz2
+          (cd libnftnl-1.1.4 && ./configure -q --prefix="$p" CFLAGS="-O2 -fcommon" && make -s -j"$(nproc)" && make -s install)
+          (cd nftables-0.9.2 && PKG_CONFIG_PATH="$p/lib/pkgconfig" ./configure -q --prefix="$p" \
+            --disable-man-doc --without-cli --without-json --with-mini-gmp --disable-python CFLAGS="-O2 -fcommon" \
+            && make -s -j"$(nproc)" && make -s install)
+          LD_LIBRARY_PATH="$p/lib" "$p/sbin/nft" --version
+          echo "NFT092=$p" >> "$GITHUB_ENV"
+      - name: Rules load with nft 0.9.2
+        run: |
+          go test -c -o "$RUNNER_TEMP/client.test" ./internal/client
+          cd internal/client
+          sudo env LD_LIBRARY_PATH="$NFT092/lib" KMVPN_TEST_NFT="$NFT092/sbin/nft" "$RUNNER_TEMP/client.test" -test.run 'TestGuardRulesetKernel' -test.v
+      - name: Kill switch with nft 0.9.2 in network namespaces
+        run: |
+          go build -o "$RUNNER_TEMP/kmvpn" ./cmd/kmvpn
+          sudo env PATH="$NFT092/sbin:$PATH" LD_LIBRARY_PATH="$NFT092/lib" sh -c 'nft --version && scripts/test-guard-netns.sh "$1"' sh "$RUNNER_TEMP/kmvpn"

@@ -1,5 +1,16 @@
 #!/bin/sh
 [ -n "${IPKG_INSTROOT}" ] && exit 0
+# apk key: begin
+# OpenWrt 25.12+ (apk): keep our public key as km-openwrt.pem, a file no
+# package owns, so it stays when kmvpn is removed and luci-app-kmvpn (or a
+# later kmvpn) still installs. The package's own copy is
+# km-openwrt-kmvpn.pem; kmvpn 0.3.5 and older shipped km-openwrt.pem itself,
+# so apk deleted it on removal and on the upgrade to this version
+# (DECISIONS D6c).
+if [ -f /etc/apk/keys/km-openwrt-kmvpn.pem ] && [ ! -f /etc/apk/keys/km-openwrt.pem ]; then
+	cp /etc/apk/keys/km-openwrt-kmvpn.pem /etc/apk/keys/km-openwrt.pem
+fi
+# apk key: end
 if [ -f /etc/uci-defaults/90-kmvpn ]; then
 	( . /etc/uci-defaults/90-kmvpn ) && rm -f /etc/uci-defaults/90-kmvpn
 fi

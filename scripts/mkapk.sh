@@ -57,7 +57,9 @@ echo "$label" > "$work/files/usr/share/kmvpn/pkgarch"
 chmod 755 "$work/files/usr/bin/kmvpn"
 if [ -n "$APK_SIGN_KEY" ] && [ -f "$root/dist/km-openwrt.pem" ]; then
 	mkdir -p "$work/files/etc/apk/keys"
-	cp "$root/dist/km-openwrt.pem" "$work/files/etc/apk/keys/km-openwrt.pem"
+	# not km-openwrt.pem: that is the name users put there by hand (README),
+	# and apk deletes a package's files when it is removed (DECISIONS D6c)
+	cp "$root/dist/km-openwrt.pem" "$work/files/etc/apk/keys/km-openwrt-kmvpn.pem"
 fi
 printf '%s\n' /etc/config/kmvpn /etc/config/kmvpn_feed > "$work/files/lib/apk/packages/kmvpn.conffiles"
 meta --info "name:kmvpn" --info "description:KM VPN client for OpenWrt ($label)" \
