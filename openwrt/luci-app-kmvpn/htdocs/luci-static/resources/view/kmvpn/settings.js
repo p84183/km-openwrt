@@ -178,30 +178,77 @@ function fmtRate(n) {
 	return fmtBytes(n) + '/s';
 }
 
-// one sample per render; the rate uses the real time between samples,
-// as a poll can be late (busy router, background tab)
+// One sample per render; the rate uses the real time between samples,
+// as a poll can be late (busy router, background tab). kmvpn syncs the
+// counters to status.json every second, so a 3s poll sees fresh values
+// and steady traffic draws a flat line, not a sawtooth. The sampling
+// below also keys off the status "updated" stamp: if it has not moved,
+// there is no new counter to sample (an older kmvpn only syncs every
+// >5s, and an idle tunnel does not rewrite the file), so the chart
+// waits for the next real sample instead of alternating 0 and 2x.
 function sampleRate(st) {
 	var now = Date.now(), rx = +st.rx_bytes, tx = +st.tx_bytes,
+	    since = (+st.since || 0) + '/' + (+st.reconnects || 0),
+	    updated = +st.updated || 0,
 	    point = { rx: 0, tx: 0 };
+	function baseline() {
+		rateLast = { t: now, rx: rx, tx: tx, since: since,
+		             updated: updated, seenAt: now, point: point };
+	}
+	function push(p, n) {
+		for (var i = 0; i < (n || 1); i++) rateHist.push(p);
+		while (rateHist.length > RATE_POINTS) rateHist.shift();
+	}
 	if (st.state == 'connected' && isFinite(rx) && isFinite(tx)) {
 		rateSeen = true;
-		if (rateLast) {
+		if (!rateLast || since != rateLast.since) {
+			// first sample, or it reconnected (even if the new
+			// counters already passed the old ones): a fresh
+			// baseline, not a spike
+			baseline();
+			push(point);
+		} else if (updated && updated == rateLast.updated) {
+			// no new counters since the last poll: keep showing
+			// the last rate briefly, then the tunnel really is
+			// idle and the line drops to zero
+			if (now - rateLast.seenAt > 7000) {
+				rateLast.t = now;
+				rateLast.point = point;
+				push(point);
+				return point;
+			}
+			return rateLast.point;
+		} else {
 			var dt = (now - rateLast.t) / 1000;
-			// counters only grow; a smaller one means the tunnel
-			// reconnected and restarted them, not a negative rate
-			if (dt > 0) {
+			if (dt > 15) {
+				// background tab: the gap is not "the last 3 minutes"
+				// any more, so start the chart over instead of
+				// squeezing a long average into one slot
+				rateHist = [];
+				baseline();
+				push(point);
+			} else if (dt > 0) {
+				// counters only grow within a connection; a smaller
+				// one means they restarted, not a negative rate.
+				// Fill one slot per poll interval the sample spans,
+				// so a 6s-old counter does not compress time.
 				point.rx = rx >= rateLast.rx ? (rx - rateLast.rx) / dt : 0;
 				point.tx = tx >= rateLast.tx ? (tx - rateLast.tx) / dt : 0;
+				baseline();
+				push(point, Math.max(1, Math.min(5, Math.round(dt / 3))));
+			} else {
+				return rateLast.point;
 			}
 		}
-		rateLast = { t: now, rx: rx, tx: tx };
 	} else {
 		// disconnected or no counters: the line drops to zero and the
-		// next connection starts from its own counters, no spike
+		// next connection starts from its own counters, no spike.
+		// Before the first connection there is nothing to draw yet,
+		// so do not fill the chart with zeroes while waiting.
 		rateLast = null;
+		if (!rateSeen) return point;
+		push(point);
 	}
-	rateHist.push(point);
-	if (rateHist.length > RATE_POINTS) rateHist.shift();
 	return point;
 }
 

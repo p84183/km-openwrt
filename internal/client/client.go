@@ -87,6 +87,8 @@ type Client struct {
 	everUp     bool // a session came up since kmvpn started
 	speedSeq   uint32
 	rx, tx     atomic.Uint64
+	lastRx     uint64 // last counters written to status.json (statusLoop only)
+	lastTx     uint64
 	reconnects int
 
 	cnMu sync.Mutex      // guards cn, up, line, dns and cfg.Mode/ChosenMode (list updates, mode changes)
@@ -123,6 +125,9 @@ func (c *Client) API() *api.Client { return c.api }
 // Run keeps the VPN up until ctx is cancelled.
 func (c *Client) Run(ctx context.Context) error {
 	c.status.update(func(s *Status) { *s = Status{State: StateStarting, Since: time.Now().Unix()} })
+	statusCtx, cancelStatus := context.WithCancel(ctx)
+	defer cancelStatus()
+	go c.statusLoop(statusCtx)
 	defer c.status.update(func(s *Status) {
 		s.State, s.Message, s.KillSwitch, s.DNSRedirect, s.KillSwitchPaused = StateStopped, "", false, false, false
 		s.BlockIPv6 = false
@@ -457,6 +462,7 @@ func (c *Client) session(ctx context.Context, cand candidate, memberIP string, t
 		s.ServerIP, s.ServerPort = cand.server.ServerIP, port
 		s.TunnelIP, s.DNS = li.IP.String(), li.DNS.String()
 		s.Since = time.Now().Unix()
+		s.RxBytes, s.TxBytes = c.rx.Load(), c.tx.Load()
 	})
 
 	res.changeServer, res.err = c.forward(ctx, conn, up.tun)
@@ -532,6 +538,35 @@ func commandError(cmd proto.Command) error {
 	return nil
 }
 
+// statusLoop keeps the traffic counters in status.json at most a second
+// old, so LuCI can turn successive polls into a rate without the old
+// packet-loop sync (every >5s, and only while packets arrived) making
+// steady traffic look like a sawtooth. It writes only when a counter
+// changed: an idle tunnel does not rewrite the file every second, and
+// the default state dir is tmpfs (/var/run/kmvpn), not flash.
+func (c *Client) statusLoop(ctx context.Context) {
+	c.syncCounters()
+	t := time.NewTicker(time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			c.syncCounters()
+		}
+	}
+}
+
+func (c *Client) syncCounters() {
+	rx, tx := c.rx.Load(), c.tx.Load()
+	if rx == c.lastRx && tx == c.lastTx {
+		return
+	}
+	c.lastRx, c.lastTx = rx, tx
+	c.status.update(func(s *Status) { s.RxBytes, s.TxBytes = rx, tx })
+}
+
 // forward moves packets until the connection dies. It reports whether the
 // server asked us to change server.
 func (c *Client) forward(ctx context.Context, conn tunnel.Conn, tun *netcfg.Tun) (bool, error) {
@@ -566,7 +601,6 @@ func (c *Client) forward(ctx context.Context, conn tunnel.Conn, tun *netcfg.Tun)
 	}()
 
 	probing := false
-	lastStat := time.Now()
 	for {
 		select {
 		case err := <-upErr:
@@ -618,10 +652,6 @@ func (c *Client) forward(ctx context.Context, conn tunnel.Conn, tun *netcfg.Tun)
 				}
 				log.Printf("ignored command %s", msg.Command)
 			}
-		}
-		if time.Since(lastStat) > 5*time.Second {
-			lastStat = time.Now()
-			c.status.update(func(s *Status) { s.RxBytes, s.TxBytes = c.rx.Load(), c.tx.Load() })
 		}
 	}
 }

@@ -2,7 +2,10 @@ package client
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestStatusLeakIndicators(t *testing.T) {
@@ -22,5 +25,47 @@ func TestStatusLeakIndicators(t *testing.T) {
 	}
 	if s.ServerIP != "10.0.2.2" || s.ServerPort != 18443 {
 		t.Errorf("server = %s:%d", s.ServerIP, s.ServerPort)
+	}
+}
+
+func TestSyncCountersWritesOnlyOnChange(t *testing.T) {
+	dir := t.TempDir()
+	c := &Client{status: newStatusWriter(dir)}
+	c.rx.Add(1000)
+	c.tx.Add(2000)
+	c.syncCounters()
+	b, err := ReadStatus(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var s Status
+	if err := json.Unmarshal(b, &s); err != nil {
+		t.Fatal(err)
+	}
+	if s.RxBytes != 1000 || s.TxBytes != 2000 {
+		t.Errorf("counters = %d/%d, want 1000/2000", s.RxBytes, s.TxBytes)
+	}
+	// unchanged counters must not rewrite status.json every second
+	path := filepath.Join(dir, "status.json")
+	old := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(path, old, old); err != nil {
+		t.Fatal(err)
+	}
+	c.syncCounters()
+	fi, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !fi.ModTime().Equal(old) {
+		t.Errorf("status.json rewritten with unchanged counters")
+	}
+	c.rx.Add(1)
+	c.syncCounters()
+	fi, err = os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.ModTime().Equal(old) {
+		t.Errorf("status.json not rewritten after counter change")
 	}
 }
