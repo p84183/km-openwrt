@@ -271,7 +271,7 @@ jobs:
           sudo update-alternatives --set ip6tables /usr/sbin/ip6tables-legacy
           sudo modprobe -a ip_tables ip6_tables iptable_filter iptable_nat iptable_mangle ip6table_filter ip_set ip_set_hash_net xt_set || true
           iptables --version
-          ipset version
+          sudo ipset version
       - name: iptables rules load in a real kernel
         run: |
           go test -c -o "$RUNNER_TEMP/client.test" ./internal/client
