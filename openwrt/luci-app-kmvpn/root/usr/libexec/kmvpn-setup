@@ -188,6 +188,9 @@ save_feed() {
 	eval "$js"
 	json_get_var url url
 	json_get_var token token
+	# real URLs and tokens have no control characters; reject them instead
+	# of relying on uci's multi-line quoted values
+	case "$url$token" in *[[:cntrl:]]*) echo "更新來源設定格式錯誤"; return 1 ;; esac
 	# commit and revert act on every staged kmvpn_feed change: only go on
 	# when none were left by someone else
 	[ -z "$(uci -q changes kmvpn_feed)" ] || {
