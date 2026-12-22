@@ -18,6 +18,45 @@ fi
 /etc/init.d/kmvpn disable
 /etc/init.d/kmvpn enable
 /etc/init.d/kmvpn restart >/dev/null 2>&1
+# auto-update default: begin
+# Automatic updates are on by default (04:00) for a new install only.
+# preinst recorded whether /etc/config/kmvpn_feed already existed before
+# this install and, if so, its auto_upgrade/upgrade_time exactly: a
+# conffile the user never touched is replaced by the shipped file on
+# upgrade, so without this an existing "off" would silently become the
+# new default "on". Restore the recorded values; on a fresh install
+# write the defaults. No marker (preinst did not run): change nothing.
+marker=${KMVPN_FEED_MARKER:-/tmp/kmvpn-feed-prev}
+if [ -f "$marker" ]; then
+	# only write (and commit) when a value really differs, so an upgrade
+	# that kept the config does not rewrite it and lose its comments
+	changed=
+	set_opt() {
+		[ "$(uci -q get "kmvpn_feed.feed.$1")" = "$2" ] && return
+		uci -q set "kmvpn_feed.feed.$1=$2" && changed=1
+	}
+	del_opt() {
+		uci -q get "kmvpn_feed.feed.$1" >/dev/null || return
+		uci -q delete "kmvpn_feed.feed.$1" && changed=1
+	}
+	while IFS= read -r line; do
+		case "$line" in
+		fresh)
+			uci -q get kmvpn_feed.feed >/dev/null ||
+				{ uci -q set kmvpn_feed.feed=feed && changed=1; }
+			set_opt auto_upgrade 1
+			set_opt upgrade_time 04:00
+			;;
+		auto_upgrade=*) set_opt auto_upgrade "${line#auto_upgrade=}" ;;
+		auto_upgrade-absent) del_opt auto_upgrade ;;
+		upgrade_time=*) set_opt upgrade_time "${line#upgrade_time=}" ;;
+		upgrade_time-absent) del_opt upgrade_time ;;
+		esac
+	done < "$marker"
+	[ -z "$changed" ] || uci -q commit kmvpn_feed
+	rm -f "$marker"
+fi
+# auto-update default: end
 # automatic updates (cron entry from /etc/config/kmvpn_feed)
 # (cron is restarted only when the entry really changes, so an install run
 # by cron or LuCI is not cut short)

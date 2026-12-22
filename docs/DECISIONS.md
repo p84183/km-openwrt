@@ -144,6 +144,13 @@
 - 做法：改成官方 `luci.mk` 預設 postinst 的寫法，清 `/tmp/luci-indexcache*`、`/tmp/luci-modulecache` 後 `/etc/init.d/rpcd reload`。reload 送 SIGHUP，rpcd 把 session freeze 到 `/var/run/rpcd/sessions/` 後 re-exec 自己、再 thaw 還原，session id 不變；還原時用目前的 `acl.d` 重算權限，所以新 ACL 對已登入的 session 直接生效，選單靠清 indexcache 更新。19.07 的 rpcd 原始碼也是同樣機制。
 - 代價：re-exec 瞬間（毫秒級）進行中的 ubus 請求可能失敗一次；頁面的 `waitUpgrade`／`waitSetup` 輪詢本來就會容忍讀取失敗、2 秒後重試。廠商 19.07 韌體的 rpcd 是否原版行為、實機更新後真的不重登，尚未實測（見 TODO）。
 
+### D6f. 自動更新新安裝預設開啟，04:00（2026-12-22）
+
+- 使用者決定：新安裝自動更新預設開、時間 04:00（路由器時區）；已安裝的維持原設定，明確關閉的人升級後不能被打開。理由：更新常是防護修復，不更新等於沒修；代價是半夜更新那幾秒 VPN 斷線、kill switch 期間區網沒網路，安裝頁和更新 tab 都寫明。
+- 區分新舊安裝不能只改套件內建的 `/etc/config/kmvpn_feed` 預設值：它是 conffile，升級時使用者沒改過的副本會被新版檔案取代（opkg／apk 都是），原本預設關閉、沒動過的人就會被默默打開。做法：kmvpn 套件新增 `preinst`（ipk 的 preinst、apk 的 pre-install／pre-upgrade），解包前記錄 config 是否已存在與 `auto_upgrade`／`upgrade_time` 的原值（含「選項不存在」）到 `/tmp/kmvpn-feed-prev`；postinst 依記錄還原原值，全新安裝（config 不存在）才寫 `auto_upgrade=1`、`upgrade_time=04:00`，之後 `kmvpn-feed` start 依設定產生 cron。preinst 沒跑（沒有記錄）時 postinst 不改任何設定。只裝 LuCI 的流程：`kmvpn-setup prepare` 第一次建立 `feed` section 時就寫入預設值，已有 section 不動；安裝頁明寫預設開啟與斷線代價。
+- 沒有改「選項不存在」時的 fallback（`kmvpn-upgrade` 與 LuCI 欄位預設仍是關閉／03:00）：舊版 LuCI 安裝流程建立的 config 沒有這兩個選項，有效行為是關閉，改 fallback 等於替這些既有使用者打開。新安裝一律有明確寫入的值，不靠 fallback。
+- 驗證：`scripts/test-auto-update-default.sh`（CI）用 stub uci 跑真的 preinst 與 postinst 段落：全新安裝得到 1／04:00、既有關閉（0／03:00）與自訂時間升級後不變、選項不存在的既有 config 不被補上、cron 產生 04:00 排程。未實測：24.10／25.12 真機全新安裝與升級（conffile 取代行為、preinst 時機）。
+
 ### D7. IPv6：全域模式擋住（2026-12-15）
 
 - 協定只有 IPv4（伺服器只配 IPv4，App 也只設 IPv4 路由），不做 IPv6 走 VPN（2026-12-14 使用者決定）；2026-12-15 使用者同意改為擋住。

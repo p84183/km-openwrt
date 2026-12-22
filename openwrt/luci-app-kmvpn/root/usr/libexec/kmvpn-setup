@@ -271,7 +271,12 @@ prepare)
 	# package keeps this file (conffile) and adds its comments as a copy
 	[ -f /etc/config/kmvpn_feed ] || touch /etc/config/kmvpn_feed
 	uci -q get kmvpn_feed.feed >/dev/null || {
+		# first creation = new install: automatic updates on by
+		# default at 04:00 (the install page says so). An existing
+		# section is left exactly as it is (DECISIONS D6f)
 		uci -q set kmvpn_feed.feed=feed
+		uci -q set kmvpn_feed.feed.auto_upgrade='1'
+		uci -q set kmvpn_feed.feed.upgrade_time='04:00'
 		uci -q commit kmvpn_feed
 	}
 	save_state idle ""

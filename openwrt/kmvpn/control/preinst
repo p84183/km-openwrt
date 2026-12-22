@@ -1,0 +1,32 @@
+#!/bin/sh
+# Automatic updates are on by default (04:00) for a new install only
+# (DECISIONS D6f). /etc/config/kmvpn_feed is a conffile: on upgrade, a
+# copy the user never touched is replaced by the shipped file, whose
+# defaults are now auto_upgrade=1 / upgrade_time=04:00 -- that would
+# silently turn automatic updates on for existing users who had them
+# off. So record, before anything is unpacked, whether the config
+# already existed and its auto_upgrade/upgrade_time exactly (including
+# "option absent"); postinst restores them, or writes the defaults on a
+# fresh install. Runs as ipk preinst and apk pre-install/pre-upgrade.
+[ -n "${IPKG_INSTROOT}" ] && exit 0
+marker=${KMVPN_FEED_MARKER:-/tmp/kmvpn-feed-prev}
+config=${KMVPN_FEED_CONFIG:-/etc/config/kmvpn_feed}
+rm -f "$marker" "$marker.tmp"
+if [ ! -f "$config" ]; then
+	echo fresh > "$marker"
+	exit 0
+fi
+{
+	echo existing
+	if v=$(uci -q get kmvpn_feed.feed.auto_upgrade); then
+		echo "auto_upgrade=$v"
+	else
+		echo auto_upgrade-absent
+	fi
+	if v=$(uci -q get kmvpn_feed.feed.upgrade_time); then
+		echo "upgrade_time=$v"
+	else
+		echo upgrade_time-absent
+	fi
+} > "$marker.tmp" && mv "$marker.tmp" "$marker"
+exit 0
