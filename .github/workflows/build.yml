@@ -39,7 +39,7 @@ jobs:
           echo "APK=$RUNNER_TEMP/sdk/staging_dir/host/bin/apk" >> "$GITHUB_ENV"
           "$RUNNER_TEMP/sdk/staging_dir/host/bin/apk" --version
       - name: Our public key in /etc/apk/keys survives removing kmvpn
-        run: scripts/test-apk-keys.sh
+        run: sudo env APK="$APK" scripts/test-apk-keys.sh
       - name: Load the apk signing key
         env:
           APK_SIGN_KEY_PEM: ${{ secrets.APK_SIGN_KEY }}

@@ -6,7 +6,7 @@
 #   new: the package ships km-openwrt-kmvpn.pem; the hand-placed key stays
 #   upgrade: old -> new, then the postinst puts km-openwrt.pem back
 #
-#   APK=<sdk>/staging_dir/host/bin/apk scripts/test-apk-keys.sh
+#   sudo env APK=<sdk>/staging_dir/host/bin/apk scripts/test-apk-keys.sh   (root: apk's database)
 set -u
 : "${APK:?set APK to an apk-tools v3 binary}"
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -41,7 +41,7 @@ newroot() {
 	R=$W/root-$1
 	mkdir -p "$R/etc/apk/keys"
 	cp "$W/k.pem" "$R/etc/apk/keys/km-openwrt.pem"
-	"$APK" --root "$R" --initdb add --no-network --no-scripts || bad "initdb"
+	"$APK" --root "$R" --initdb add --no-network --no-scripts || { echo "initdb failed"; exit 1; }
 }
 a() { "$APK" --root "$R" --no-network --no-scripts "$@"; }
 
@@ -78,7 +78,7 @@ a add "$W/luci-test-1-r0.apk" >/dev/null 2>&1 && ok "next install trusted" || ba
 echo "== new package alone (apk add --allow-untrusted, no hand-placed key)"
 R=$W/root-alone
 mkdir -p "$R/etc/apk/keys"
-"$APK" --root "$R" --initdb add --no-network --no-scripts || bad "initdb"
+"$APK" --root "$R" --initdb add --no-network --no-scripts || { echo "initdb failed"; exit 1; }
 a add --allow-untrusted "$W/kmtest-2-r0.apk" || bad "add"
 postinst_keys
 [ -f "$R/etc/apk/keys/km-openwrt.pem" ] && ok "postinst added km-openwrt.pem" || bad "no km-openwrt.pem"

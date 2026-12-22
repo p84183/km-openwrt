@@ -137,8 +137,13 @@ func TestGuardRulesetKernel(t *testing.T) {
 	if _, err := exec.LookPath(nftBin); err != nil {
 		skip("nft not installed")
 	}
-	if err := exec.Command("unshare", "-rn", nftBin, "list", "ruleset").Run(); err != nil {
-		skip("cannot create a network namespace:", err)
+	// root needs no user namespace (Ubuntu's AppArmor limits those)
+	ns := "-rn"
+	if os.Geteuid() == 0 {
+		ns = "-n"
+	}
+	if out, err := exec.Command("unshare", ns, nftBin, "list", "ruleset").CombinedOutput(); err != nil {
+		skip("cannot create a network namespace:", err, string(out))
 	}
 	if v, err := exec.Command(nftBin, "--version").Output(); err == nil {
 		t.Logf("%s", strings.TrimSpace(string(v)))
@@ -171,7 +176,7 @@ func TestGuardRulesetKernel(t *testing.T) {
 		}
 		f.WriteString(script)
 		f.Close()
-		cmd := exec.Command("unshare", "-rn", "sh", "-c", `"$2" -f "$1" && "$2" -f "$1" && { for t in "ip kmvpn_guard" "ip6 kmvpn_guard6" "ip kmvpn_ntp"; do "$2" list table $t 2>/dev/null; done; true; }`, "sh", f.Name(), nftBin)
+		cmd := exec.Command("unshare", ns, "sh", "-c", `"$2" -f "$1" && "$2" -f "$1" && { for t in "ip kmvpn_guard" "ip6 kmvpn_guard6" "ip kmvpn_ntp"; do "$2" list table $t 2>/dev/null; done; true; }`, "sh", f.Name(), nftBin)
 		out, err := cmd.CombinedOutput()
 		if err != nil {
 			t.Fatalf("%s: %v\n%s", name, err, out)
