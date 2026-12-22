@@ -25,7 +25,7 @@ now() { date +%s; }
 
 # ---- state files ------------------------------------------------------------
 # Two files, so a check never overwrites an install result:
-#   $CHECK  checked/current/latest/error   written by every check
+#   $CHECK  checked/current/ui_current/latest/error/newer   every check
 #   $STATE  state(idle|upgrading|done|failed)/message/started/finished
 #           written only while holding the lock (and by "start" right before
 #           it launches the background install)
@@ -158,34 +158,76 @@ feed_config() {
 }
 
 # build.sh versions: X.Y.Z, X.Y.Z-N-g<hash> (N commits after the tag),
-# optionally -dirty. Prints a key that sorts like the version; fails for
-# anything else
+# optionally -dirty. Package versions spell the same thing differently:
+# ipk keeps it as-is, apk turns -N-g<hash> into _pN and appends -r<rev>
+# (see APK_VERSION in build.sh). Prints a key that sorts like the
+# version; fails for anything else
 ver_key() {
 	echo "$1" | awk '
-		match($0, /^[0-9]+\.[0-9]+\.[0-9]+(-[0-9]+-g[0-9a-f]+)?(-dirty)?$/) {
-			split($0, p, /[.-]/)
-			n = ($0 ~ /^[0-9]+\.[0-9]+\.[0-9]+-[0-9]+-g/) ? p[4] : 0
+		match($0, /^[0-9]+\.[0-9]+\.[0-9]+(-[0-9]+-g[0-9a-f]+|_p[0-9]+)?(-r[0-9]+|-dirty)?$/) {
+			split($0, p, /[._-]/)
+			n = 0
+			if ($0 ~ /^[0-9]+\.[0-9]+\.[0-9]+-[0-9]+-g/) n = p[4]
+			else if ($0 ~ /^[0-9]+\.[0-9]+\.[0-9]+_p[0-9]+/) n = substr(p[4], 2)
 			printf "%09d%09d%09d%09d\n", p[1], p[2], p[3], n
 			ok = 1
 		}
 		END { exit !ok }'
 }
 
-# is $latest newer than $current? Versions it cannot read: any difference
-is_newer() {
+# package version -> the build.sh spelling, for display: drop the apk
+# -r<rev> suffix, _pN becomes -N (the commit hash is not in the package
+# version, so it cannot be shown)
+norm_ver() {
+	echo "$1" | sed -E 's/-r[0-9]+$//; s/_p([0-9]+)$/-\1/'
+}
+
+# is $latest newer than $1? Both must read as versions; anything else
+# is "not newer", so an unreadable installed version cannot trigger
+# an update on every check
+newer_than() {
 	local a b
-	[ -n "$latest" ] && [ "$latest" != "$current" ] || return 1
-	if a=$(ver_key "$latest") && b=$(ver_key "$current"); then
-		[ "$(printf '%s\n%s\n' "$a" "$b" | sort | tail -n 1)" = "$a" ] && [ "$a" != "$b" ]
-	else
+	[ -n "$latest" ] && [ -n "$1" ] || return 1
+	a=$(ver_key "$latest") && b=$(ver_key "$1") || return 1
+	[ "$a" != "$b" ] && [ "$(printf '%s\n%s\n' "$a" "$b" | sort | tail -n 1)" = "$a" ]
+}
+
+# is there an update? The feed version against both installed pieces:
+# kmvpn itself and the LuCI package. Updating only one of them by hand
+# must not hide that the other is old. A kmvpn version it cannot read
+# keeps the old rule (any difference is an update); a LuCI version it
+# cannot read (not installed, query failed) never triggers one
+is_newer() {
+	if newer_than "$current"; then
 		return 0
 	fi
+	if [ -n "$latest" ] && [ "$latest" != "$current" ] && ! ver_key "$current" >/dev/null 2>&1; then
+		return 0
+	fi
+	newer_than "$ui_current"
+}
+
+# installed luci-app-kmvpn version, normalised; empty when not
+# installed or the package manager cannot say
+ui_version() {
+	local v=
+	if command -v apk >/dev/null 2>&1; then
+		# "luci-app-kmvpn-0.3.5-r0 noarch {luci-app-kmvpn} (...) [installed]"
+		v=$(apk list --installed luci-app-kmvpn 2>/dev/null | awk '$1 ~ /^luci-app-kmvpn-/ { sub(/^luci-app-kmvpn-/, "", $1); print $1; exit }')
+	else
+		v=$(opkg status luci-app-kmvpn 2>/dev/null | awk '
+			/^Status:.* installed/ { installed = 1 }
+			/^Version:/ { v = $2 }
+			END { if (installed) print v }')
+	fi
+	[ -n "$v" ] && norm_ver "$v"
 }
 
 # sets current/latest/error, saves $CHECK; fails when the feed cannot be read
 do_check() {
 	local out
 	current=$(/usr/bin/kmvpn version)
+	ui_current=$(ui_version)
 	if out=$(/usr/bin/kmvpn feed version -url "$url" 2>&1); then
 		latest=$out error=
 	else
@@ -194,6 +236,7 @@ do_check() {
 	json_init
 	json_add_int checked "$(now)"
 	json_add_string current "$current"
+	json_add_string ui_current "$ui_current"
 	json_add_string latest "$latest"
 	json_add_string error "$error"
 	json_add_boolean newer "$(is_newer && echo 1 || echo 0)"
@@ -217,7 +260,7 @@ upgrade_apk() {
 }
 
 upgrade_opkg() {
-	local d="$DIR/ipk" f name want got
+	local d="$DIR/ipk" f name want got installs_kmvpn=""
 	/usr/bin/kmvpn feed sync -url "$1" -path "ipk/$2" -dir "$d" || return 1
 	# .ipk files carry no signature: check the signed index, then that every
 	# package matches the checksum in it
@@ -233,11 +276,23 @@ upgrade_opkg() {
 		[ -n "$want" ] && [ "$want" = "$got" ] || { echo "$name 的 checksum 跟簽章過的 Packages 不符"; return 1; }
 		case "$name" in
 		luci-app-kmvpn_*) opkg status luci-app-kmvpn 2>/dev/null | grep -q '^Status:.* installed' || continue ;;
+		kmvpn_*)
+			[ -z "$force" ] && [ "$current" = "$latest" ] && continue
+			installs_kmvpn=1
+			;;
 		esac
 		set -- "$@" "$f"
 	done
-	hold_kill_switch
-	: > "$LOG.ran"
+	# Only hold the kill switch when kmvpn itself is being replaced:
+	# a UI-only install does not stop kmvpn (its postinst only restarts
+	# rpcd), so there is no handoff to wait for and nothing to recover
+	# if it fails. Holding anyway would leave the shutdown marker for
+	# release_kill_switch to wait out (HANDOFF_WAIT) with the page
+	# stuck on "upgrading".
+	if [ -n "$installs_kmvpn" ]; then
+		hold_kill_switch
+		: > "$LOG.ran"
+	fi
 	opkg install ${force:+--force-reinstall} "$@"
 }
 
@@ -383,12 +438,12 @@ locked_check_and_install() {
 		echo "kmvpn-upgrade: $I_message" >&2
 		return 1
 	fi
-	echo "目前版本: $current"
+	echo "目前版本: $current（LuCI ${ui_current:-未安裝}）"
 	echo "最新版本: $latest"
 	if [ -z "$force" ] && ! is_newer; then
 		# not an update: keep the record of the last real one
 		restore_install
-		if [ "$current" = "$latest" ]; then
+		if [ "$current" = "$latest" ] && ! newer_than "$ui_current"; then
 			echo "已經是最新版。"
 		else
 			echo "feed 上的版本比目前的舊，不安裝（要裝請用 -f）。"
@@ -433,14 +488,14 @@ sync_cron() {
 main() {
 	. /lib/functions.sh
 	. /usr/share/libubox/jshn.sh
-	local url token auto time force= current latest error
+	local url token auto time force= current ui_current latest error
 	feed_config
 
 	case "$1" in
 	check)
 		fix_interrupted
 		do_check || die "$error"
-		echo "目前版本: $current"
+		echo "目前版本: $current（LuCI ${ui_current:-未安裝}）"
 		echo "最新版本: $latest"
 		is_newer || echo "沒有更新的版本。"
 		exit 0

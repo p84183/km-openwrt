@@ -27,6 +27,8 @@ jobs:
         with:
           go-version-file: go.mod
       - run: go vet ./... && go test -race ./...
+      - name: kmvpn-upgrade version comparison
+        run: sh scripts/test-upgrade-version.sh
       - name: Kill switch rules in a real kernel (network namespaces)
         run: |
           command -v nft >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq nftables; }
