@@ -10,7 +10,8 @@
 #                         (never shown on the page; the browser needs it
 #                         to download when the token field is left empty)
 #   kmvpn-setup prepare   empty $DIR and create /etc/config/kmvpn_feed
-#   kmvpn-setup start     install what is in $DIR in the background
+#   kmvpn-setup start     save $DIR/feed.json (url, token) to kmvpn_feed if
+#                         present, then install what is in $DIR in the background
 # Result in /var/run/kmvpn-setup.json: state (idle|installing|done|failed), message.
 
 DIR=/tmp/kmvpn-setup
@@ -172,6 +173,27 @@ install_opkg() {
 	opkg install "$@"
 }
 
+# the page uploads the feed settings typed on the setup page as
+# $DIR/feed.json, written here with the uci command line: rpcd refuses
+# uci commit while a LuCI apply waits for its rollback confirmation
+save_feed() {
+	local f="$DIR/feed.json" k v
+	[ -f "$f" ] || return 0
+	v=$(cat "$f")
+	rm -f "$f"
+	# json_load does not fail on bad input: check it with jshn first
+	jshn -r "$v" >/dev/null 2>&1 || { echo "更新來源設定格式錯誤"; return 1; }
+	json_init
+	json_load "$v"
+	uci -q get kmvpn_feed.feed >/dev/null || uci -q set kmvpn_feed.feed=feed
+	for k in url token; do
+		v=
+		json_get_var v "$k"
+		if [ -n "$v" ]; then uci -q set "kmvpn_feed.feed.$k=$v"; else uci -q delete "kmvpn_feed.feed.$k"; fi
+	done
+	uci -q commit kmvpn_feed || { echo "無法儲存更新來源設定"; return 1; }
+}
+
 run() {
 	local rc
 	take_lock "$LOCKFILE" 9 || exit 1
@@ -232,6 +254,7 @@ start)
 	# held until this script exits, i.e. until the install is launched
 	take_lock "$LOCKFILE.start" 7 || die "已經在安裝中"
 	busy && die "已經在安裝中"
+	msg=$(save_feed) || die "$msg"
 	save_state installing "準備中"
 	if command -v start-stop-daemon >/dev/null 2>&1; then
 		start-stop-daemon -S -b -m -p "$PIDFILE" -x /usr/libexec/kmvpn-setup -- run 7>&-
