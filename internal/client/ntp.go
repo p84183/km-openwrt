@@ -4,9 +4,6 @@ import (
 	"fmt"
 	"log"
 	"net"
-	"os"
-	"os/exec"
-	"strings"
 
 	"github.com/p84183/km-openwrt/internal/netcfg"
 )
@@ -18,7 +15,7 @@ import (
 // login; sending NTP around the tunnel avoids the deadlock, and the VPN
 // servers seem to drop most non-mainland traffic anyway.
 //
-// How: an nftables table marks the packets (fwmark), a policy routing rule
+// How: an nftables table (or iptables chains, see firewall.go) marks the packets (fwmark), a policy routing rule
 // sends marked packets to a table that only holds the WAN default route, and
 // a masquerade rule fixes the source address of the router's own packets,
 // which were addressed from the tunnel IP before being rerouted.
@@ -56,34 +53,9 @@ table ip %[1]s {
 `, ntpNftTable, wanDev, tunDev, match, mark)
 }
 
-// nft loads an nftables script in one transaction.
-//
-// The script goes through a temporary file, not stdin: "nft -f -" opens
-// /dev/stdin, which OpenWrt 19.07 does not have (nft 0.9.2 then fails with
-// "Could not open file "/dev/stdin"" and no rule is loaded, DECISIONS D4g).
-// /tmp is RAM on OpenWrt.
-func nft(script string) error {
-	f, err := os.CreateTemp("", "kmvpn-*.nft")
-	if err != nil {
-		return fmt.Errorf("nft: %v", err)
-	}
-	defer os.Remove(f.Name())
-	_, err = f.WriteString(script)
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
-	if err != nil {
-		return fmt.Errorf("nft: %v", err)
-	}
-	if out, err := exec.Command("nft", "-f", f.Name()).CombinedOutput(); err != nil {
-		return fmt.Errorf("nft: %v %s", err, strings.TrimSpace(string(out)))
-	}
-	return nil
-}
-
 // ntpBypassUp installs the bypass; wan is the WAN default route.
-func ntpBypassUp(rb *netcfg.RouteBatch, wan netcfg.Route, tunDev string) error {
-	ntpBypassDown() // leftovers of a crashed run
+func ntpBypassUp(fw firewall, rb *netcfg.RouteBatch, wan netcfg.Route, tunDev string) error {
+	ntpBypassDown(fw) // leftovers of a crashed run
 	r := wan
 	r.Table = ntpTable
 	r.Metric = 0
@@ -91,11 +63,11 @@ func ntpBypassUp(rb *netcfg.RouteBatch, wan netcfg.Route, tunDev string) error {
 		return fmt.Errorf("route %s: %w", r, err)
 	}
 	if err := rb.AddRule(ntpRule); err != nil {
-		ntpBypassDown()
+		ntpBypassDown(fw)
 		return fmt.Errorf("rule fwmark %#x lookup %d: %w", ntpMark, ntpTable, err)
 	}
-	if err := nft(ntpRuleset(wan.Dev, tunDev)); err != nil {
-		ntpBypassDown()
+	if err := fw.ntpApply(wan.Dev, tunDev); err != nil {
+		ntpBypassDown(fw)
 		return err
 	}
 	log.Printf("ntp bypass: udp/123 -> %s", wan)
@@ -103,8 +75,13 @@ func ntpBypassUp(rb *netcfg.RouteBatch, wan netcfg.Route, tunDev string) error {
 }
 
 // ntpBypassDown removes everything ntpBypassUp added; safe to call anytime.
-func ntpBypassDown() {
-	_ = nft(fmt.Sprintf("table ip %[1]s\ndelete table ip %[1]s\n", ntpNftTable))
+func ntpBypassDown(fw firewall) {
+	fw.ntpRemove()
+	ntpRouteDown()
+}
+
+// ntpRouteDown removes the policy rule and the route of the bypass.
+func ntpRouteDown() {
 	rb, err := netcfg.NewRouteBatch()
 	if err != nil {
 		return

@@ -102,6 +102,23 @@
 - 規則語法以 nft 0.9.2 為準：強制區網 DNS 原本用 `meta l4proto { tcp, udp } th dport 53`，`th` 可能比 0.9.2 新，改成 udp、tcp 各一條。其他（命名 priority 加減、`!= { }`、interval set 的 `auto-merge`、`ct direction`、`reject with icmp(v6) type`、`masquerade`、`type route`）0.9.2 都能載。
 - CI 新增 `nft-0-9-2` job：從 netfilter.org 編 libnftnl 1.1.4 + nftables 0.9.2，在 network namespace 載入每一組規則（含 NTP 表），再用它跑 `scripts/test-guard-netns.sh`。限制：runner 是新核心，19.07 的 4.14 核心與所需 kmod-nft-* 模組沒有驗到；19.07 的防火牆是 iptables（fw3），nft 的 nat 鏈（DNS 轉向、NTP masquerade）能否和它並存也只能在路由器上確認。
 
+### D4h. 核心跑不了 nftables 規則時改用 iptables；清除硬體加速（2026-12-22）
+
+- 起因：MBE70 換上 0.3.6 後 nft 讀得到規則，但核心拒絕：廠商核心 5.4.213 沒有 `CONFIG_NF_TABLES_SET`（匿名 set、interval set 都不能用，log 是 `No space left on device`）、沒有 `nft_chain_nat`（`type nat` 鏈 `No such file or directory`）。廠商核心不能裝 OpenWrt 的 kmod。iptables 1.8.3 + ipset 7.3 都在。
+- 選後端（`firewall.go`）：啟動時用 `nft -c -f` 檢查一小段含匿名 set 和 nat 鏈的規則（只檢查不載入）。過了就照舊走 nftables，內容完全不變；沒過或沒有 nft 就改用 iptables；兩邊都沒有照舊記 `NOT active`。整組切換，不分功能混用（peng 12-22 同意）：混用時兩套規則同時存在，清理和除錯都多一倍。UCI `fw_backend`（auto／nft／iptables，預設 auto）可強制指定，只放設定檔，不放頁面。
+- iptables 規則（`guard_ipt.go`）只用自己的 chain，fw3 的不碰：
+  - kill switch：filter `kmvpn_guard`，每個區網裝置一條 `-I FORWARD 1 -i <lan>`。順序：`-o kmvpn0`、`--ctdir REPLY`、私有網段、NTP（開時）、智能模式 `-m set ! --match-set kmvpn_cn dst` 放行，最後 tcp-reset／icmp-admin-prohibited。
+  - 大陸清單：ipset `kmvpn_cn`（hash:net）。每次更新先填 `kmvpn_cn_new` 再 `ipset swap`，規則不會看到空清單。沒有 ipset 時智能模式的 kill switch 載入失敗，頁面紅字，不加套件相依（D2）。
+  - 強制區網 DNS：nat `kmvpn_dns`（PREROUTING），先放行私有目的地，再 udp／tcp 53 REDIRECT。iptables 一條規則不能排除多個網段，所以要獨立 chain。
+  - 擋 IPv6：ip6tables 同樣結構，`icmp6-adm-prohibited`。
+  - NTP 直連：mangle `kmvpn_ntp_pre`／`kmvpn_ntp_out` 打 mark（`--or-mark 0x10000000`，只動這個 bit；mwan3 用 0x3f00、pbr 用 0x00ff0000，fw3 本身不用 mark），nat `kmvpn_ntp_nat` 只對帶這個 bit 的封包 MASQUERADE。policy routing 不變。mangle OUTPUT 改了 mark，核心會重新選路由（等同 nft 的 `type route`）。
+  - 載入：先 `iptables-save` 看現況，算出差異，用 `iptables-restore --noflush` 一個表一次交易：先刪不要的 jump，宣告（建立或清空）chain 再填內容，最後才插 jump，不會有跳到空 chain 的時候。重複的 jump 會刪成一條。
+- fw3 reload：fw3 會先清規則、重建所有表，include 一定最後才跑，所以空窗沒辦法完全消除（從 fw3 清表到 include 跑完）。補回有兩層：`/usr/share/kmvpn/firewall.include`（uci-defaults 在有 fw3 的機器加 `config include`，`reload 1`）呼叫 `kmvpn fw-restore`，用 SIGUSR1 叫執行中的 kmvpn 馬上補；另外 kmvpn 每 10 秒用 `iptables-save` 檢查 jump 和 chain 的規則數，少了就整組重載。fw3 會不會清掉別人加的 jump 要在 MBE70 上確認（TODO 7），不會的話就沒有空窗。jump 用介面名稱比對，介面晚點才 up 或重建都不用補；新增 LAN 裝置跟 nft 一樣要等 kmvpn 重啟。
+- 新舊規則順序（升級、改後端）：先上新的再清舊的。兩套同時存在時封包要兩邊都通過，只會更嚴；NTP mark 重複設是同一個 bit，masquerade／REDIRECT 第一條命中就停。kmvpn 啟動時武裝完防護後，清掉另一個後端的殘留；`kmvpn cleanup` 兩個後端都清。
+- 頁面：狀態表平常顯示「防火牆後端」（peng 12-22：平常也低調顯示）；防護、NTP 直連、硬體加速清除失敗時紅字顯示原因（以前防護失敗頁面什麼都不顯示）。
+- 硬體加速（`accel.go`）：MBE70 載入了高通 ECM／NSS／SFE。ECM 等連線頭幾個封包通過防火牆後才接手，所以新連線照樣被 kill switch 擋，進 kmvpn0（TUN）的流量也不會被加速；但之前已直連 WAN 並被加速的連線，在 kmvpn 啟動、通道連上、切換模式、大陸清單更新後會繼續走 WAN 直到結束。這些時間點都寫 1 到 `/sys/kernel/debug/ecm/ecm_db/defunct_all`，讓連線回到一般路徑重新判斷；寫不進去就 `conntrack -D --src-nat`（刪掉 masquerade 的連線，ECM 會跟著丟掉）；都失敗才紅字（peng 12-22：失敗要顯示）。沒有 ECM（`/sys/module/ecm`）的路由器什麼都不做。UCI `accel_off`（預設 0，進階設定「停用硬體加速」）：kmvpn 執行期間寫 1 到 `front_end_ipv4_stop`／`front_end_ipv6_stop`，停止服務時恢復（只恢復 kmvpn 自己停掉的）。
+- 測試：`kmvpn guard up|down` 只套用／移除防護規則，不連 VPN。CI 新增 `iptables-legacy` job：用 iptables-legacy + ipset 在 network namespace 載入每組規則（含 NTP），再用 `KMVPN_FW=iptables` 跑 `scripts/test-guard-netns.sh`，含重複載入、jump 被刪、chain 被清空後補回。驗不到：MBE70 的廠商核心、真的 fw3 reload、ECM 的實際行為（TODO 7）。
+
 ### D5. 程式碼放在 GitHub private repo
 
 - `p84183/km-openwrt`：private。

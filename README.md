@@ -71,6 +71,8 @@ opkg install /tmp/kmvpn_*.ipk /tmp/luci-app-kmvpn_*.ipk
 
 相依 `kmod-tun`、`ca-bundle`（自動安裝）。約佔 6.5–8MB。安裝時會建立防火牆區域 `kmvpn` 與 `lan → kmvpn` 轉送。
 
+kill switch、強制區網 DNS、擋 IPv6、NTP 直連的規則預設用 nftables 載入；核心不支援 nftables set／nat 的機器（例如 Linksys MBE70 的 19.07 廠商韌體）會自動改用 iptables + ipset（需要 `ipset`），LuCI 狀態表會顯示用哪一個，見 [DECISIONS D4h](docs/DECISIONS.md)。
+
 之後升級：在 LuCI 的「更新」tab 填更新來源 token，執行 `kmvpn-upgrade`，見 [FEED.md](docs/FEED.md)。
 
 ## 設定

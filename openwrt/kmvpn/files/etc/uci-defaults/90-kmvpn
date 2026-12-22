@@ -19,4 +19,16 @@ if ! uci -q get firewall.kmvpn >/dev/null; then
 	uci commit firewall
 	/etc/init.d/firewall reload >/dev/null 2>&1
 fi
+
+# fw3 (OpenWrt 19.07-22.03, iptables): when kmvpn uses its iptables backend
+# (kernels without nftables sets / nat, DECISIONS D4h), fw3 rebuilding the
+# firewall drops kmvpn's jumps; this include has kmvpn put them back.
+# Also added on upgrades (postinst runs this file again). fw4 doesn't need it.
+if [ -x /sbin/fw3 ] && ! uci -q get firewall.kmvpn_include >/dev/null; then
+	uci set firewall.kmvpn_include=include
+	uci set firewall.kmvpn_include.path='/usr/share/kmvpn/firewall.include'
+	uci set firewall.kmvpn_include.type='script'
+	uci set firewall.kmvpn_include.reload='1'
+	uci commit firewall
+fi
 exit 0

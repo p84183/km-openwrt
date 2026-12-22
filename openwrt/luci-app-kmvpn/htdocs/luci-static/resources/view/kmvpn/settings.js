@@ -350,6 +350,19 @@ function renderStatus(node, st, lines) {
 	}
 	if (st.dns_redirect) rows.push([_('Force LAN DNS'), _('On')]);
 	if (st.block_ipv6) rows.push([_('Block IPv6'), _('On (LAN devices use IPv4 through the VPN)')]);
+	var warn = function(label, text) {
+		rows.push([label, E('strong', { 'style': 'color:#c00' }, text)]);
+	};
+	if (st.guard_error && st.state != 'stopped')
+		warn(_('Protection not active'), _('Kill switch, forced LAN DNS and IPv6 block could not be installed, so LAN traffic may leave through the normal network: %s').format(st.guard_error));
+	if (st.ntp_error && st.state != 'stopped')
+		warn(_('NTP outside the VPN'), _('Not active: %s').format(st.ntp_error));
+	if (st.accel_error && st.state != 'stopped')
+		warn(_('Hardware acceleration'), _('Could not be cleared, so connections opened before the VPN or a mode change may keep using the normal network until they end: %s').format(st.accel_error));
+	else if (st.accel_off && st.state != 'stopped')
+		rows.push([_('Hardware acceleration'), _('Off while the VPN service runs')]);
+	if (st.fw_backend && st.state != 'stopped')
+		rows.push([_('Firewall backend'), st.fw_backend == 'iptables' ? 'iptables + ipset' : 'nftables']);
 
 	dom.content(node, E('div', {}, [
 		E('table', { 'class': 'table' }, rows.map(function(r) {
@@ -1009,6 +1022,11 @@ return view.extend({
 		o.default = '1';
 		o.rmempty = false;
 		o.depends('kill_switch', '1');
+
+		o = s.taboption('advanced', form.Flag, 'accel_off', _('Disable hardware acceleration'),
+			_('Only for routers with Qualcomm hardware acceleration (ECM / NSS, e.g. Linksys MBE70). Connections already taken over by the hardware skip the routes and the kill switch. kmvpn clears them whenever the VPN starts, connects, changes mode or updates the mainland list, which is normally enough. Ticked: hardware acceleration is off as long as the VPN service runs (no gap at all, but direct traffic is slower); it comes back when the service stops.'));
+		o.default = '0';
+		o.rmempty = false;
 
 		o = s.taboption('advanced', form.Flag, 'dns_redirect', _('Force LAN DNS'),
 			_('Some phones and TV boxes use their own DNS (e.g. 8.8.8.8) and so skip the VPN / split DNS. When on, DNS queries (port 53) from LAN devices to outside servers are answered by the router. Encrypted DNS (DoH, DoT) cannot be redirected.'));

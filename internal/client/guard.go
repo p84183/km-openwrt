@@ -165,26 +165,67 @@ func (c *Client) guardOptions() guardOptions {
 	return o
 }
 
-// GuardRuleset returns the nftables script kmvpn would install for cfg
-// ("kmvpn rules"), or "" when neither feature is enabled.
+// GuardRuleset returns the nftables script kmvpn would install for cfg,
+// or "" when neither feature is enabled.
 func GuardRuleset(cfg *Config) (string, error) {
-	c := &Client{cfg: cfg}
-	if cfg.Mode == "smart" {
-		cn, _, err := cfg.CNList()
-		if err != nil {
-			return "", err
-		}
-		c.cn = cn
-	}
-	o := c.guardOptions()
-	if !o.any() {
-		return "", nil
+	o, err := cfgGuardOptions(cfg)
+	if err != nil || !o.any() {
+		return "", err
 	}
 	return guardRuleset(o), nil
 }
 
+func cfgGuardOptions(cfg *Config) (guardOptions, error) {
+	c := &Client{cfg: cfg}
+	if cfg.Mode == "smart" {
+		cn, _, err := cfg.CNList()
+		if err != nil {
+			return guardOptions{}, err
+		}
+		c.cn = cn
+	}
+	return c.guardOptions(), nil
+}
+
+// Rules is "kmvpn rules": the guard rules of the backend kmvpn would choose
+// (nftables script, or iptables commands), with a comment line saying which.
+func Rules(cfg *Config) (string, error) {
+	fw, why := chooseFirewall(cfg.FWBackend)
+	o, err := cfgGuardOptions(cfg)
+	if err != nil {
+		return "", err
+	}
+	head := fmt.Sprintf("# firewall backend: %s (%s)\n", fw.name(), why)
+	if !o.any() {
+		return head, nil
+	}
+	if fw.name() == fwIptables {
+		return head + iptRulesText(iptGuardPlan(o)), nil
+	}
+	return head + guardRuleset(o), nil
+}
+
+// ApplyGuard is "kmvpn guard up|down", for tests on a router or in a
+// network namespace: installs (or removes) the guard rules of cfg with the
+// backend kmvpn would choose, without starting the VPN.
+func ApplyGuard(cfg *Config, up bool) error {
+	fw, why := chooseFirewall(cfg.FWBackend)
+	log.Printf("firewall: %s (%s)", fw.name(), why)
+	if !up {
+		fw.guardRemove()
+		return nil
+	}
+	o, err := cfgGuardOptions(cfg)
+	if err != nil {
+		return err
+	}
+	c := &Client{cfg: cfg, fw: fw}
+	return c.guardUp(o)
+}
+
 // updateGuardCN puts a new mainland list into the smart mode kill switch
-// (nft -f replaces the whole table in one transaction: no gap).
+// (nft -f replaces the whole table in one transaction, iptables swaps the
+// ipset: no gap).
 func (c *Client) updateGuardCN(l *cnip.List) {
 	c.guardMu.Lock()
 	defer c.guardMu.Unlock()
@@ -195,18 +236,19 @@ func (c *Client) updateGuardCN(l *cnip.List) {
 	if !c.guard.KillSwitch {
 		return
 	}
-	if err := guardUp(c.guard); err != nil {
+	if err := c.guardUp(c.guard); err != nil {
 		log.Printf("kill switch: mainland list not updated: %v", err)
 	}
 }
 
-// guardUp installs the kill switch / DNS redirect table.
-func guardUp(o guardOptions) error {
+// guardUp installs the kill switch / DNS redirect / IPv6 block.
+func (c *Client) guardUp(o guardOptions) error {
+	fw := c.firewall()
 	if !o.any() {
-		guardDown()
+		fw.guardRemove()
 		return nil
 	}
-	if err := nft(guardRuleset(o)); err != nil {
+	if err := fw.guardApply(o); err != nil {
 		return err
 	}
 	var what []string
@@ -223,25 +265,34 @@ func guardUp(o guardOptions) error {
 	if o.BlockIPv6 {
 		what = append(what, "LAN IPv6 to the internet blocked")
 	}
-	log.Printf("guard: %s, lan=%s", strings.Join(what, "; "), strings.Join(o.LAN, ","))
+	log.Printf("guard (%s): %s, lan=%s", fw.name(), strings.Join(what, "; "), strings.Join(o.LAN, ","))
 	return nil
 }
 
-// guardDown removes the table; safe to call anytime.
-func guardDown() {
-	_ = nft(fmt.Sprintf("table ip %[1]s\ndelete table ip %[1]s\ntable ip6 %[2]s\ndelete table ip6 %[2]s\n", guardNftTable, guard6NftTable))
-}
-
 // Cleanup removes everything a (crashed) kmvpn may have left behind:
-// firewall tables, policy rules and the dnsmasq redirection.
+// firewall rules of both backends, policy rules, the dnsmasq redirection
+// and a hardware acceleration stop (accel.go).
 func Cleanup(cfg *Config) {
-	ntpBypassDown()
+	var fws []firewall
+	if _, err := lookPath("nft"); err == nil {
+		fws = append(fws, nftFirewall{})
+	}
+	if _, err := lookPath("iptables-save"); err == nil {
+		fws = append(fws, newIptFirewall())
+	}
+	for _, fw := range fws {
+		fw.ntpRemove()
+	}
+	ntpRouteDown()
 	if cfg.shuttingDown() {
 		return
 	}
 	c := &Client{cfg: cfg}
-	c.setDNS("") // before guardDown, see Run
-	guardDown()
+	c.setDNS("") // before the guard, see Run
+	for _, fw := range fws {
+		fw.guardRemove()
+	}
+	restoreAccel(cfg)
 }
 
 // shuttingDown: the router is rebooting or powering off (the init script
@@ -269,11 +320,14 @@ func (c *Client) claimOwner() {
 // script keep the LAN blocked until this kmvpn has taken over (DECISIONS D6).
 func (c *Client) takeOver() {
 	c.claimOwner()
+	c.chooseFirewall()
 	c.cnMu.Lock()
 	c.guard = c.guardOptions()
 	c.cnMu.Unlock()
 	c.wantKS = c.cfg.KillSwitchOn()
 	c.armKillSwitch()
+	c.removeOtherFirewall()
+	c.setAccel()
 	if err := os.Remove(c.cfg.shutdownMarker()); err == nil {
 		log.Printf("took over the kill switch from the previous kmvpn")
 	}

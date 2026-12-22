@@ -67,6 +67,12 @@ type Config struct {
 	BlockIPv6 *bool `json:"block_ipv6"`
 	// DNSRedirect sends LAN DNS queries for outside servers to the router.
 	DNSRedirect bool `json:"dns_redirect"`
+	// FWBackend is "auto" (nftables if the kernel can run the rules, else
+	// iptables), "nft" or "iptables" (firewall.go).
+	FWBackend string `json:"fw_backend"`
+	// AccelOff stops the hardware acceleration (Qualcomm ECM) while
+	// kmvpn runs (accel.go).
+	AccelOff bool `json:"accel_off"`
 	// LANDevices are the devices of the firewall zone "lan".
 	LANDevices []string `json:"lan_devices"`
 	// LinesFile caches the line list on flash (survives reboots, like the
@@ -129,6 +135,7 @@ func (c *Config) setDefaults() {
 	def(&c.DNSListen, "127.0.0.1:53535")
 	def(&c.StateDir, "/var/run/kmvpn")
 	def(&c.LinesFile, "/etc/kmvpn/lines.json")
+	def(&c.FWBackend, fwAuto)
 	if c.ClientType == 0 {
 		c.ClientType = 2 // Android; the VPN servers still refuse 7 (OpenWrt)
 	}

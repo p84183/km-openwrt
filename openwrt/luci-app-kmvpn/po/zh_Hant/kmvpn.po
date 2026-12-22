@@ -648,3 +648,30 @@ msgstr "有填 token 時網址必須是 https:// 開頭，否則 token 會以明
 #: htdocs/luci-static/resources/view/kmvpn/settings.js
 msgid "Cannot read the saved update source settings."
 msgstr "讀不到已存的更新來源設定。"
+
+msgid "Protection not active"
+msgstr "防護沒有生效"
+
+msgid "Kill switch, forced LAN DNS and IPv6 block could not be installed, so LAN traffic may leave through the normal network: %s"
+msgstr "kill switch、強制區網 DNS、擋 IPv6 的規則載入失敗，區網流量可能會走原本的網路：%s"
+
+msgid "Not active: %s"
+msgstr "沒有生效：%s"
+
+msgid "Hardware acceleration"
+msgstr "硬體加速"
+
+msgid "Could not be cleared, so connections opened before the VPN or a mode change may keep using the normal network until they end: %s"
+msgstr "無法清除，VPN 連上或切換模式之前就建立的連線，可能會繼續走原本的網路直到連線結束：%s"
+
+msgid "Off while the VPN service runs"
+msgstr "VPN 服務執行期間停用"
+
+msgid "Firewall backend"
+msgstr "防火牆後端"
+
+msgid "Disable hardware acceleration"
+msgstr "停用硬體加速"
+
+msgid "Only for routers with Qualcomm hardware acceleration (ECM / NSS, e.g. Linksys MBE70). Connections already taken over by the hardware skip the routes and the kill switch. kmvpn clears them whenever the VPN starts, connects, changes mode or updates the mainland list, which is normally enough. Ticked: hardware acceleration is off as long as the VPN service runs (no gap at all, but direct traffic is slower); it comes back when the service stops."
+msgstr "只對有高通硬體加速（ECM／NSS，例如 Linksys MBE70）的路由器有用。已經交給硬體處理的連線會繞過路由和 kill switch。kmvpn 在 VPN 啟動、連上、切換模式、更新大陸清單時都會把它們清掉，一般這樣就夠了。勾選：VPN 服務執行期間完全停用硬體加速（沒有任何空窗，但直連會變慢），停止服務時恢復。"
