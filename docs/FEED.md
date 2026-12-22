@@ -70,9 +70,9 @@ ipk/<架構>/kmvpn_*.ipk、luci-app-kmvpn_*.ipk、files.txt
 
    推 `v*` tag 時 CI 把它包進 `luci-app-kmvpn`（`/usr/share/kmvpn-setup/feed-token`），所以只裝 LuCI 套件、打開頁面按「安裝」就好。內建 token 不寫進設定檔、也不顯示在頁面上：token 欄留空且設定裡沒有存過 token 時，頁面才向路由器要內建的來下載（有存過就用存的那個，不寫設定），之後 `kmvpn-upgrade` 在設定 token 為空時也用它。代價是這個套件等同密鑰：拿到套件的人能抽出 token 下載 feed 的 binary，不要把 Release／feed 的 LuCI 套件外流。PR 和 main 的建置不包 token；tag 建置缺 `FEED_TOKEN` secret 時 CI 直接失敗，不發沒有 token 的版本。想先驗證 secret 和打包不用打 tag：在 GitHub Actions 手動觸發 build（workflow_dispatch），它一樣注入 token、檢查套件裡 feed-token 是 0600、確認 secret 讀得到 feed repo，但不上傳 artifact、不發 Release、不推 feed。本機建置要內建就設 `FEED_TOKEN_FILE=<token 檔路徑>`。
 
-   **內建只是預設，網址和 token 都能改**：安裝頁面和進階設定的「更新來源」照樣能填自訂 repo 網址和自己的 token，手動填的 token 存在設定檔裡，不會被套件升級覆寫。token 留空時先用設定裡存的那個，沒有存過（或空字串）且網址是預設來源時用內建的；改網址不會把舊 token 送去新來源，自訂網址用填的那個 token，公開來源留空即可。
+   **內建只是預設，網址和 token 都能改**：安裝頁面和「更新」tab 照樣能填自訂 repo 網址和自己的 token，手動填的 token 存在設定檔裡，不會被套件升級覆寫。token 留空時先用設定裡存的那個，沒有存過（或空字串）且網址是預設來源時用內建的；改網址不會把舊 token 送去新來源，自訂網址用填的那個 token，公開來源留空即可。
 
-   **換 token**：產生新 token → 更新 `FEED_TOKEN` secret → 在舊 token 到期／撤銷前推新 tag。路由器更新到新版 LuCI 套件後，內建 token 就換成新的（手動填的不動）。token 若已洩漏或過期、路由器更新不了，在 LuCI 進階設定手動貼新 token 即可，不用重裝。
+   **換 token**：產生新 token → 更新 `FEED_TOKEN` secret → 在舊 token 到期／撤銷前推新 tag。路由器更新到新版 LuCI 套件後，內建 token 就換成新的（手動填的不動）。token 若已洩漏或過期、路由器更新不了，在 LuCI 的「更新」tab 手動貼新 token 即可，不用重裝。
 
 5. 推下一個 `v*` tag。沒設 `FEED_DEPLOY_KEY` 時 CI 只警告不推 feed；設了但缺簽章金鑰時 CI 失敗。
 
@@ -80,14 +80,14 @@ ipk/<架構>/kmvpn_*.ipk、luci-app-kmvpn_*.ipk、files.txt
 
 路由器要先裝有 `kmvpn-upgrade` 的版本（v0.3.3 之後），第一次仍要手動安裝（見 README）。
 
-LuCI：**服務 → KM VPN → 進階設定**，最下方的「更新來源」：
+LuCI：**服務 → KM VPN → 更新**（基本設定、進階設定旁的第三個 tab）：
 
-- **網址**：留空為預設的私有 feed。
-- **Token**：第 4 步的 token。改網址、token 都不會重啟 VPN。
-- **自動更新**：預設關閉。打勾後每天在「更新時間」（預設 03:00，路由器的時區，見「系統 → 系統 → 時區」）檢查，有新版就安裝。更新時 VPN 會中斷幾秒，開啟 kill switch 時這段時間區網會暫時無法上網（不會繞過 VPN）；失敗時會把 VPN 重新啟用並啟動，隔天再試。
 - **版本**：每次打開頁面會自動檢查一次，顯示目前版本（KM VPN 與 LuCI 分開列）、最新版本、上次檢查的時間與結果（例如 token 錯誤、連不上）。判定有沒有新版時主程式和 LuCI 套件版號都跟 feed 比，任一較舊就算有新版（手動只更新其中一邊，另一邊也會被提示更新）；自動更新同理。
   - 「刷新」：重新檢查（用已儲存的網址和 token，改了要先儲存）。
   - 「更新」：有新版時才能按；確認後在背景安裝，VPN 會中斷幾秒，完成後頁面自動重新整理。
+- **自動更新**：預設關閉。打勾後每天在「更新時間」（預設 03:00，路由器的時區，見「系統 → 系統 → 時區」）檢查，有新版就安裝。更新時 VPN 會中斷幾秒，開啟 kill switch 時這段時間區網會暫時無法上網（不會繞過 VPN）；失敗時會把 VPN 重新啟用並啟動，隔天再試。
+- **更新來源網址**：留空為預設的私有 feed。
+- **更新來源 token**：第 4 步的 token。改網址、token、自動更新都不會重啟 VPN。
 
 自動更新由 cron 執行（`/etc/crontabs/root` 裡標記 `# kmvpn-upgrade auto` 的那一行，`/etc/init.d/kmvpn-feed` 依設定自動加入或移除）。上次檢查與上次安裝的結果分別記在 `/var/run/kmvpn/upgrade-check.json`、`upgrade.json`，詳細過程用 `logread -e kmvpn-upgrade` 查看。
 

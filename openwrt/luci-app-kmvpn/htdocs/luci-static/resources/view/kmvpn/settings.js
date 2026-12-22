@@ -767,6 +767,7 @@ return view.extend({
 		s = m.section(form.NamedSection, 'main', 'kmvpn');
 		s.tab('basic', _('Basic settings'));
 		s.tab('advanced', _('Advanced settings'));
+		s.tab('update', _('Updates'));
 
 		o = s.taboption('basic', form.Flag, 'enabled', _('Enable'));
 		o.rmempty = false;
@@ -905,23 +906,18 @@ return view.extend({
 		o.datatype = 'range(576,1500)';
 		o.placeholder = '1400';
 
-		// update source: its own config file, so changing it does not restart the VPN
+		// update tab: version, automatic update and the update source. The
+		// options live in their own config file, so changing them does not
+		// restart the VPN; option names are unchanged (DECISIONS D4f)
 		m.chain('kmvpn_feed');
-		o = s.taboption('advanced', form.SectionValue, '_feed', form.NamedSection, 'feed', 'feed', _('Update source'),
-			_('Where the router downloads new versions of KM VPN (also from SSH: <code>kmvpn-upgrade</code>). It can be changed at any time.'));
+		o = s.taboption('update', form.SectionValue, '_feed', form.NamedSection, 'feed', 'feed');
 		var fs_ = o.subsection;
 		fs_.uciconfig = 'kmvpn_feed';
 		fs_.addremove = false;
 
-		o = fs_.option(form.Value, 'url', _('URL'),
-			_('Empty = the default private source (GitHub p84183/km-openwrt-feed). For a public source enter its HTTPS URL.'));
-		o.placeholder = 'https://api.github.com/repos/p84183/km-openwrt-feed/contents';
-
-		o = fs_.option(form.Value, 'token', _('Token'), _('Empty = the built-in token for the default source. Fill in to use your own token, or for a custom private source; a public source needs none.'));
-		o.password = true;
-		o.renderWidget = function(/* ... */) {
-			return noAutofill(form.Value.prototype.renderWidget.apply(this, arguments));
-		};
+		var upgradeNode = E('div', {}, E('em', {}, _('Loading…')));
+		o = fs_.option(form.DummyValue, '_upgrade', _('Version'));
+		o.renderWidget = function() { return upgradeNode; };
 
 		o = fs_.option(form.Flag, 'auto_upgrade', _('Automatic update'),
 			_('Every day at the time below, install a new version if there is one. <strong>The VPN disconnects for a few seconds while updating</strong>; with the kill switch on, LAN devices have no internet during that time instead of bypassing the VPN. If the update fails, the VPN is started again and it tries again the next day.'));
@@ -936,9 +932,15 @@ return view.extend({
 			return /^([01]?[0-9]|2[0-3]):[0-5][0-9]$/.test(value) ? true : _('Use HH:MM, e.g. 03:00');
 		};
 
-		var upgradeNode = E('div', {}, E('em', {}, _('Loading…')));
-		o = fs_.option(form.DummyValue, '_upgrade', _('Version'));
-		o.renderWidget = function() { return upgradeNode; };
+		o = fs_.option(form.Value, 'url', _('Update source URL'),
+			_('Where the router downloads new versions of KM VPN (also from SSH: <code>kmvpn-upgrade</code>). Empty = the default private source (GitHub p84183/km-openwrt-feed). For a public source enter its HTTPS URL.'));
+		o.placeholder = 'https://api.github.com/repos/p84183/km-openwrt-feed/contents';
+
+		o = fs_.option(form.Value, 'token', _('Update source token'), _('Empty = the built-in token for the default source. Fill in to use your own token, or for a custom private source; a public source needs none.'));
+		o.password = true;
+		o.renderWidget = function(/* ... */) {
+			return noAutofill(form.Value.prototype.renderWidget.apply(this, arguments));
+		};
 
 		var statusNode = E('div', {}, E('em', {}, _('Loading…')));
 		renderStatus(statusNode, data[1], lines);
