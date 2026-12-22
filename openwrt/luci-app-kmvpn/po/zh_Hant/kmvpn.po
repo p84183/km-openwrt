@@ -409,12 +409,8 @@ msgid "Line %d"
 msgstr "線路%d"
 
 #: htdocs/luci-static/resources/view/kmvpn/settings.js
-msgid "Country lines"
-msgstr "國家線路"
-
-#: htdocs/luci-static/resources/view/kmvpn/settings.js
-msgid "Specific lines"
-msgstr "指定線路"
+msgid "any line"
+msgstr "任一線路"
 
 #: htdocs/luci-static/resources/view/kmvpn/settings.js
 msgid "Country line: the server is picked for you and changed when it is busy. Specific line: only that server is used. If it leaves the line list, this menu switches back to its country line (takes effect after Save); until then the VPN stops and retries every 10 minutes."
