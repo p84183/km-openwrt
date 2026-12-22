@@ -34,7 +34,7 @@ import (
 // (8.8.8.8 etc.) still follow the VPN / split DNS.
 //
 // The rules must load with nft 0.9.2 (OpenWrt 19.07): no "th dport" (newer),
-// one rule each for udp and tcp instead (DECISIONS D3c).
+// one rule each for udp and tcp instead (DECISIONS D4g).
 //
 // IPv6 block (global mode): the tunnel is IPv4 only, so LAN IPv6 to the
 // internet would bypass it whether the VPN is up or not. An ip6 table

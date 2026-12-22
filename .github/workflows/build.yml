@@ -163,7 +163,7 @@ jobs:
         run: scripts/publish-feed.sh
 
   # OpenWrt 19.07 ships nftables 0.9.2: the rules kmvpn loads (kill switch,
-  # DNS redirect, IPv6 block, NTP direct) must parse there too (DECISIONS D3c)
+  # DNS redirect, IPv6 block, NTP direct) must parse there too (DECISIONS D4g)
   nft-0-9-2:
     runs-on: ubuntu-latest
     permissions:

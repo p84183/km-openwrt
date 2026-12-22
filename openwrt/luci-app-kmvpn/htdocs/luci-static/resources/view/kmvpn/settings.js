@@ -454,7 +454,8 @@ function uploadBlob(path, blob) {
 // so redrawing for progress or after an error keeps it
 function renderSetup(node, info, note, busy) {
 	var input = info.input || (info.input = { token: '', url: '' });
-	var tokenInput = E('input', { 'type': 'password', 'class': 'cbi-input-password', 'id': 'kmvpn-setup-token', 'autocomplete': 'off',
+	var tokenInput = E('input', { 'type': 'password', 'class': 'cbi-input-password', 'id': 'kmvpn-setup-token', 'autocomplete': 'new-password',
+		'data-lpignore': 'true', 'data-1p-ignore': '',
 		'placeholder': _('Leave empty to use the built-in token'),
 		'value': input.token, 'disabled': busy ? '' : null,
 		'input': function(ev) { input.token = ev.target.value; } });
@@ -486,6 +487,21 @@ function renderSetup(node, info, note, busy) {
 		E('div', { 'class': 'right' }, [ btn ]),
 		note ? E('p', {}, E('em', {}, [ note ])) : ''
 	]);
+}
+
+// Feed token fields are password inputs, which browsers and password
+// managers fill with a saved login (the router's root password, say) when
+// the page opens. Saving the page then stored that as the feed token and
+// updates failed (DECISIONS D6d). "new-password" tells them not to fill it;
+// LuCI's password widget sets no autocomplete itself.
+function noAutofill(node) {
+	var inputs = node.querySelectorAll ? node.querySelectorAll('input') : [];
+	for (var i = 0; i < inputs.length; i++) {
+		inputs[i].setAttribute('autocomplete', 'new-password');
+		inputs[i].setAttribute('data-lpignore', 'true');
+		inputs[i].setAttribute('data-1p-ignore', '');
+	}
+	return node;
 }
 
 function runSetup(node, info, token, url) {
@@ -896,6 +912,9 @@ return view.extend({
 
 		o = fs_.option(form.Value, 'token', _('Token'), _('Empty = the built-in token for the default source. Fill in to use your own token, or for a custom private source; a public source needs none.'));
 		o.password = true;
+		o.renderWidget = function(/* ... */) {
+			return noAutofill(form.Value.prototype.renderWidget.apply(this, arguments));
+		};
 
 		o = fs_.option(form.Flag, 'auto_upgrade', _('Automatic update'),
 			_('Every day at the time below, install a new version if there is one. <strong>The VPN disconnects for a few seconds while updating</strong>; with the kill switch on, LAN devices have no internet during that time instead of bypassing the VPN. If the update fails, the VPN is started again and it tries again the next day.'));

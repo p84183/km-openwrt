@@ -60,7 +60,7 @@ table ip %[1]s {
 //
 // The script goes through a temporary file, not stdin: "nft -f -" opens
 // /dev/stdin, which OpenWrt 19.07 does not have (nft 0.9.2 then fails with
-// "Could not open file "/dev/stdin"" and no rule is loaded, DECISIONS D3c).
+// "Could not open file "/dev/stdin"" and no rule is loaded, DECISIONS D4g).
 // /tmp is RAM on OpenWrt.
 func nft(script string) error {
 	f, err := os.CreateTemp("", "kmvpn-*.nft")
