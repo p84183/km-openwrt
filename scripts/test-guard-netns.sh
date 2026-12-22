@@ -98,9 +98,13 @@ except socket.timeout:
 except OSError as e:
     print("blocked")
 EOF
+# bound to each address, not 0.0.0.0: the answer must come from the address
+# asked, or NAT (the NTP masquerade) cannot match it
 for p in 53 123; do
-	nsx km-wan python3 "$WORK/udp.py" 0.0.0.0 $p wan >/dev/null 2>&1 &
-	nsx km-vpn python3 "$WORK/udp.py" 0.0.0.0 $p vpn >/dev/null 2>&1 &
+	for a in 8.8.8.8 1.0.1.1; do
+		nsx km-wan python3 "$WORK/udp.py" $a $p wan >/dev/null 2>&1 &
+		nsx km-vpn python3 "$WORK/udp.py" $a $p vpn >/dev/null 2>&1 &
+	done
 done
 nsx km-rt python3 "$WORK/udp.py" 10.9.0.1 53 router >/dev/null 2>&1 &
 sleep 1
@@ -216,6 +220,22 @@ if [ "$FW" = iptables ]; then
 	nsx km-rt "$KMVPN" guard up -c "$WORK/cfg.json" >/dev/null
 	expect_ping km-lan 8.8.8.8 blocked "chain 被清空後補回：區網 -> 國外 IP"
 fi
+
+# NTP direct while connected: kmvpn's mark / masquerade rules, and the
+# policy route the way kmvpn adds it (ntp.go)
+load global true false
+nsx km-rt "$KMVPN" guard up -ntp-wan wan -c "$WORK/cfg.json" >/dev/null || { echo "kmvpn guard up -ntp-wan failed"; exit 1; }
+nsx km-rt ip rule add fwmark 0x10000000/0x10000000 lookup 7123 priority 7123
+nsx km-rt ip route add default via 172.31.0.2 dev wan table 7123
+tunnel_up global
+expect_udp 8.8.8.8 123 wan "NTP 直連，連線中：區網 NTP 走 WAN"
+expect_udp 8.8.8.8 53 vpn "NTP 直連，連線中：區網其他 UDP 仍走 VPN"
+got=$(nsx km-rt python3 "$WORK/ask.py" 8.8.8.8 123)
+if [ "$got" = wan ]; then echo "  pass: NTP 直連，連線中：路由器自己的 NTP 走 WAN（masquerade） -> $got"; else echo "  FAIL: 路由器自己的 NTP -> $got (want wan)"; fail=1; fi
+tunnel_down
+nsx km-rt ip rule del priority 7123
+nsx km-rt ip route flush table 7123
+nsx km-rt "$KMVPN" guard down -c "$WORK/cfg.json" >/dev/null
 
 load global false false false
 if [ "$FW" = iptables ]; then

@@ -8,6 +8,7 @@ import (
 	"log"
 	"net"
 	"os/exec"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -119,8 +120,14 @@ func netList(s string) []string {
 // iptGuardPlan: guardRuleset (guard.go) in iptables terms.
 func iptGuardPlan(o guardOptions) iptPlan {
 	var p iptPlan
+	var lan []string
+	for _, d := range o.LAN {
+		if d != "" && !slices.Contains(lan, d) {
+			lan = append(lan, d)
+		}
+	}
 	lanJumps := func(v6 bool, table, from, to string) {
-		for _, d := range o.LAN {
+		for _, d := range lan {
 			p.jumps = append(p.jumps, iptJump{v6: v6, table: table, from: from, in: d, to: to})
 		}
 	}
@@ -169,7 +176,8 @@ func iptNTPPlan(wanDev, tunDev string) iptPlan {
 	for _, n := range netList(ntpKeepLocal) {
 		m = append(m, "-d "+n+" -j RETURN")
 	}
-	m = append(m, "-j MARK --or-mark "+mark)
+	// = --or-mark, written as iptables-save prints it (see iptMissing)
+	m = append(m, "-j MARK --set-xmark "+mark+"/"+mark)
 	ntp := "-p udp -m udp --dport 123 -j " + iptNTPMark
 	return iptPlan{
 		chains: []iptChain{
@@ -220,27 +228,34 @@ func iptRulesText(p iptPlan) string {
 type iptSavedJump struct {
 	iptJump
 	line string // as printed by iptables-save
+	top  bool   // only jumps into kmvpn's chains before it in its chain
 }
 
 type iptLoaded struct {
-	chains map[string]map[string]int // table -> kmvpn chain -> number of rules
-	jumps  []iptSavedJump
+	chains map[string]map[string][]string // table -> kmvpn chain -> its rules
+	jumps  []iptSavedJump                 // in the order of their chains
 }
 
 func parseIptSave(out string, v6 bool) iptLoaded {
-	l := iptLoaded{chains: map[string]map[string]int{}}
+	l := iptLoaded{chains: map[string]map[string][]string{}}
 	table := ""
+	top := map[string]bool{} // built-in chain -> still in its leading kmvpn jumps
+	ensure := func(name string) {
+		if l.chains[table] == nil {
+			l.chains[table] = map[string][]string{}
+		}
+		if _, ok := l.chains[table][name]; !ok {
+			l.chains[table][name] = []string{}
+		}
+	}
 	for _, line := range strings.Split(out, "\n") {
 		line = strings.TrimSpace(line)
 		switch {
 		case strings.HasPrefix(line, "*"):
-			table = line[1:]
+			table, top = line[1:], map[string]bool{}
 		case strings.HasPrefix(line, ":"):
 			if f := strings.Fields(line[1:]); len(f) > 0 && strings.HasPrefix(f[0], iptPrefix) {
-				if l.chains[table] == nil {
-					l.chains[table] = map[string]int{}
-				}
-				l.chains[table][f[0]] += 0
+				ensure(f[0])
 			}
 		case strings.HasPrefix(line, "-A "):
 			f := strings.Fields(line)
@@ -248,10 +263,8 @@ func parseIptSave(out string, v6 bool) iptLoaded {
 				continue
 			}
 			if strings.HasPrefix(f[1], iptPrefix) {
-				if l.chains[table] == nil {
-					l.chains[table] = map[string]int{}
-				}
-				l.chains[table][f[1]]++
+				ensure(f[1])
+				l.chains[table][f[1]] = append(l.chains[table][f[1]], strings.Join(f[2:], " "))
 				continue
 			}
 			j := iptJump{v6: v6, table: table, from: f[1]}
@@ -263,32 +276,103 @@ func parseIptSave(out string, v6 bool) iptLoaded {
 					j.to = f[i+1]
 				}
 			}
-			if strings.HasPrefix(j.to, iptPrefix) {
-				l.jumps = append(l.jumps, iptSavedJump{j, line})
+			first, seen := top[f[1]]
+			if !seen {
+				first = true
+			}
+			ours := strings.HasPrefix(j.to, iptPrefix)
+			top[f[1]] = first && ours
+			if ours {
+				l.jumps = append(l.jumps, iptSavedJump{j, line, first})
 			}
 		}
 	}
 	return l
 }
 
-// iptMissing tells whether something of p is not loaded (or not complete).
-func iptMissing(p iptPlan, l iptLoaded, v6 bool) bool {
-	have := map[string]bool{}
-	for _, j := range l.jumps {
-		have[j.key()] = true
-	}
+// jumpsOK: the jumps of p into the chains owned covers are the only ones
+// in from (table t), each once, and at the top of from: fw3 may have put
+// its own rules before them.
+func jumpsOK(p iptPlan, l iptLoaded, v6 bool, t, from string, owned func(string) bool) bool {
+	want := map[string]bool{}
 	for _, j := range p.jumps {
-		if j.v6 == v6 && !have[j.key()] {
-			return true
+		if j.v6 == v6 && j.table == t && j.from == from && owned(j.to) {
+			want[j.key()] = true
 		}
 	}
+	n := 0
+	for _, j := range l.jumps {
+		if j.table != t || j.from != from || !owned(j.to) {
+			continue
+		}
+		n++
+		if !j.top || !want[j.key()] {
+			return false
+		}
+	}
+	return n == len(want)
+}
+
+// builtins lists the built-in chains of table t that p or l has jumps in.
+func builtins(p iptPlan, l iptLoaded, v6 bool, t string) []string {
+	var out []string
+	add := func(c string) {
+		if !slices.Contains(out, c) {
+			out = append(out, c)
+		}
+	}
+	for _, j := range p.jumps {
+		if j.v6 == v6 && j.table == t {
+			add(j.from)
+		}
+	}
+	for _, j := range l.jumps {
+		if j.table == t {
+			add(j.from)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func sameRules(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if strings.Join(strings.Fields(a[i]), " ") != strings.Join(strings.Fields(b[i]), " ") {
+			return false
+		}
+	}
+	return true
+}
+
+// iptMissing tells whether something of p is not loaded as it should be:
+// a jump gone or no longer at the top of its chain, a chain gone or with
+// other rules. strict compares the rule text with what iptables-save
+// prints; without it only the number of rules (in case another iptables
+// version prints a rule differently).
+func iptMissing(p iptPlan, l iptLoaded, v6, strict bool) bool {
 	for _, ch := range p.chains {
 		if ch.v6 != v6 {
 			continue
 		}
-		n, ok := l.chains[ch.table][ch.name]
-		if !ok || n != len(ch.rules) {
+		got, ok := l.chains[ch.table][ch.name]
+		if !ok || len(got) != len(ch.rules) || strict && !sameRules(got, ch.rules) {
 			return true
+		}
+	}
+	tables := map[string]bool{}
+	for _, j := range p.jumps {
+		if j.v6 == v6 {
+			tables[j.table] = true
+		}
+	}
+	for t := range tables {
+		for _, from := range builtins(p, l, v6, t) {
+			if !jumpsOK(p, l, v6, t, from, allOwned) {
+				return true
+			}
 		}
 	}
 	return false
@@ -318,10 +402,13 @@ func iptScript(p iptPlan, l iptLoaded, v6 bool, owned func(string) bool) string 
 			}
 		}
 	}
-	wantJump := map[string]bool{}
 	for _, j := range p.jumps {
 		if j.v6 == v6 {
-			wantJump[j.key()] = true
+			tables[j.table] = true
+		}
+	}
+	for _, j := range l.jumps {
+		if owned(j.to) {
 			tables[j.table] = true
 		}
 	}
@@ -334,15 +421,23 @@ func iptScript(p iptPlan, l iptLoaded, v6 bool, owned func(string) bool) string 
 	var b strings.Builder
 	for _, t := range names {
 		var del, decl, drop, add, ins []string
-		seen := map[string]bool{}
-		for _, j := range l.jumps {
-			if j.table != t || !owned(j.to) {
+		// jumps: wherever they are not exactly as wanted (missing, twice,
+		// not at the top), all of kmvpn's jumps in that chain go and the
+		// wanted ones come back at the top
+		for _, from := range builtins(p, l, v6, t) {
+			if jumpsOK(p, l, v6, t, from, owned) {
 				continue
 			}
-			if !wantJump[j.key()] || seen[j.key()] { // not wanted, or twice
-				del = append(del, "-D"+strings.TrimPrefix(j.line, "-A"))
+			for _, j := range l.jumps {
+				if j.table == t && j.from == from && owned(j.to) {
+					del = append(del, "-D"+strings.TrimPrefix(j.line, "-A"))
+				}
 			}
-			seen[j.key()] = true
+			for _, j := range p.jumps {
+				if j.v6 == v6 && j.table == t && j.from == from {
+					ins = append(ins, "-I "+j.from+" 1 "+j.spec())
+				}
+			}
 		}
 		for name := range l.chains[t] {
 			if owned(name) && !want[t][name] {
@@ -357,11 +452,6 @@ func iptScript(p iptPlan, l iptLoaded, v6 bool, owned func(string) bool) string 
 			decl = append(decl, ":"+ch.name+" - [0:0]") // created, or emptied
 			for _, r := range ch.rules {
 				add = append(add, "-A "+ch.name+" "+r)
-			}
-		}
-		for _, j := range p.jumps {
-			if j.v6 == v6 && j.table == t && !seen[j.key()] {
-				ins = append(ins, "-I "+j.from+" 1 "+j.spec())
 			}
 		}
 		if len(del)+len(decl)+len(drop)+len(ins) == 0 {
@@ -418,9 +508,10 @@ func iptTools(v6 bool) (save, restore string) {
 
 type iptFirewall struct {
 	mu    sync.Mutex
-	guard iptPlan
+	guard iptPlan // what is loaded (a failed change is rolled back)
 	ntp   iptPlan
 	cnSum string // the list in the ipset now
+	loose bool   // iptables-save prints our rules differently: compare counts only
 }
 
 func newIptFirewall() *iptFirewall { return &iptFirewall{} }
@@ -431,11 +522,21 @@ func guardOwned(name string) bool { return name == iptGuardChain || name == iptD
 func ntpOwned(name string) bool   { return strings.HasPrefix(name, iptNTPPrefix) }
 func allOwned(name string) bool   { return strings.HasPrefix(name, iptPrefix) }
 
+// guardApply loads o. When that fails, what was loaded before is put back
+// (a table may have been committed before another failed), so kmvpn's own
+// idea of the guard (c.guard, the LuCI page) stays true and fwWatch only
+// keeps what really works.
 func (f *iptFirewall) guardApply(o guardOptions) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	prev := f.guard
 	f.guard = iptGuardPlan(o)
 	if err := f.sync(guardOwned); err != nil {
+		f.guard = prev
+		if rerr := f.sync(guardOwned); rerr != nil {
+			log.Printf("iptables: rolling back the guard: %v", rerr)
+		}
+		f.dropSet()
 		return err
 	}
 	f.dropSet()
@@ -456,7 +557,11 @@ func (f *iptFirewall) ntpApply(wanDev, tunDev string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.ntp = iptNTPPlan(wanDev, tunDev)
-	return f.sync(ntpOwned)
+	if err := f.sync(ntpOwned); err != nil {
+		f.ntp = iptPlan{} // ntpBypassUp removes the rest
+		return err
+	}
+	return nil
 }
 
 func (f *iptFirewall) ntpRemove() {
@@ -553,7 +658,8 @@ func (f *iptFirewall) dropSet() {
 	f.cnSum = ""
 }
 
-// ensure puts back what fw3 (or anyone) removed; returns whether it had to.
+// ensure puts back what fw3 (or anyone) removed or pushed down; returns
+// whether it had to.
 func (f *iptFirewall) ensure() (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -561,15 +667,7 @@ func (f *iptFirewall) ensure() (bool, error) {
 	if len(p.chains) == 0 {
 		return false, nil
 	}
-	missing := false
-	for _, v6 := range []bool{false, true} {
-		save, _ := iptTools(v6)
-		out, err := iptRun("", save)
-		if err != nil {
-			continue
-		}
-		missing = missing || iptMissing(p, parseIptSave(out, v6), v6)
-	}
+	missing := f.missing(p, !f.loose)
 	if p.useCN {
 		if _, err := iptRun("", "ipset", "list", "-n", iptCNSet); err != nil {
 			f.cnSum, missing = "", true
@@ -578,7 +676,30 @@ func (f *iptFirewall) ensure() (bool, error) {
 	if !missing {
 		return false, nil
 	}
-	return true, f.sync(allOwned)
+	if err := f.sync(allOwned); err != nil {
+		return true, err
+	}
+	if !f.loose && f.missing(p, true) && !f.missing(p, false) {
+		// loaded, but this iptables prints a rule differently from how
+		// kmvpn writes it: without this, every check would reload
+		f.loose = true
+		log.Printf("iptables: iptables-save shows kmvpn's rules in other words; checking rule counts only")
+	}
+	return true, nil
+}
+
+func (f *iptFirewall) missing(p iptPlan, strict bool) bool {
+	for _, v6 := range []bool{false, true} {
+		save, _ := iptTools(v6)
+		out, err := iptRun("", save)
+		if err != nil {
+			continue
+		}
+		if iptMissing(p, parseIptSave(out, v6), v6, strict) {
+			return true
+		}
+	}
+	return false
 }
 
 // ---- kmvpn's side -------------------------------------------------------------------
@@ -591,6 +712,15 @@ func (c *Client) RestoreFirewall() {
 	}
 }
 
+// restoreGuardError shows the guard's own state again once fwWatch has
+// put the rules back.
+func (c *Client) restoreGuardError() {
+	c.guardMu.Lock()
+	msg := c.guardErr
+	c.guardMu.Unlock()
+	c.status.update(func(s *Status) { s.GuardError = msg })
+}
+
 // fwWatch keeps the iptables rules in place for the whole run.
 func (c *Client) fwWatch(ctx context.Context) {
 	f, ok := c.firewall().(*iptFirewall)
@@ -599,6 +729,7 @@ func (c *Client) fwWatch(ctx context.Context) {
 	}
 	t := time.NewTicker(fwWatchEvery)
 	defer t.Stop()
+	lastErr := ""
 	for {
 		why := "check"
 		select {
@@ -614,10 +745,29 @@ func (c *Client) fwWatch(ctx context.Context) {
 		fixed, err := f.ensure()
 		switch {
 		case err != nil:
-			log.Printf("iptables: rules were missing (%s), restoring failed: %v", why, err)
+			// once per kind of failure, not every 10 s
+			if msg := err.Error(); msg != lastErr {
+				log.Printf("iptables: rules were missing (%s), restoring failed: %v", why, err)
+				lastErr = msg
+				c.status.update(func(s *Status) { s.GuardError = "rules removed by the firewall and not restored: " + msg })
+			}
 		case fixed:
-			log.Printf("iptables: rules were missing (%s), restored", why)
+			if lastErr != "" {
+				log.Printf("iptables: rules restored after the earlier failure (%s)", why)
+			} else {
+				log.Printf("iptables: rules were missing (%s), restored", why)
+			}
+			if lastErr != "" {
+				c.restoreGuardError()
+			}
+			lastErr = ""
 			c.flushAccel("firewall rules restored")
+		default:
+			if lastErr != "" {
+				log.Printf("iptables: rules in place again")
+				c.restoreGuardError()
+				lastErr = ""
+			}
 		}
 	}
 }

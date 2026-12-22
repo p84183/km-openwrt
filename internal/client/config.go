@@ -162,6 +162,11 @@ func (c *Config) validate() error {
 	default:
 		return fmt.Errorf("dns 必須是 auto、split、vpn 或 none")
 	}
+	switch c.FWBackend {
+	case fwAuto, fwNft, fwIptables:
+	default:
+		return fmt.Errorf("fw_backend 必須是 auto、nft 或 iptables")
+	}
 	if c.Protocol != "auto" && c.Protocol != "udp" && c.Protocol != "tcp" {
 		return fmt.Errorf("protocol 必須是 auto、udp 或 tcp")
 	}

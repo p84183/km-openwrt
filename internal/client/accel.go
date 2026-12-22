@@ -2,10 +2,13 @@ package client
 
 import (
 	"log"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+
+	"github.com/p84183/km-openwrt/internal/netcfg"
 )
 
 // Hardware acceleration (Qualcomm ECM / NSS / SFE, e.g. Linksys MBE70).
@@ -39,9 +42,10 @@ func writeKnob(path, v string) error {
 }
 
 // flushAccel defuncts the accelerated connections. Without ECM's debugfs
-// knob, the masqueraded (LAN -> WAN) conntrack entries are deleted instead:
-// ECM drops a connection whose conntrack entry goes, but those connections
-// then have to start over. If both fail the LuCI page says so.
+// knob, the conntrack entries of the connections masqueraded to the WAN
+// address (LAN -> WAN direct) are deleted instead: ECM drops a connection
+// whose conntrack entry goes, but those connections then have to start
+// over. If both fail the LuCI page says so.
 func (c *Client) flushAccel(why string) {
 	if !ecmPresent() {
 		return
@@ -52,18 +56,55 @@ func (c *Client) flushAccel(why string) {
 		c.setAccelError("")
 		return
 	}
-	out, cerr := exec.Command("conntrack", "-D", "--src-nat").CombinedOutput()
-	if cerr == nil || strings.Contains(string(out), "flow entries have been deleted") {
-		log.Printf("hardware acceleration: %v; deleted the masqueraded connections instead (%s)", err, why)
+	// LAN -> WAN connections are masqueraded to the WAN address: replies
+	// come back to it. Tunnel connections answer to the tunnel IP and stay.
+	var out []byte
+	var cerr error
+	ips := wanIPs(c.cfg.Device)
+	for _, ip := range ips {
+		var o []byte
+		o, cerr = exec.Command("conntrack", "-D", "--src-nat", "--reply-dst", ip).CombinedOutput()
+		out = append(out, o...)
+		if cerr != nil && !strings.Contains(string(o), "flow entries have been deleted") {
+			break
+		}
+		cerr = nil
+	}
+	if len(ips) > 0 && cerr == nil {
+		log.Printf("hardware acceleration: %v; deleted the connections masqueraded to %s instead (%s)", err, strings.Join(ips, ", "), why)
 		c.setAccelError("")
 		return
 	}
 	msg := err.Error() + "; conntrack: " + strings.TrimSpace(string(out))
-	if cerr != nil && len(out) == 0 {
+	switch {
+	case len(ips) == 0:
+		msg = err.Error() + "; WAN address not found"
+	case cerr != nil && len(out) == 0:
 		msg = err.Error() + "; conntrack: " + cerr.Error()
 	}
 	log.Printf("hardware acceleration NOT flushed (%s): %s", why, msg)
 	c.setAccelError(msg)
+}
+
+// wanIPs are the IPv4 addresses of the WAN (the default route's device,
+// not the tunnel). A variable for the tests.
+var wanIPs = func(tun string) []string {
+	r, err := netcfg.DefaultRoute(tun)
+	if err != nil {
+		return nil
+	}
+	ifc, err := net.InterfaceByName(r.Dev)
+	if err != nil {
+		return nil
+	}
+	addrs, _ := ifc.Addrs()
+	var out []string
+	for _, a := range addrs {
+		if n, ok := a.(*net.IPNet); ok && n.IP.To4() != nil {
+			out = append(out, n.IP.String())
+		}
+	}
+	return out
 }
 
 func (c *Client) setAccelError(msg string) {
@@ -83,13 +124,15 @@ func (c *Client) setAccel() {
 		return
 	}
 	if c.cfg.AccelOff {
-		var err error
-		for _, f := range []string{"front_end_ipv4_stop", "front_end_ipv6_stop"} {
-			if e := writeKnob(filepath.Join(ecmDebug, f), "1"); e != nil && err == nil {
-				err = e
+		// the marker first: without it nobody would turn it back on
+		err := os.WriteFile(accelStoppedMarker(c.cfg), nil, 0o644)
+		if err == nil {
+			for _, f := range []string{"front_end_ipv4_stop", "front_end_ipv6_stop"} {
+				if e := writeKnob(filepath.Join(ecmDebug, f), "1"); e != nil && err == nil {
+					err = e
+				}
 			}
 		}
-		_ = os.WriteFile(accelStoppedMarker(c.cfg), nil, 0o644) // also after a partial stop
 		if err != nil {
 			log.Printf("hardware acceleration NOT stopped: %v", err)
 			c.status.update(func(s *Status) { s.AccelOff, s.AccelError = false, "stop: "+err.Error() })
@@ -97,23 +140,32 @@ func (c *Client) setAccel() {
 			log.Printf("hardware acceleration stopped while kmvpn runs (accel_off)")
 			c.status.update(func(s *Status) { s.AccelOff = true })
 		}
-	} else {
-		restoreAccel(c.cfg)
+	} else if err := restoreAccel(c.cfg); err != nil {
+		c.status.update(func(s *Status) { s.AccelError = "turning it back on: " + err.Error() })
 	}
 	c.flushAccel("kmvpn started")
 }
 
-// restoreAccel turns the acceleration back on if kmvpn stopped it.
-func restoreAccel(cfg *Config) {
+// restoreAccel turns the acceleration back on if kmvpn stopped it. On a
+// failure the marker stays, so "kmvpn cleanup" and the next start try again.
+func restoreAccel(cfg *Config) error {
 	m := accelStoppedMarker(cfg)
 	if _, err := os.Stat(m); err != nil {
-		return
+		return nil
 	}
+	var err error
 	for _, f := range []string{"front_end_ipv4_stop", "front_end_ipv6_stop"} {
-		if err := writeKnob(filepath.Join(ecmDebug, f), "0"); err != nil {
-			log.Printf("hardware acceleration: %s not reset: %v", f, err)
+		if e := writeKnob(filepath.Join(ecmDebug, f), "0"); e != nil {
+			log.Printf("hardware acceleration: %s not reset: %v", f, e)
+			if err == nil {
+				err = e
+			}
 		}
+	}
+	if err != nil {
+		return err
 	}
 	_ = os.Remove(m)
 	log.Printf("hardware acceleration back on")
+	return nil
 }

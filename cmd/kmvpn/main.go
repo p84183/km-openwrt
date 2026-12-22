@@ -33,8 +33,9 @@ func usage() {
   kmvpn status [-c config.json]   顯示目前狀態（JSON）
   kmvpn rules  [-c config.json]   顯示 kill switch／強制區網 DNS／擋 IPv6 的規則（不會套用），
                                   第一行註明會用 nftables 還是 iptables
-  kmvpn guard up|down [-c config.json]
-                                  只套用／移除上面那些規則，不連 VPN（測試用；kmvpn 執行中不要用）
+  kmvpn guard up|down [-c config.json] [-ntp-wan DEV]
+                                  只套用／移除上面那些規則，不連 VPN（測試用；kmvpn 執行中不要用）；
+                                  -ntp-wan 一併載入 NTP 直連的規則（不含 policy route）
   kmvpn fw-restore [-c config.json]
                                   請執行中的 kmvpn 補回 iptables 規則（fw3 重建防火牆後由 include 呼叫）
   kmvpn cleanup [-c config.json]  清除 kmvpn 留下的防火牆規則與 DNS 設定（停止服務時自動執行）
@@ -71,6 +72,7 @@ func main() {
 	cfgPath := fs.String("c", defaultConfig, "config file")
 	outPath := fs.String("o", "", "lines: write the list here instead of the cache")
 	ping := fs.Bool("ping", false, "lines: measure the saved lines instead")
+	ntpWan := fs.String("ntp-wan", "", "guard up: also load the NTP bypass rules for this WAN device")
 	_ = fs.Parse(args)
 	log.SetFlags(0)
 	log.SetOutput(os.Stdout) // procd logs stdout as daemon.info, stderr as daemon.err
@@ -174,7 +176,7 @@ func main() {
 			fmt.Fprintf(os.Stderr, "設定錯誤: %v\n", err)
 			os.Exit(1)
 		}
-		if err := client.ApplyGuard(cfg, sub == "up"); err != nil {
+		if err := client.ApplyGuard(cfg, sub == "up", *ntpWan); err != nil {
 			fmt.Fprintf(os.Stderr, "%v\n", err)
 			os.Exit(1)
 		}

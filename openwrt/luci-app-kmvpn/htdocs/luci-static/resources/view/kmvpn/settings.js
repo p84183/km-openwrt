@@ -354,7 +354,7 @@ function renderStatus(node, st, lines) {
 		rows.push([label, E('strong', { 'style': 'color:#c00' }, text)]);
 	};
 	if (st.guard_error && st.state != 'stopped')
-		warn(_('Protection not active'), _('Kill switch, forced LAN DNS and IPv6 block could not be installed, so LAN traffic may leave through the normal network: %s').format(st.guard_error));
+		warn(_('Protection not active'), _('The rules of the switched-on protections (kill switch, forced LAN DNS, IPv6 block) are not in place, so LAN traffic may leave through the normal network: %s').format(st.guard_error));
 	if (st.ntp_error && st.state != 'stopped')
 		warn(_('NTP outside the VPN'), _('Not active: %s').format(st.ntp_error));
 	if (st.accel_error && st.state != 'stopped')

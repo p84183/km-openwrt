@@ -161,6 +161,7 @@ func TestGuardRulesetKernel(t *testing.T) {
 		"off":    {LAN: []string{"br-lan"}, Tun: "kmvpn0"}, // only deletes (guardDown)
 	}
 	scripts := map[string]string{
+		"probe":    nftProbe, // must pass where the rules load (firewall.go)
 		"ntp":      ntpRuleset("eth0", "kmvpn0"),
 		"ntp-down": fmt.Sprintf("table ip %[1]s\ndelete table ip %[1]s\n", ntpNftTable),
 	}

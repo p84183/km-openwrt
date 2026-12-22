@@ -652,8 +652,8 @@ msgstr "讀不到已存的更新來源設定。"
 msgid "Protection not active"
 msgstr "防護沒有生效"
 
-msgid "Kill switch, forced LAN DNS and IPv6 block could not be installed, so LAN traffic may leave through the normal network: %s"
-msgstr "kill switch、強制區網 DNS、擋 IPv6 的規則載入失敗，區網流量可能會走原本的網路：%s"
+msgid "The rules of the switched-on protections (kill switch, forced LAN DNS, IPv6 block) are not in place, so LAN traffic may leave through the normal network: %s"
+msgstr "有開啟的防護（kill switch、強制區網 DNS、擋 IPv6）規則沒有生效，區網流量可能會走原本的網路：%s"
 
 msgid "Not active: %s"
 msgstr "沒有生效：%s"

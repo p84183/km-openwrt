@@ -207,12 +207,15 @@ func Rules(cfg *Config) (string, error) {
 
 // ApplyGuard is "kmvpn guard up|down", for tests on a router or in a
 // network namespace: installs (or removes) the guard rules of cfg with the
-// backend kmvpn would choose, without starting the VPN.
-func ApplyGuard(cfg *Config, up bool) error {
+// backend kmvpn would choose, without starting the VPN. With ntpWan set it
+// also loads the NTP bypass rules for that WAN device (not its policy
+// route, which the test sets up itself).
+func ApplyGuard(cfg *Config, up bool, ntpWan string) error {
 	fw, why := chooseFirewall(cfg.FWBackend)
 	log.Printf("firewall: %s (%s)", fw.name(), why)
 	if !up {
 		fw.guardRemove()
+		fw.ntpRemove()
 		return nil
 	}
 	o, err := cfgGuardOptions(cfg)
@@ -220,7 +223,13 @@ func ApplyGuard(cfg *Config, up bool) error {
 		return err
 	}
 	c := &Client{cfg: cfg, fw: fw}
-	return c.guardUp(o)
+	if err := c.guardUp(o); err != nil {
+		return err
+	}
+	if ntpWan != "" {
+		return fw.ntpApply(ntpWan, cfg.Device)
+	}
+	return nil
 }
 
 // updateGuardCN puts a new mainland list into the smart mode kill switch
@@ -292,7 +301,7 @@ func Cleanup(cfg *Config) {
 	for _, fw := range fws {
 		fw.guardRemove()
 	}
-	restoreAccel(cfg)
+	_ = restoreAccel(cfg)
 }
 
 // shuttingDown: the router is rebooting or powering off (the init script
@@ -326,7 +335,12 @@ func (c *Client) takeOver() {
 	c.cnMu.Unlock()
 	c.wantKS = c.cfg.KillSwitchOn()
 	c.armKillSwitch()
-	c.removeOtherFirewall()
+	// the other backend's rules go only once this one's are in place: if
+	// they failed, whatever an older kmvpn left keeps blocking
+	c.removeOtherFirewall(c.guardErr == "")
+	if !c.cfg.NTPBypass() {
+		ntpBypassDown(c.firewall()) // turned off since the last run
+	}
 	c.setAccel()
 	if err := os.Remove(c.cfg.shutdownMarker()); err == nil {
 		log.Printf("took over the kill switch from the previous kmvpn")

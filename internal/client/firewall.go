@@ -36,16 +36,45 @@ const (
 	fwIptables = "iptables"
 )
 
-// nftProbe uses what the guard and the NTP bypass need from the kernel
-// beyond plain filter rules: an anonymous set and a nat chain. "nft -c"
-// only checks it (in the kernel too), nothing is left behind.
+// nftProbe has one rule of each kind that the guard and the NTP bypass
+// load (guard.go, ntp.go), for ip and ip6: anonymous and named interval
+// sets, ct direction, both rejects, redirect, the route chain, mark and
+// masquerade. "nft -c" only checks it (in the kernel too, so a missing set
+// type or chain type fails), nothing is left behind.
 const nftProbe = `table ip kmvpn_probe {
+	set s {
+		type ipv4_addr; flags interval; auto-merge;
+		elements = { 1.0.1.0/24, 1.0.2.0/23 }
+	}
 	chain f {
-		type filter hook forward priority 0; policy accept;
-		iifname != { "lo" } ip daddr != { 10.0.0.0/8, 192.168.0.0/16 } return
+		type filter hook forward priority filter - 1; policy accept;
+		iifname != { "lo" } return
+		ct direction reply return
+		ip daddr { 10.0.0.0/8, 192.168.0.0/16 } return
+		ip daddr != @s return
+		meta l4proto tcp counter reject with tcp reset comment "probe"
+		counter reject with icmp type admin-prohibited
+	}
+	chain d {
+		type nat hook prerouting priority dstnat - 1; policy accept;
+		iifname { "lo" } ip daddr != { 10.0.0.0/8 } udp dport 53 counter redirect to :53
+	}
+	chain o {
+		type route hook output priority mangle; policy accept;
+		udp dport 123 meta mark set meta mark or 0x10000000
 	}
 	chain n {
-		type nat hook postrouting priority 100; policy accept;
+		type nat hook postrouting priority srcnat; policy accept;
+		oifname "lo" meta mark and 0x10000000 != 0 masquerade
+	}
+}
+table ip6 kmvpn_probe6 {
+	chain f {
+		type filter hook forward priority filter - 1; policy accept;
+		iifname != { "lo" } return
+		ip6 daddr { fc00::/7, fe80::/10 } return
+		meta l4proto tcp counter reject with tcp reset
+		counter reject with icmpv6 type admin-prohibited
 	}
 }
 `
@@ -112,10 +141,13 @@ func (c *Client) chooseFirewall() {
 func (c *Client) fwBackendFile() string { return filepath.Join(c.cfg.StateDir, "fw-backend") }
 
 // removeOtherFirewall removes the other backend's rules once the chosen one
-// is in place: both at once only block more, never less.
-func (c *Client) removeOtherFirewall() {
+// is in place (guard: only if it is): both at once only block more, never
+// less.
+func (c *Client) removeOtherFirewall(guard bool) {
 	if o := otherFirewall(c.firewall()); o != nil {
-		o.guardRemove()
+		if guard {
+			o.guardRemove()
+		}
 		o.ntpRemove()
 	}
 }

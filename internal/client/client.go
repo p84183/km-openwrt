@@ -171,7 +171,7 @@ func (c *Client) Run(ctx context.Context) error {
 				c.setDNS("")
 			}
 			c.firewall().guardRemove()
-			restoreAccel(c.cfg)
+			_ = restoreAccel(c.cfg)
 			_ = os.Remove(c.fwBackendFile())
 		}
 	}()
@@ -849,12 +849,10 @@ func (c *Client) armKillSwitch() {
 		g := c.guard
 		g.KillSwitch = c.wantKS
 		c.guardErr = ""
-		if g.any() {
-			if err := c.guardUp(g); err != nil {
-				log.Printf("kill switch / dns redirect / ipv6 block NOT active: %v", err)
-				g.KillSwitch, g.DNSRedirect, g.BlockIPv6 = false, false, false
-				c.guardErr = err.Error()
-			}
+		if err := c.guardUp(g); err != nil { // nothing enabled: removes leftovers
+			log.Printf("kill switch / dns redirect / ipv6 block NOT active: %v", err)
+			g.KillSwitch, g.DNSRedirect, g.BlockIPv6 = false, false, false
+			c.guardErr = err.Error()
 		}
 		c.guard, c.guardSet = g, true
 	}

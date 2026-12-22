@@ -20,7 +20,8 @@
    - 後端：`logread | grep -e firewall: -e guard -e "hardware acceleration"`，要看到 `firewall: iptables (nftables probe failed ...)`、`guard (iptables): kill switch on ...`；LuCI 狀態表有「防火牆後端：iptables + ipset」、沒有紅字。
    - 規則：`iptables -S FORWARD | head -3`（第一條是 `-i br-lan -j kmvpn_guard`）、`iptables -t nat -S | grep kmvpn`、`ip6tables -S FORWARD | head -2`、`iptables -t mangle -S | grep kmvpn`；`ipset list kmvpn_cn | head -8`（智能模式，Number of entries 約 8800）。
    - 斷線擋住：連線中把 VPN 伺服器擋掉（或 `kill -STOP $(pidof kmvpn)`，記得 `kill -CONT`），區網電腦開國外網站要立刻失敗，不會改走原本的網路。
-   - fw3 reload：`iptables -S FORWARD | head -3; fw3 reload; iptables -S FORWARD | head -3; sleep 11; iptables -S FORWARD | head -3`。第二次就有 kmvpn_guard 表示 include 生效；如果第二次沒有、第三次才有，表示靠 10 秒檢查補回，`logread | grep "rules were missing"`。
+   - fw3 reload：`iptables -S FORWARD | head -3; fw3 reload; iptables -S FORWARD | head -3; sleep 11; iptables -S FORWARD | head -3`（`-t nat -S PREROUTING`、`-t mangle -S PREROUTING`、`-t mangle -S OUTPUT`、`-t nat -S POSTROUTING` 也各看一次）。kmvpn 的 jump 要排在第一條（`-P` 那行之後），不能只是還在。第二次就在最前面表示 include 生效；第三次才在最前面表示靠 10 秒檢查，`logread | grep "rules were missing"`。
+   - NTP 直連：連線中 `logread | grep "ntp bypass"`；`iptables -t mangle -S kmvpn_ntp_mark | tail -1` 的計數在校時後會增加（`iptables -t mangle -L kmvpn_ntp_mark -v -n`）；路由器 `ntpd -q -p pool.ntp.org` 能校時；區網電腦校時（Windows：`w32tm /resync`）成功。
    - ipset 載入時間：智能模式下 `logread` 看 `guard (iptables)` 和前一行的時間差；`kmvpn cnip update` 後看更新時有沒有斷線。
    - mark 有沒有撞：`iptables-save -t mangle | grep -i mark; ip rule`，除了 kmvpn 的 0x10000000/0x10000000 以外，不要有別的規則用到 0x10000000 這個 bit。
    - 硬體加速：`logread | grep "hardware acceleration"` 要看到 flushed。先停 kmvpn，在區網電腦開一個大檔下載（國外網站），再用全域模式啟動 kmvpn：下載應該斷掉或卡住後從 VPN 重新開始；如果繼續全速跑完，就是加速的連線漏出去了，請貼 `cat /sys/kernel/debug/ecm/ecm_db/connection_count_simple` 和 log。

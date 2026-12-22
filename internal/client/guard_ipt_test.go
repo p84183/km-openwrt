@@ -60,7 +60,7 @@ func TestIptNTPPlan(t *testing.T) {
 		"iptables -t mangle -A kmvpn_ntp_pre -p udp -m udp --dport 123 -j kmvpn_ntp_mark",
 		"iptables -t mangle -A kmvpn_ntp_out -p udp -m udp --dport 123 -j kmvpn_ntp_mark",
 		"iptables -t mangle -A kmvpn_ntp_mark -d 10.0.0.0/8 -j RETURN",
-		"iptables -t mangle -A kmvpn_ntp_mark -j MARK --or-mark 0x10000000",
+		"iptables -t mangle -A kmvpn_ntp_mark -j MARK --set-xmark 0x10000000/0x10000000",
 		"iptables -t nat -A kmvpn_ntp_nat -o eth0 -m mark --mark 0x10000000/0x10000000 -j MASQUERADE",
 		"iptables -t mangle -I PREROUTING 1 -j kmvpn_ntp_pre",
 		"iptables -t mangle -I OUTPUT 1 -j kmvpn_ntp_out",
@@ -99,17 +99,18 @@ COMMIT
 
 func TestIptScript(t *testing.T) {
 	l := parseIptSave(savedGuard, false)
-	if l.chains["filter"]["kmvpn_guard"] != 1 || len(l.jumps) != 4 {
+	if len(l.chains["filter"]["kmvpn_guard"]) != 1 || len(l.jumps) != 4 || !l.jumps[3].top {
 		t.Fatalf("parse: %+v", l)
 	}
 	p := iptGuardPlan(guardOptions{LAN: []string{"br-lan"}, Tun: "kmvpn0", KillSwitch: true, DNSRedirect: true})
-	if !iptMissing(p, l, false) {
+	if !iptMissing(p, l, false, false) {
 		t.Error("nat chain and the full guard chain are missing")
 	}
 	s := iptScript(p, l, false, guardOwned)
+	// twice and a stale one: all of them go, the wanted one comes back on top
 	for _, want := range []string{
-		"*filter\n-D FORWARD -i br-lan -j kmvpn_guard\n-D FORWARD -i br-old -j kmvpn_guard\n:kmvpn_guard - [0:0]\n",
-		"-A kmvpn_guard -j REJECT --reject-with icmp-admin-prohibited\nCOMMIT\n",
+		"*filter\n-D FORWARD -i br-lan -j kmvpn_guard\n-D FORWARD -i br-lan -j kmvpn_guard\n-D FORWARD -i br-old -j kmvpn_guard\n:kmvpn_guard - [0:0]\n",
+		"-A kmvpn_guard -j REJECT --reject-with icmp-admin-prohibited\n-I FORWARD 1 -i br-lan -j kmvpn_guard\nCOMMIT\n",
 		"*nat\n:kmvpn_dns - [0:0]\n",
 		"-I PREROUTING 1 -i br-lan -j kmvpn_dns\nCOMMIT\n",
 	} {
@@ -117,14 +118,11 @@ func TestIptScript(t *testing.T) {
 			t.Errorf("missing %q in:\n%s", want, s)
 		}
 	}
-	// one of the two br-lan jumps stays; the NTP chain is not the guard's
-	for _, bad := range []string{"-I FORWARD", "kmvpn_ntp_nat", "delegate"} {
+	// the NTP chain is not the guard's
+	for _, bad := range []string{"kmvpn_ntp_nat", "delegate"} {
 		if strings.Contains(s, bad) {
 			t.Errorf("%q in:\n%s", bad, s)
 		}
-	}
-	if strings.Count(s, "-D FORWARD -i br-lan") != 1 {
-		t.Errorf("duplicate jump not removed exactly once:\n%s", s)
 	}
 
 	// removing everything: jumps first, then the chains
@@ -163,13 +161,31 @@ func TestIptMissingWhenComplete(t *testing.T) {
 		}
 		b.WriteString("COMMIT\n")
 	}
-	if iptMissing(p, parseIptSave(b.String(), false), false) {
-		t.Fatalf("complete ruleset reported missing:\n%s", b.String())
+	full := b.String()
+	if iptMissing(p, parseIptSave(full, false), false, true) {
+		t.Fatalf("complete ruleset reported missing:\n%s", full)
+	}
+	if s := iptScript(p, parseIptSave(full, false), false, ntpOwned); strings.Contains(s, "-D ") || strings.Contains(s, "-I ") {
+		t.Fatalf("complete ruleset: jumps touched:\n%s", s)
 	}
 	// fw3 dropped a jump
-	cut := strings.Replace(b.String(), "-A OUTPUT -j kmvpn_ntp_out\n", "", 1)
-	if !iptMissing(p, parseIptSave(cut, false), false) {
+	cut := strings.Replace(full, "-A OUTPUT -j kmvpn_ntp_out\n", "", 1)
+	if !iptMissing(p, parseIptSave(cut, false), false, false) {
 		t.Fatal("missing jump not seen")
+	}
+	// fw3 put its own rule before ours: still there, but no longer first
+	pushed := strings.Replace(full, "-A POSTROUTING -j kmvpn_ntp_nat\n", "-A POSTROUTING -j delegate_postrouting\n-A POSTROUTING -j kmvpn_ntp_nat\n", 1)
+	l := parseIptSave(pushed, false)
+	if !iptMissing(p, l, false, false) {
+		t.Fatal("jump pushed down not seen")
+	}
+	if s := iptScript(p, l, false, ntpOwned); !strings.Contains(s, "-D POSTROUTING -j kmvpn_ntp_nat\n") || !strings.Contains(s, "-I POSTROUTING 1 -j kmvpn_ntp_nat\n") {
+		t.Fatalf("jump not moved back to the top:\n%s", s)
+	}
+	// same number of rules, other contents: only strict sees it
+	changed := strings.Replace(full, "-A kmvpn_ntp_pre -i eth0 -j RETURN", "-A kmvpn_ntp_pre -i eth9 -j RETURN", 1)
+	if iptMissing(p, parseIptSave(changed, false), false, false) || !iptMissing(p, parseIptSave(changed, false), false, true) {
+		t.Fatal("changed rule: strict only")
 	}
 }
 
@@ -320,10 +336,13 @@ func TestFlushAccel(t *testing.T) {
 	if st := readStatus(t, dir); st.AccelError == "" {
 		t.Fatal("failure not reported")
 	}
-	// conntrack fallback
-	_ = os.WriteFile(filepath.Join(dir, "conntrack"), []byte("#!/bin/sh\necho \"$@\" > "+dir+"/ct\n"), 0o755)
+	// conntrack fallback: only what was masqueraded to the WAN address
+	oldWAN := wanIPs
+	defer func() { wanIPs = oldWAN }()
+	wanIPs = func(string) []string { return []string{"172.31.0.1"} }
+	_ = os.WriteFile(filepath.Join(dir, "conntrack"), []byte("#!/bin/sh\necho \"$@\" > "+dir+"/ct\necho '0 flow entries have been deleted.' >&2\nexit 1\n"), 0o755)
 	c.flushAccel("test")
-	if b, _ := os.ReadFile(dir + "/ct"); strings.TrimSpace(string(b)) != "-D --src-nat" {
+	if b, _ := os.ReadFile(dir + "/ct"); strings.TrimSpace(string(b)) != "-D --src-nat --reply-dst 172.31.0.1" {
 		t.Fatalf("conntrack args %q", b)
 	}
 	if st := readStatus(t, dir); st.AccelError != "" {
@@ -343,13 +362,35 @@ func TestFlushAccel(t *testing.T) {
 	if st := readStatus(t, dir); !st.AccelOff {
 		t.Fatal("accel_off not shown")
 	}
-	restoreAccel(c.cfg)
+	_ = restoreAccel(c.cfg)
 	if b, _ := os.ReadFile(filepath.Join(ecmDebug, "front_end_ipv4_stop")); string(b) != "0\n" {
 		t.Fatalf("not restarted: %q", b)
 	}
+	// turning it back on fails: the marker stays for the next try
+	c.setAccel()
+	_ = os.Remove(filepath.Join(ecmDebug, "front_end_ipv6_stop"))
+	_ = os.Mkdir(filepath.Join(ecmDebug, "front_end_ipv6_stop"), 0o755) // not writable as a file
+	if err := restoreAccel(c.cfg); err == nil {
+		t.Fatal("no error")
+	}
+	if _, err := os.Stat(accelStoppedMarker(c.cfg)); err != nil {
+		t.Fatal("marker removed after a failed restore")
+	}
+	_ = os.Remove(filepath.Join(ecmDebug, "front_end_ipv6_stop"))
+	if err := restoreAccel(c.cfg); err != nil {
+		t.Fatal(err)
+	}
+	// the marker cannot be written: acceleration is not stopped
+	c.cfg.StateDir = filepath.Join(dir, "missing", "dir")
+	_ = os.WriteFile(filepath.Join(ecmDebug, "front_end_ipv4_stop"), []byte("0\n"), 0o644)
+	c.setAccel()
+	if b, _ := os.ReadFile(filepath.Join(ecmDebug, "front_end_ipv4_stop")); string(b) != "0\n" {
+		t.Fatal("stopped without a marker")
+	}
+	c.cfg.StateDir = dir
 	// not stopped by kmvpn: left alone
 	_ = os.WriteFile(filepath.Join(ecmDebug, "front_end_ipv4_stop"), []byte("1\n"), 0o644)
-	restoreAccel(c.cfg)
+	_ = restoreAccel(c.cfg)
 	if b, _ := os.ReadFile(filepath.Join(ecmDebug, "front_end_ipv4_stop")); string(b) != "1\n" {
 		t.Fatal("someone else's stop undone")
 	}
@@ -440,6 +481,18 @@ func TestIptablesKernel(t *testing.T) {
 		if fixed, err := fw.ensure(); !fixed || err != nil {
 			t.Errorf("%s: dropped jump not restored: %v", name, err)
 		}
+		// fw3 put its own rule before ours
+		_, _ = iptRun("", "iptables", "-t", "nat", "-I", "POSTROUTING", "1", "-j", "ACCEPT")
+		if fixed, err := fw.ensure(); !fixed || err != nil {
+			t.Errorf("%s: jump pushed down not moved back: %v", name, err)
+		}
+		if out, _ := iptRun("", "iptables", "-t", "nat", "-S", "POSTROUTING"); !strings.Contains(strings.Split(out, "\n")[1], iptNTPNat) {
+			t.Errorf("%s: kmvpn's jump not first:\n%s", name, out)
+		}
+		_, _ = iptRun("", "iptables", "-t", "nat", "-D", "POSTROUTING", "-j", "ACCEPT")
+		if fw.loose {
+			t.Errorf("%s: iptables-save text differs from kmvpn's rules", name)
+		}
 		fw.ntpRemove()
 		fw.guardRemove()
 		if s := save(); strings.Contains(s, "kmvpn_") {
@@ -459,3 +512,51 @@ func btoi(b bool) int {
 }
 
 func jsonUnmarshal(b []byte, v any) error { return json.Unmarshal(b, v) }
+
+func TestIptGuardPlanDuplicateLAN(t *testing.T) {
+	p := iptGuardPlan(guardOptions{LAN: []string{"br-lan", "br-lan", ""}, Tun: "kmvpn0", KillSwitch: true})
+	if len(p.jumps) != 1 {
+		t.Fatalf("jumps: %+v", p.jumps)
+	}
+}
+
+// A guard that fails to load leaves what was loaded before.
+func TestIptFirewallRollback(t *testing.T) {
+	f := withFakeIpt(t)
+	fw := newIptFirewall()
+	if err := fw.guardApply(guardOptions{LAN: []string{"br-lan"}, Tun: "kmvpn0", KillSwitch: true}); err != nil {
+		t.Fatal(err)
+	}
+	old := iptRun
+	fail := true
+	iptRun = func(stdin, name string, args ...string) (string, error) {
+		if fail && name == "ip6tables-restore" {
+			fail = false // only the new load; the rollback works
+			return "", fmt.Errorf("ip6tables-restore: no ip6 table")
+		}
+		return old(stdin, name, args...)
+	}
+	f.calls = nil
+	if err := fw.guardApply(guardOptions{LAN: []string{"br-lan"}, Tun: "kmvpn0", KillSwitch: true, BlockIPv6: true}); err == nil {
+		t.Fatal("no error")
+	}
+	if len(fw.guard.chains) != 1 || fw.guard.chains[0].v6 {
+		t.Fatalf("plan not rolled back: %+v", fw.guard.chains)
+	}
+	if n := strings.Count(strings.Join(f.calls, "\n"), "iptables-restore --noflush"); n < 2 {
+		t.Fatalf("rollback not loaded (%d loads):\n%s", n, strings.Join(f.calls, "\n"))
+	}
+}
+
+func TestFWBackendValidated(t *testing.T) {
+	c := &Config{Account: 1, Token: "t", FWBackend: "iptable"}
+	c.setDefaults()
+	if err := c.validate(); err == nil || !strings.Contains(err.Error(), "fw_backend") {
+		t.Fatalf("typo accepted: %v", err)
+	}
+	c.FWBackend = ""
+	c.setDefaults()
+	if err := c.validate(); err != nil {
+		t.Fatal(err)
+	}
+}
