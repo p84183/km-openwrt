@@ -759,7 +759,7 @@ return view.extend({
 		o.password = true;
 
 		lineOpt = o = s.taboption('basic', LineValue, 'line_id', _('Line'),
-			_('Country line: the server is picked for you and changed when it is busy. Specific line: only that server is used. If it leaves the line list, this menu switches back to its country line (takes effect after Save); until then the VPN stops and retries every 10 minutes.'));
+			_('Pick a country: the server is picked for you and changed when it is busy. Pick a line under it: only that server is used. If that line leaves the line list, this menu switches back to its country (takes effect after Save); until then the VPN stops and retries every 10 minutes.'));
 		o.lines = lines;
 
 		// the automatic refresh and a click can overlap: apply only the

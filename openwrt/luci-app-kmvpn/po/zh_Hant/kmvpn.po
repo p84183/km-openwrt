@@ -413,8 +413,8 @@ msgid "any line"
 msgstr "任一線路"
 
 #: htdocs/luci-static/resources/view/kmvpn/settings.js
-msgid "Country line: the server is picked for you and changed when it is busy. Specific line: only that server is used. If it leaves the line list, this menu switches back to its country line (takes effect after Save); until then the VPN stops and retries every 10 minutes."
-msgstr "國家線路：自動挑伺服器，滿載時會自動換。指定線路：只連那一台。那台從線路清單消失時，選單會改回同一條國家線路（儲存後生效）；在那之前 VPN 會停止，每 10 分鐘重試。"
+msgid "Pick a country: the server is picked for you and changed when it is busy. Pick a line under it: only that server is used. If that line leaves the line list, this menu switches back to its country (takes effect after Save); until then the VPN stops and retries every 10 minutes."
+msgstr "點國家：自動挑伺服器，滿載時會自動換。點底下的線路：只連那一台。那條線路從清單消失時，選單會改回它的國家（儲存後生效）；在那之前 VPN 會停止，每 10 分鐘重試。"
 
 #: htdocs/luci-static/resources/view/kmvpn/settings.js
 msgid "Where the router downloads new versions of KM VPN (also from SSH: <code>kmvpn-upgrade</code>). It can be changed at any time."
