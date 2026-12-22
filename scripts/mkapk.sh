@@ -64,6 +64,8 @@ fi
 printf '%s\n' /etc/config/kmvpn /etc/config/kmvpn_feed > "$work/files/lib/apk/packages/kmvpn.conffiles"
 meta --info "name:kmvpn" --info "description:KM VPN client for OpenWrt ($label)" \
 	--info "depends:kmod-tun ca-bundle" \
+	--script "pre-install:$root/openwrt/kmvpn/control/preinst" \
+	--script "pre-upgrade:$root/openwrt/kmvpn/control/preinst" \
 	--script "post-install:$root/openwrt/kmvpn/control/postinst" \
 	--script "post-upgrade:$root/openwrt/kmvpn/control/postinst" \
 	--script "pre-deinstall:$root/openwrt/kmvpn/control/prerm" \

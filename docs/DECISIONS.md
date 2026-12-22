@@ -144,6 +144,13 @@
 - 做法：改成官方 `luci.mk` 預設 postinst 的寫法，清 `/tmp/luci-indexcache*`、`/tmp/luci-modulecache` 後 `/etc/init.d/rpcd reload`。reload 送 SIGHUP，rpcd 把 session freeze 到 `/var/run/rpcd/sessions/` 後 re-exec 自己、再 thaw 還原，session id 不變；還原時用目前的 `acl.d` 重算權限，所以新 ACL 對已登入的 session 直接生效，選單靠清 indexcache 更新。19.07 的 rpcd 原始碼也是同樣機制。
 - 代價：re-exec 瞬間（毫秒級）進行中的 ubus 請求可能失敗一次；頁面的 `waitUpgrade`／`waitSetup` 輪詢本來就會容忍讀取失敗、2 秒後重試。廠商 19.07 韌體的 rpcd 是否原版行為、實機更新後真的不重登，尚未實測（見 TODO）。
 
+### D6f. 自動更新新安裝預設開啟，04:00（2026-12-22）
+
+- 使用者決定：新安裝自動更新預設開、時間 04:00（路由器時區）；已安裝的維持原設定，明確關閉的人升級後不能被打開。理由：更新常是防護修復，不更新等於沒修；代價是半夜更新那幾秒 VPN 斷線、kill switch 期間區網沒網路，安裝頁和更新 tab 都寫明。
+- 區分新舊安裝不能只改套件內建的 `/etc/config/kmvpn_feed` 預設值：它是 conffile，升級時使用者沒改過的副本會被新版檔案取代（opkg／apk 都是），原本預設關閉、沒動過的人就會被默默打開。做法：kmvpn 套件新增 `preinst`（ipk 的 preinst、apk 的 pre-install／pre-upgrade），解包前記錄 config 是否已存在與 `auto_upgrade`／`upgrade_time` 的原值（含「選項不存在」）到 `/etc/kmvpn-feed-prev`（寫不進去時備援 `/tmp/kmvpn-feed-prev`，皆以 noclobber 建立、0600，不跟隨預置 symlink）；postinst 依記錄還原原值，全新安裝（config 不存在）才寫 `auto_upgrade=1`、`upgrade_time=04:00`，之後 `kmvpn-feed` start 依設定產生 cron。記錄失敗 fail-closed：preinst 非零退出——opkg 與 apk pre-install 會中止安裝，apk pre-upgrade 失敗只標 broken 且升級照常進行，所以 postinst 在升級（有舊版號參數）卻沒有有效記錄時強制關閉自動更新並印警告，絕不默默打開；uci 解析錯誤也算記錄失敗，不記成「選項不存在」。全新安裝沒有記錄時 postinst 不改任何設定（套件預設本來就是開）。只裝 LuCI 的流程：`kmvpn-setup prepare` 第一次建立 `feed` section 時就寫入預設值，已有 section 不動；安裝頁明寫預設開啟與斷線代價。
+- 沒有改「選項不存在」時的 fallback（`kmvpn-upgrade` 與 LuCI 欄位預設仍是關閉／03:00）：舊版 LuCI 安裝流程建立的 config 沒有這兩個選項，有效行為是關閉，改 fallback 等於替這些既有使用者打開。新安裝一律有明確寫入的值，不靠 fallback。
+- 驗證：`scripts/test-auto-update-default.sh`（CI）用 stub uci 跑真的 preinst 與 postinst 段落：全新安裝得到 1／04:00、既有關閉（0／03:00）與自訂時間升級後不變、選項不存在的既有 config 不被補上、cron 產生 04:00 排程、記錄寫不進去時 preinst 失敗（新裝與既有皆然）、備援 marker、symlink 不跟隨、config 無法解析時失敗、升級無有效記錄時強制關閉、殘留 marker 在早期失敗時被清掉不誤用、commit/set 失敗真跑 postinst 尾段驗 exit 1、停用 kmvpn-feed、記錄標記 retrying，之後模擬重開機（delta 消失、config 回到套件預設 1）再重裝仍還原原值；CI 另斷言實際 dist ipk 的 control 含 preinst、apk 的 pre-install／pre-upgrade 是記錄腳本。preinst 開頭先清掉兩個 marker 路徑（清不掉就失敗）、寫入成功後清掉另一路徑，避免上次安裝殘留的記錄在早期記錄失敗時被 postinst 誤用；postinst 的 uci set/commit 失敗不忽略——commit 重試一次，仍失敗就把記錄原地標記 `state=retrying`（同長度覆寫，不需新配置空間）、停用 kmvpn-feed 並讓安裝失敗。retrying 記錄是待還原狀態：preinst 重裝時保留它而不是清掉後依磁碟上已回到套件預設的 config 重新記錄，`kmvpn-upgrade` 在它存在期間一律把自動更新當關閉（手動 enable kmvpn-feed 也排不了 cron）；恢復步驟是修好儲存問題後重裝 kmvpn 套件完成還原，不能只手動 enable。損壞的 retrying 記錄 preinst 不清、直接失敗，postinst 升級路徑強制關閉。opkg 升級中止時 preinst 無條件 enable+start 兩個服務：舊 prerm 已先 disable、preinst 無從得知使用者原本是否刻意停用，中止的升級可能把刻意停用的服務打開，這是取捨——升級失敗後 VPN 停著更糟。未實測：24.10／25.12 真機全新安裝與升級（conffile 取代行為、preinst 時機）。
+
 ### D7. IPv6：全域模式擋住（2026-12-15）
 
 - 協定只有 IPv4（伺服器只配 IPv4，App 也只設 IPv4 路由），不做 IPv6 走 VPN（2026-12-14 使用者決定）；2026-12-15 使用者同意改為擋住。

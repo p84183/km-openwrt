@@ -1,0 +1,194 @@
+#!/bin/sh
+# Automatic updates are on by default (04:00) for a new install only
+# (DECISIONS D6f). /etc/config/kmvpn_feed is a conffile: on upgrade, a
+# copy the user never touched is replaced by the shipped file, whose
+# defaults are now auto_upgrade=1 / upgrade_time=04:00 -- that would
+# silently turn automatic updates on for existing users who had them
+# off. So record, before anything is unpacked, whether the config
+# already existed and its auto_upgrade/upgrade_time exactly (including
+# "option absent"); postinst restores them, or writes the defaults on a
+# fresh install. Runs as ipk preinst and apk pre-install/pre-upgrade.
+#
+# A record whose state postinst flipped to "retrying" means the last
+# install could not commit the restore (uci set/commit failed) and
+# left kmvpn-feed disabled. That record is the only copy of the
+# user's settings -- after a reboot the config on disk is the shipped
+# auto_upgrade=1 again -- so it is kept and applied by this install's
+# postinst instead of being cleared and re-recorded from the shipped
+# defaults. A plain "recorded" record is stale (an install that
+# stopped after preinst) and is cleared as before.
+#
+# Fail closed: if the record cannot be made, exit non-zero. opkg and
+# apk pre-install then abort before unpacking. apk pre-upgrade does
+# NOT abort on script failure (it only marks the package broken and
+# the upgrade proceeds), so postinst treats "upgrade with no valid
+# record" as a recording failure and forces automatic updates off
+# rather than leaving the shipped default on.
+[ -n "${IPKG_INSTROOT}" ] && exit 0
+marker=${KMVPN_FEED_MARKER:-/etc/kmvpn-feed-prev}
+fallback=${KMVPN_FEED_MARKER_FALLBACK:-/tmp/kmvpn-feed-prev}
+config=${KMVPN_FEED_CONFIG:-/etc/config/kmvpn_feed}
+# fail() is called with a message, so stash the script argument it needs
+script_arg=${1:-}
+
+fail() {
+	echo "kmvpn preinst: $1; aborting install so existing update settings are not changed" >&2
+	# opkg runs the old package's prerm (which stops and disables the
+	# services) before preinst, and its unwind does not restart them:
+	# put them back so an aborted upgrade does not leave the VPN down.
+	# Only opkg passes "upgrade" as $1; apk pre-upgrade gets versions
+	# and its failure does not abort, so postinst handles that path.
+	# Trade-off: enable+start is unconditional because prerm already
+	# disabled the services and preinst cannot know whether the user
+	# had them disabled on purpose -- an aborted upgrade may turn a
+	# deliberately disabled service back on (DECISIONS D6f). Leaving
+	# the VPN down after a failed upgrade is the worse outcome.
+	if [ "$script_arg" = upgrade ]; then
+		initd=${KMVPN_INIT_DIR:-/etc/init.d}
+		"$initd/kmvpn" enable 2>/dev/null
+		"$initd/kmvpn" start >/dev/null 2>&1
+		"$initd/kmvpn-feed" enable 2>/dev/null
+		"$initd/kmvpn-feed" start >/dev/null 2>&1
+	fi
+	exit 1
+}
+
+# write_record <content>: create the marker without following a
+# pre-planted symlink (noclobber), mode 0600. The primary path is in
+# /etc (root-owned, not world-writable like /tmp); the /tmp fallback
+# covers a full/read-only overlay, and gets the same treatment.
+write_record() {
+	for path in "$marker" "$fallback"; do
+		[ -n "$path" ] || continue
+		rm -f "$path" 2>/dev/null
+		if (umask 077; set -C; printf '%s' "$1" > "$path") 2>/dev/null; then
+			# a stale record at the other path must not outlive
+			# this one: postinst reads the primary first, but if
+			# this record is later removed the stale one would
+			# be applied instead
+			other=$fallback; [ "$path" = "$fallback" ] && other=$marker
+			if [ -n "$other" ]; then
+				rm -f "$other" 2>/dev/null
+				if [ -e "$other" ] || [ -L "$other" ]; then
+					rm -f "$path" 2>/dev/null
+					return 1
+				fi
+			fi
+			return 0
+		fi
+		rm -f "$path" 2>/dev/null
+	done
+	return 1
+}
+
+# pending_record <path>: succeeds when the file is a well-formed
+# record postinst marked "retrying" after a failed restore. A file
+# that mentions retrying but is not well-formed is fatal rather than
+# cleared: clearing it and re-recording the shipped defaults is
+# exactly the silent turn-on this guards against, while leaving it
+# makes postinst force automatic updates off on an upgrade.
+pending_record() {
+	[ -f "$1" ] && [ ! -L "$1" ] || return 1
+	grep -qx 'state=retrying' "$1" 2>/dev/null || return 1
+	l1= l2= l3= l4= l5=
+	{
+		IFS= read -r l1
+		IFS= read -r l2
+		IFS= read -r l3
+		IFS= read -r l4
+		IFS= read -r l5
+	} < "$1"
+	if [ "$l1" = fresh ] && [ "$l2" = state=retrying ] && [ -z "$l3" ]; then
+		return 0
+	fi
+	if [ "$l1" = existing ] && [ "$l4" = state=retrying ] && [ -z "$l5" ]; then
+		case "$l2" in auto_upgrade=*|auto_upgrade-absent) ;; *) l2= ;; esac
+		case "$l3" in upgrade_time=*|upgrade_time-absent) ;; *) l3= ;; esac
+		[ -n "$l2" ] && [ -n "$l3" ] && return 0
+	fi
+	fail "the pending update-settings record ($1) is damaged; automatic updates stay off until it is removed by hand after setting auto_upgrade in /etc/config/kmvpn_feed"
+}
+
+# Keep a pending-restore record from a failed postinst (see above):
+# clear only the other path, then let this install's postinst apply
+# the record. Checked before the stale-record clearing below.
+pending=
+for path in "$marker" "$fallback"; do
+	[ -n "$path" ] || continue
+	if pending_record "$path"; then pending=$path; break; fi
+done
+if [ -n "$pending" ]; then
+	for path in "$marker" "$fallback"; do
+		[ -n "$path" ] && [ "$path" != "$pending" ] || continue
+		rm -f "$path" 2>/dev/null
+		if [ -e "$path" ] || [ -L "$path" ]; then
+			fail "cannot clear the stale update-settings record ($path)"
+		fi
+	done
+	exit 0
+fi
+
+# Clear any record left behind by an earlier install that stopped
+# after preinst, before doing anything that can fail: otherwise an
+# early failure here (mktemp, uci parse error, config not a regular
+# file) leaves the stale record in place, and on apk -- where a
+# pre-upgrade failure does not abort the upgrade -- postinst would
+# apply that old record instead of forcing automatic updates off.
+for path in "$marker" "$fallback"; do
+	[ -n "$path" ] || continue
+	rm -f "$path" 2>/dev/null
+	if [ -e "$path" ] || [ -L "$path" ]; then
+		fail "cannot clear the stale update-settings record ($path)"
+	fi
+done
+
+# read_opt <option>: prints the value, or "absent" when the option (or
+# section) does not exist. Any other uci failure (parse error, I/O)
+# is fatal: recording it as "absent" would make postinst delete a
+# value we simply failed to read.
+errfile=$(mktemp /tmp/kmvpn-preinst.XXXXXX) || fail "cannot create a temp file"
+trap 'rm -f "$errfile"' EXIT
+# sets opt_absent=1, or opt_value to the value
+read_opt() {
+	opt_absent= opt_value=
+	if opt_value=$(uci get "kmvpn_feed.feed.$1" 2>"$errfile"); then
+		:
+	elif grep -q 'Entry not found' "$errfile" || [ ! -s "$errfile" ]; then
+		opt_absent=1 opt_value=
+	else
+		cat "$errfile" >&2
+		fail "cannot read kmvpn_feed.feed.$1"
+	fi
+}
+
+if [ ! -e "$config" ]; then
+	record='fresh
+state=recorded
+'
+elif [ -f "$config" ]; then
+	read_opt auto_upgrade; auto=$opt_value auto_absent=$opt_absent
+	read_opt upgrade_time; time=$opt_value time_absent=$opt_absent
+	record="existing
+"
+	if [ -n "$auto_absent" ]; then
+		record="${record}auto_upgrade-absent
+"
+	else
+		record="${record}auto_upgrade=$auto
+"
+	fi
+	if [ -n "$time_absent" ]; then
+		record="${record}upgrade_time-absent
+"
+	else
+		record="${record}upgrade_time=$time
+"
+	fi
+	record="${record}state=recorded
+"
+else
+	fail "$config exists but is not a regular file"
+fi
+
+write_record "$record" || fail "cannot write the update-settings record ($marker)"
+exit 0

@@ -85,7 +85,7 @@ LuCI：**服務 → KM VPN → 更新**（基本設定、進階設定旁的第�
 - **版本**：每次打開頁面會自動檢查一次，顯示目前版本（KM VPN 與 LuCI 分開列）、最新版本、上次檢查的時間與結果（例如 token 錯誤、連不上）。判定有沒有新版時主程式和 LuCI 套件版號都跟 feed 比，任一較舊就算有新版（手動只更新其中一邊，另一邊也會被提示更新）；自動更新同理。
   - 「刷新」：重新檢查（用已儲存的網址和 token，改了要先儲存）。
   - 「更新」：有新版時才能按；確認後在背景安裝，VPN 會中斷幾秒，完成後頁面自動重新整理（不用重新登入 LuCI）。
-- **自動更新**：預設關閉。打勾後每天在「更新時間」（預設 03:00，路由器的時區，見「系統 → 系統 → 時區」）檢查，有新版就安裝。更新時 VPN 會中斷幾秒，開啟 kill switch 時這段時間區網會暫時無法上網（不會繞過 VPN）；失敗時會把 VPN 重新啟用並啟動，隔天再試。
+- **自動更新**：新安裝預設開啟，時間 04:00（路由器的時區，見「系統 → 系統 → 時區」）；已經裝好的路由器升級時維持原設定（原本關閉的不會被打開，時間也不變）。每天在「更新時間」檢查，有新版就安裝。更新時 VPN 會中斷幾秒，開啟 kill switch 時這段時間區網會暫時無法上網（不會繞過 VPN）；失敗時會把 VPN 重新啟用並啟動，隔天再試。若安裝時還原更新設定失敗（例如 overlay 滿了、uci commit 失敗），安裝會報錯、自動更新保持關閉並留下一份待還原記錄（`/etc/kmvpn-feed-prev`）；修好儲存問題後重裝 kmvpn 套件即可完成還原，不要只手動啟用 `kmvpn-feed`——記錄還在時自動更新不會被排程。若 `/etc` 寫不進去、記錄只能落在備援路徑 `/tmp/kmvpn-feed-prev`，它重開機就會消失，必須在重開機前完成重裝，否則還原保證不成立。
 - **更新來源網址**：留空為預設的私有 feed。
 - **更新來源 token**：第 4 步的 token。改網址、token、自動更新都不會重啟 VPN。
 
@@ -96,13 +96,13 @@ LuCI：**服務 → KM VPN → 更新**（基本設定、進階設定旁的第�
 ```bash
 uci set kmvpn_feed.feed.token='github_pat_xxxx'
 uci set kmvpn_feed.feed.auto_upgrade='1'      # 自動更新（可省略）
-uci set kmvpn_feed.feed.upgrade_time='03:00'
+uci set kmvpn_feed.feed.upgrade_time='04:00'
 uci commit kmvpn_feed
 /etc/init.d/kmvpn-feed reload                 # 用指令改時要自己套用排程
 kmvpn-upgrade check
 ```
 
-設定存在 `/etc/config/kmvpn_feed`，升級時會保留。
+設定存在 `/etc/config/kmvpn_feed`，升級時會保留（自動更新的開關和時間也一樣，見 DECISIONS D6f）。
 
 ## 換更新來源
 

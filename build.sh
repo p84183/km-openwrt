@@ -60,6 +60,7 @@ echo "$TARGETS" | while read -r label goarch extra fits; do
 		-depends "libc, kmod-tun, ca-bundle" \
 		-desc "KM VPN client for OpenWrt ($label: $fits)" \
 		-conffiles /etc/config/kmvpn,/etc/config/kmvpn_feed \
+		-preinst openwrt/kmvpn/control/preinst \
 		-postinst openwrt/kmvpn/control/postinst -prerm openwrt/kmvpn/control/prerm \
 		-out "dist/kmvpn_${VERSION}_${label}.ipk" \
 		"$bin:/usr/bin/kmvpn" "dist/bin/pkgarch-$label:/usr/share/kmvpn/pkgarch" openwrt/kmvpn/files:/ $opkg_key

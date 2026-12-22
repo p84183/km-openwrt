@@ -38,6 +38,7 @@ func main() {
 	section := flag.String("section", "net", "Section field")
 	maint := flag.String("maintainer", "km-openwrt", "Maintainer field")
 	conffiles := flag.String("conffiles", "", "comma separated conffiles")
+	preinst := flag.String("preinst", "", "preinst script file")
 	postinst := flag.String("postinst", "", "postinst script file")
 	prerm := flag.String("prerm", "", "prerm script file")
 	out := flag.String("out", "", "output .ipk")
@@ -81,7 +82,7 @@ func main() {
 		}
 		control["conffiles"] = entry{name: "conffiles", mode: 0o644, data: []byte(b.String())}
 	}
-	for n, f := range map[string]string{"postinst": *postinst, "prerm": *prerm} {
+	for n, f := range map[string]string{"preinst": *preinst, "postinst": *postinst, "prerm": *prerm} {
 		if f == "" {
 			continue
 		}

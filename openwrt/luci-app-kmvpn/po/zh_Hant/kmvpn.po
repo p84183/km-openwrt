@@ -449,8 +449,8 @@ msgid "Automatic update"
 msgstr "自動更新"
 
 #: htdocs/luci-static/resources/view/kmvpn/settings.js
-msgid "Every day at the time below, install a new version if there is one. <strong>The VPN disconnects for a few seconds while updating</strong>; with the kill switch on, LAN devices have no internet during that time instead of bypassing the VPN. If the update fails, the VPN is started again and it tries again the next day."
-msgstr "每天在下面的時間檢查，有新版就自動安裝。<strong>更新時 VPN 會中斷幾秒</strong>；開啟 kill switch 時，這段時間區網裝置會暫時無法上網，不會繞過 VPN。更新失敗時會重新啟動 VPN，隔天再試。"
+msgid "Every day at the time below, install a new version if there is one. <strong>The VPN disconnects for a few seconds while updating</strong>; with the kill switch on, LAN devices have no internet during that time instead of bypassing the VPN. If the update fails, the VPN is started again and it tries again the next day. On a new install this is on by default, at 04:00; keeping it on is recommended, so fixes arrive without you having to check."
+msgstr "每天在下面的時間檢查，有新版就自動安裝。<strong>更新時 VPN 會中斷幾秒</strong>；開啟 kill switch 時，這段時間區網裝置會暫時無法上網，不會繞過 VPN。更新失敗時會重新啟動 VPN，隔天再試。新安裝預設開啟，時間是 04:00；建議保持開啟，修復會自己裝上，不用自己檢查。"
 
 #: htdocs/luci-static/resources/view/kmvpn/settings.js
 msgid "Update time"
@@ -579,6 +579,10 @@ msgstr "安裝中…最多約一分鐘。"
 #: htdocs/luci-static/resources/view/kmvpn/settings.js
 msgid "KM VPN itself is not installed yet. This page downloads the version for this router and installs it; the VPN can be set up after that. Downloading uses this computer's internet connection."
 msgstr "還沒安裝 KM VPN 主程式。這個頁面會下載適合這台路由器的版本並安裝，裝好後才能設定 VPN。下載用的是這台電腦的網路。"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "On a new install, automatic updates are on by default: every day at 04:00 (the router's time zone) a new version is installed if there is one. The VPN disconnects for a few seconds while updating; with the kill switch on, LAN devices have no internet during that time instead of bypassing the VPN. You can change or turn this off afterwards in the Updates tab."
+msgstr "新安裝時自動更新預設開啟：每天 04:00（路由器的時區）檢查，有新版就安裝。更新時 VPN 會中斷幾秒；開啟 kill switch 時，這段時間區網裝置會暫時無法上網，不會繞過 VPN。裝好後可以在「更新」tab 改時間或關閉。"
 
 #: htdocs/luci-static/resources/view/kmvpn/settings.js
 msgid "Not supported: %s"

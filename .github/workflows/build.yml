@@ -29,6 +29,8 @@ jobs:
       - run: go vet ./... && go test -race ./...
       - name: kmvpn-upgrade version comparison
         run: sh scripts/test-upgrade-version.sh
+      - name: Automatic update default for new installs only
+        run: sh scripts/test-auto-update-default.sh
       - name: Kill switch rules in a real kernel (network namespaces)
         run: |
           command -v nft >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq nftables; }
@@ -87,6 +89,34 @@ jobs:
           printf '%s\n' "$FEED_TOKEN_VALUE" > "$RUNNER_TEMP/feed-token"
           echo "FEED_TOKEN_FILE=$RUNNER_TEMP/feed-token" >> "$GITHUB_ENV"
       - run: ./build.sh
+      - name: The kmvpn packages run preinst before unpacking (auto-update default record)
+        run: |
+          # DECISIONS D6f: preinst records the existing auto_upgrade
+          # settings before the conffile can be replaced. Assert on the
+          # built packages, not the build scripts, so a packaging
+          # regression cannot silently drop it. Scripts are embedded
+          # whether or not the packages are signed, so no condition.
+          found=
+          for f in dist/kmvpn_*.ipk; do
+            [ -f "$f" ] || continue
+            found=1
+            tar -xzOf "$f" ./control.tar.gz | tar -tzf - > "$RUNNER_TEMP/control.txt"
+            grep -qx './preinst' "$RUNNER_TEMP/control.txt" || { echo "::error::$f: no preinst in control.tar.gz"; cat "$RUNNER_TEMP/control.txt"; exit 1; }
+            tar -xzOf "$f" ./control.tar.gz | tar -xzOf - ./preinst > "$RUNNER_TEMP/preinst"
+            grep -q 'kmvpn-feed-prev' "$RUNNER_TEMP/preinst" || { echo "::error::$f: preinst is not the update-settings record script"; exit 1; }
+          done
+          [ -n "$found" ] || { echo "::error::no dist/kmvpn_*.ipk built"; exit 1; }
+          found=
+          for f in dist/kmvpn-*.apk; do
+            [ -f "$f" ] || continue
+            found=1
+            "$APK" adbdump "$f" > "$RUNNER_TEMP/pkg.txt"
+            for s in pre-install pre-upgrade; do
+              awk -v s="$s:" '$1 == s { on = 1; next } on && /^ *[a-z-]+:/ && $1 !~ /^#/ { on = 0 } on' "$RUNNER_TEMP/pkg.txt" > "$RUNNER_TEMP/script.txt"
+              grep -q 'kmvpn-feed-prev' "$RUNNER_TEMP/script.txt" || { echo "::error::$f: $s script is not the update-settings record script"; sed -n '/scripts:/,+12p' "$RUNNER_TEMP/pkg.txt"; exit 1; }
+            done
+          done
+          [ -n "$found" ] || { echo "::error::no dist/kmvpn-*.apk built"; exit 1; }
       - name: Check the embedded feed token is root-only in the packages
         if: env.FEED_TOKEN_FILE != ''
         run: |
