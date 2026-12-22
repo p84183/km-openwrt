@@ -292,16 +292,24 @@ msgid "Connection status"
 msgstr "連線狀態"
 
 #: htdocs/luci-static/resources/view/kmvpn/settings.js
-msgid "Update source"
-msgstr "更新來源"
+msgid "Updates"
+msgstr "更新"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Update source URL"
+msgstr "更新來源網址"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Update source token"
+msgstr "更新來源 token"
 
 #: htdocs/luci-static/resources/view/kmvpn/settings.js
 msgid "URL"
 msgstr "網址"
 
 #: htdocs/luci-static/resources/view/kmvpn/settings.js
-msgid "Empty = the default private source (GitHub p84183/km-openwrt-feed). For a public source enter its HTTPS URL."
-msgstr "留空 = 預設的私有來源（GitHub p84183/km-openwrt-feed）。公開的來源填它的 HTTPS 網址即可。"
+msgid "Where the router downloads new versions of KM VPN (also from SSH: <code>kmvpn-upgrade</code>). Empty = the default private source (GitHub p84183/km-openwrt-feed). For a public source enter its HTTPS URL."
+msgstr "路由器從這裡下載 KM VPN 的新版（SSH 也可以用 <code>kmvpn-upgrade</code> 指令）。留空 = 預設的私有來源（GitHub p84183/km-openwrt-feed）。公開的來源填它的 HTTPS 網址即可。"
 
 #: htdocs/luci-static/resources/view/kmvpn/settings.js
 msgid "Empty = the built-in token for the default source. Fill in to use your own token, or for a custom private source; a public source needs none."
@@ -415,10 +423,6 @@ msgstr "任一線路"
 #: htdocs/luci-static/resources/view/kmvpn/settings.js
 msgid "Pick a country: the server is picked for you and changed when it is busy. Pick a line under it: only that server is used. If that line leaves the line list, this menu switches back to its country (takes effect after Save); until then the VPN stops and retries every 10 minutes."
 msgstr "點國家：自動挑伺服器，滿載時會自動換。點底下的線路：只連那一台。那條線路從清單消失時，選單會改回它的國家（儲存後生效）；在那之前 VPN 會停止，每 10 分鐘重試。"
-
-#: htdocs/luci-static/resources/view/kmvpn/settings.js
-msgid "Where the router downloads new versions of KM VPN (also from SSH: <code>kmvpn-upgrade</code>). It can be changed at any time."
-msgstr "路由器從這裡下載 KM VPN 的新版（SSH 也可以用 <code>kmvpn-upgrade</code> 指令）。可以隨時改成別的網址。"
 
 #: htdocs/luci-static/resources/view/kmvpn/settings.js
 msgid "Automatic update"
