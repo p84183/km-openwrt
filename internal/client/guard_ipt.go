@@ -35,18 +35,19 @@ import (
 // "fw3 reload" and may drop the jumps: the fw3 include (kmvpn fw-restore,
 // SIGUSR1) and a check every 10 s (fwWatch) put them back.
 const (
-	iptPrefix      = "kmvpn_"
-	iptGuardChain  = "kmvpn_guard"
-	iptDNSChain    = "kmvpn_dns"
-	iptNTPPrefix   = "kmvpn_ntp_"
-	iptNTPPre      = "kmvpn_ntp_pre"
-	iptNTPOut      = "kmvpn_ntp_out"
-	iptNTPMark     = "kmvpn_ntp_mark"
-	iptNTPNat      = "kmvpn_ntp_nat"
-	iptCNSet       = "kmvpn_cn"
-	iptCNSetNew    = "kmvpn_cn_new"
-	fwWatchEvery   = 10 * time.Second
-	iptRestoreWait = "--wait=5"
+	iptPrefix       = "kmvpn_"
+	iptGuardChain   = "kmvpn_guard"
+	iptDNSChain     = "kmvpn_dns"
+	iptNTPPrefix    = "kmvpn_ntp_"
+	iptNTPPre       = "kmvpn_ntp_pre"
+	iptNTPOut       = "kmvpn_ntp_out"
+	iptNTPMark      = "kmvpn_ntp_mark"
+	iptNTPNat       = "kmvpn_ntp_nat"
+	iptCNSet        = "kmvpn_cn"
+	iptCNSetNew     = "kmvpn_cn_new"
+	fwWatchEvery    = 10 * time.Second
+	guardRetryTicks = 6 // a failed guard load is tried again every minute
+	iptRestoreWait  = "--wait=5"
 )
 
 type iptChain struct {
@@ -721,16 +722,14 @@ func (c *Client) restoreGuardError() {
 	c.status.update(func(s *Status) { s.GuardError = msg })
 }
 
-// fwWatch keeps the iptables rules in place for the whole run.
+// fwWatch keeps the iptables rules in place for the whole run, and retries
+// a guard that failed to load (both backends) once a minute.
 func (c *Client) fwWatch(ctx context.Context) {
-	f, ok := c.firewall().(*iptFirewall)
-	if !ok {
-		return
-	}
+	f, isIpt := c.firewall().(*iptFirewall)
 	t := time.NewTicker(fwWatchEvery)
 	defer t.Stop()
 	lastErr := ""
-	for {
+	for tick := 1; ; tick++ {
 		why := "check"
 		select {
 		case <-ctx.Done():
@@ -741,6 +740,12 @@ func (c *Client) fwWatch(ctx context.Context) {
 		}
 		if ctx.Err() != nil {
 			return
+		}
+		if tick%guardRetryTicks == 0 || why != "check" {
+			c.retryGuard()
+		}
+		if !isIpt {
+			continue
 		}
 		fixed, err := f.ensure()
 		switch {

@@ -105,9 +105,12 @@ type Client struct {
 	guard    guardOptions // what is installed now
 	wantKS   bool         // kill switch enabled in the config
 	guardSet bool
-	guardErr string        // why the guard could not be installed
-	fw       firewall      // chosen in takeOver (firewall.go)
-	fwKick   chan struct{} // SIGUSR1: put the iptables rules back now
+	guardErr string // why the guard could not be installed
+	// guardPending: wanted but not loaded (the load failed; what was loaded
+	// before stays, and c.guard says what that is). retryGuard tries again.
+	guardPending *guardOptions
+	fw           firewall      // chosen in takeOver (firewall.go)
+	fwKick       chan struct{} // SIGUSR1: put the iptables rules back now
 
 	dnsWait time.Duration // how long to wait for dnsmasq after restarting it
 }
@@ -845,16 +848,24 @@ func hostNet(ip net.IP) *net.IPNet {
 func (c *Client) armKillSwitch() {
 	c.guardMu.Lock()
 	defer c.guardMu.Unlock()
-	if !c.guardSet || (c.wantKS && !c.guard.KillSwitch) {
+	if !c.guardSet || (c.wantKS && !c.guard.KillSwitch) || c.guardPending != nil {
 		g := c.guard
+		if c.guardPending != nil {
+			g = *c.guardPending // what the config wants, not what failed to load
+		}
 		g.KillSwitch = c.wantKS
 		c.guardErr = ""
 		if err := c.guardUp(g); err != nil { // nothing enabled: removes leftovers
 			log.Printf("kill switch / dns redirect / ipv6 block NOT active: %v", err)
-			g.KillSwitch, g.DNSRedirect, g.BlockIPv6 = false, false, false
 			c.guardErr = err.Error()
+			if !c.guardSet { // nothing loaded yet
+				g.KillSwitch, g.DNSRedirect, g.BlockIPv6 = false, false, false
+				c.guard = g
+			} // else: the guard of before is still loaded, and c.guard says so
+		} else {
+			c.guard = g
 		}
-		c.guard, c.guardSet = g, true
+		c.guardSet = true
 	}
 	if c.wantKS && c.dns != nil && !c.dnsPinned {
 		// dnsmasq -> forwarder until kmvpn stops; while the tunnel is down
@@ -878,6 +889,9 @@ func (c *Client) pauseKillSwitch() {
 	defer c.guardMu.Unlock()
 	if !c.wantKS {
 		return
+	}
+	if c.guardPending != nil {
+		c.guardPending.KillSwitch = false // a retry must not arm it again
 	}
 	if c.guard.KillSwitch {
 		g := c.guard

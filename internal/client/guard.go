@@ -241,13 +241,50 @@ func (c *Client) updateGuardCN(l *cnip.List) {
 	if c.cfg.Mode != "smart" {
 		return
 	}
-	c.guard.CN = l.Nets // also used when the kill switch is armed again
-	if !c.guard.KillSwitch {
+	if c.guardPending != nil {
+		c.guardPending.CN = l.Nets
+		c.retryGuardLocked()
 		return
 	}
-	if err := c.guardUp(c.guard); err != nil {
-		log.Printf("kill switch: mainland list not updated: %v", err)
+	if !c.guard.KillSwitch {
+		c.guard.CN = l.Nets // used when the kill switch is armed again
+		return
 	}
+	g := c.guard
+	g.CN = l.Nets
+	if err := c.guardUp(g); err != nil {
+		// the old list stays in use (c.guard keeps it); retryGuard tries again
+		log.Printf("kill switch: mainland list not updated: %v", err)
+		return
+	}
+	c.guard = g
+}
+
+// retryGuard loads a guard whose load failed (guardPending), every minute
+// (fwWatch): a short failure, like a busy firewall lock, would otherwise
+// last until the next login, or with only the DNS redirect / IPv6 block
+// on, until kmvpn restarts.
+func (c *Client) retryGuard() {
+	c.guardMu.Lock()
+	defer c.guardMu.Unlock()
+	c.retryGuardLocked()
+}
+
+func (c *Client) retryGuardLocked() {
+	p := c.guardPending
+	if p == nil {
+		return
+	}
+	g := *p
+	if err := c.guardUp(g); err != nil {
+		return // already logged and shown when it first failed
+	}
+	c.guard, c.guardErr = g, ""
+	log.Printf("guard loaded on a later try")
+	c.status.update(func(s *Status) {
+		s.KillSwitch, s.DNSRedirect, s.BlockIPv6, s.GuardError = g.KillSwitch, g.DNSRedirect, g.BlockIPv6, ""
+	})
+	c.flushAccel("guard loaded")
 }
 
 // guardUp installs the kill switch / DNS redirect / IPv6 block.
@@ -255,11 +292,15 @@ func (c *Client) guardUp(o guardOptions) error {
 	fw := c.firewall()
 	if !o.any() {
 		fw.guardRemove()
+		c.guardPending = nil
 		return nil
 	}
 	if err := fw.guardApply(o); err != nil {
+		p := o
+		c.guardPending = &p
 		return err
 	}
+	c.guardPending = nil
 	var what []string
 	if o.KillSwitch {
 		scope := "all LAN traffic"
