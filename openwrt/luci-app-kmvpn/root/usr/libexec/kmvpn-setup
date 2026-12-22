@@ -177,21 +177,38 @@ install_opkg() {
 # $DIR/feed.json, written here with the uci command line: LuCI's ACLs
 # never grant ubus uci commit (uhttpd answers -32002 Access denied)
 save_feed() {
-	local f="$DIR/feed.json" k v
+	local f="$DIR/feed.json" js k v url token rc
 	[ -f "$f" ] || return 0
-	v=$(cat "$f")
+	# read from the file, not an argument: the token stays out of
+	# command lines (/proc/*/cmdline)
+	js=$(jshn -R "$f" 2>/dev/null); rc=$?
 	rm -f "$f"
-	# json_load does not fail on bad input: check it with jshn first
-	jshn -r "$v" >/dev/null 2>&1 || { echo "更新來源設定格式錯誤"; return 1; }
+	[ "$rc" = 0 ] && [ -n "$js" ] || { echo "更新來源設定格式錯誤"; return 1; }
 	json_init
-	json_load "$v"
-	uci -q get kmvpn_feed.feed >/dev/null || uci -q set kmvpn_feed.feed=feed
-	for k in url token; do
-		v=
-		json_get_var v "$k"
-		if [ -n "$v" ]; then uci -q set "kmvpn_feed.feed.$k=$v"; else uci -q delete "kmvpn_feed.feed.$k"; fi
-	done
-	uci -q commit kmvpn_feed || { echo "無法儲存更新來源設定"; return 1; }
+	eval "$js"
+	json_get_var url url
+	json_get_var token token
+	# uci batch reads stdin; printf is a shell builtin
+	{
+		uci -q get kmvpn_feed.feed >/dev/null || echo "set kmvpn_feed.feed=feed"
+		for k in url token; do
+			eval "v=\$$k"
+			if [ -n "$v" ]; then
+				printf "set kmvpn_feed.feed.%s='%s'\n" "$k" "$(printf '%s' "$v" | sed "s/'/'\\\\''/g")"
+			elif uci -q get "kmvpn_feed.feed.$k" >/dev/null; then
+				echo "delete kmvpn_feed.feed.$k"
+			fi
+		done
+		echo "commit kmvpn_feed"
+	} | uci -q batch >/dev/null 2>&1
+	# uci batch stops at the first error and still exits 0: read back
+	if [ "$(uci -q get kmvpn_feed.feed.url)" != "$url" ] ||
+	   [ "$(uci -q get kmvpn_feed.feed.token)" != "$token" ] ||
+	   [ -n "$(uci -q changes kmvpn_feed)" ]; then
+		uci -q revert kmvpn_feed
+		echo "無法儲存更新來源設定"
+		return 1
+	fi
 }
 
 run() {
