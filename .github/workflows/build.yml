@@ -196,7 +196,11 @@ jobs:
           cd "$RUNNER_TEMP"
           curl -fsSLO https://www.netfilter.org/projects/libnftnl/files/libnftnl-1.1.4.tar.bz2
           curl -fsSLO https://www.netfilter.org/projects/nftables/files/nftables-0.9.2.tar.bz2
-          sha256sum libnftnl-1.1.4.tar.bz2 nftables-0.9.2.tar.bz2
+          # sha256 from netfilter.org download pages:
+          #   https://www.netfilter.org/projects/libnftnl/downloads.html
+          #   https://www.netfilter.org/projects/nftables/downloads.html
+          echo "c8c7988347adf261efac5bba59f8e5f995ffb65f247a88cc144e69620573ed20  libnftnl-1.1.4.tar.bz2" | sha256sum -c -
+          echo "5cb66180143e6bfc774f4eb316206d40ac1cb6df269a90882404cbf7165513f5  nftables-0.9.2.tar.bz2" | sha256sum -c -
           tar -xjf libnftnl-1.1.4.tar.bz2
           tar -xjf nftables-0.9.2.tar.bz2
           (cd libnftnl-1.1.4 && ./configure -q --prefix="$p" CFLAGS="-O2 -fcommon" && make -s -j"$(nproc)" && make -s install)
