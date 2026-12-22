@@ -58,13 +58,15 @@ newroot old
 a add "$W/kmtest-1-r0.apk" || bad "add"
 a info -L kmtest 2>/dev/null | grep keys
 a del kmtest || bad "del"
-if [ -f "$R/etc/apk/keys/km-openwrt.pem" ]; then
-	ok "hand-placed key still there"
+# the bug this change works around (DECISIONS D6c): if apk ever stops doing
+# this, the test fails so the workaround can be reviewed
+[ ! -f "$R/etc/apk/keys/km-openwrt.pem" ] && ok "(old bug) removing the package deleted the hand-placed key" ||
+	bad "removing the old package kept the hand-placed key: apk changed, review D6c"
+if a add "$W/luci-test-1-r0.apk" >"$W/out" 2>&1; then
+	bad "(old bug) next install trusted: apk changed, review D6c"
 else
-	echo "  removing the package deleted the hand-placed /etc/apk/keys/km-openwrt.pem"
+	grep -q UNTRUSTED "$W/out" && ok "(old bug) next install: UNTRUSTED signature" || { bad "next install failed otherwise"; cat "$W/out"; }
 fi
-if a add "$W/luci-test-1-r0.apk" >"$W/out" 2>&1; then echo "  next install: trusted"; else echo "  next install:"; sed 's/^/    /' "$W/out"; fi
-OLD_DELETES=$([ -f "$R/etc/apk/keys/km-openwrt.pem" ] && echo no || echo yes)
 
 echo "== new package (ships km-openwrt-kmvpn.pem)"
 newroot new
@@ -97,5 +99,4 @@ a del kmtest || bad "del"
 [ -f "$R/etc/apk/keys/km-openwrt.pem" ] && ok "km-openwrt.pem kept after removal" || bad "km-openwrt.pem deleted by removal"
 a add "$W/luci-test-1-r0.apk" >/dev/null 2>&1 && ok "next install trusted" || bad "next install untrusted"
 
-echo "old package deletes the hand-placed key: $OLD_DELETES"
 exit $fail

@@ -127,6 +127,21 @@ jobs:
             grep -A3 "acl:" "$RUNNER_TEMP/pkg.txt" | sort | uniq -c
             if grep -E "nobody|nogroup|(user|group): runner" "$RUNNER_TEMP/pkg.txt"; then echo "::error::$f: files not owned by root"; exit 1; fi
           done
+      - name: The kmvpn .apk ships km-openwrt-kmvpn.pem and runs the postinst on install and upgrade
+        if: env.APK_SIGN_KEY != ''
+        run: |
+          # DECISIONS D6c: never km-openwrt.pem (the hand-placed name); the
+          # postinst, which keeps an unowned km-openwrt.pem, must be both scripts
+          for f in dist/kmvpn-*.apk; do
+            "$APK" adbdump "$f" > "$RUNNER_TEMP/pkg.txt"
+            grep -n 'km-openwrt' "$RUNNER_TEMP/pkg.txt" | grep -v '#' || true
+            grep -qE 'name: km-openwrt-kmvpn\.pem$' "$RUNNER_TEMP/pkg.txt" || { echo "::error::$f: no /etc/apk/keys/km-openwrt-kmvpn.pem"; exit 1; }
+            if grep -qE 'name: km-openwrt\.pem$' "$RUNNER_TEMP/pkg.txt"; then echo "::error::$f: ships km-openwrt.pem"; exit 1; fi
+            for s in post-install post-upgrade; do
+              awk -v s="$s:" '$1 == s { on = 1; next } on && /^ *[a-z-]+:/ && $1 !~ /^#/ { on = 0 } on' "$RUNNER_TEMP/pkg.txt" > "$RUNNER_TEMP/script.txt"
+              grep -q 'apk key: begin' "$RUNNER_TEMP/script.txt" || { echo "::error::$f: $s script lacks the apk key lines"; sed -n '/scripts:/,+12p' "$RUNNER_TEMP/pkg.txt"; exit 1; }
+            done
+          done
       - name: Check that apk can read the feed index
         if: env.APK_SIGN_KEY != ''
         run: |
@@ -179,8 +194,11 @@ jobs:
           sudo apt-get install -y -qq libmnl-dev bison flex pkg-config iproute2 python3
           p=$RUNNER_TEMP/nft092
           cd "$RUNNER_TEMP"
-          curl -fsSL https://www.netfilter.org/projects/libnftnl/files/libnftnl-1.1.4.tar.bz2 | tar -xj
-          curl -fsSL https://www.netfilter.org/projects/nftables/files/nftables-0.9.2.tar.bz2 | tar -xj
+          curl -fsSLO https://www.netfilter.org/projects/libnftnl/files/libnftnl-1.1.4.tar.bz2
+          curl -fsSLO https://www.netfilter.org/projects/nftables/files/nftables-0.9.2.tar.bz2
+          sha256sum libnftnl-1.1.4.tar.bz2 nftables-0.9.2.tar.bz2
+          tar -xjf libnftnl-1.1.4.tar.bz2
+          tar -xjf nftables-0.9.2.tar.bz2
           (cd libnftnl-1.1.4 && ./configure -q --prefix="$p" CFLAGS="-O2 -fcommon" && make -s -j"$(nproc)" && make -s install)
           (cd nftables-0.9.2 && PKG_CONFIG_PATH="$p/lib/pkgconfig" ./configure -q --prefix="$p" \
             --disable-man-doc --without-cli --without-json --with-mini-gmp --disable-python CFLAGS="-O2 -fcommon" \
