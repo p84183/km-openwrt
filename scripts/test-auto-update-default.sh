@@ -431,6 +431,76 @@ postinst_section 0.3.8 0.3.7 2>/dev/null
 expect "damaged retrying record forces off" 0 04:00
 rm -f "$KMVPN_FEED_MARKER"
 
+# damaged retrying, reinstall without rebooting first: the previous
+# failed postinst already put auto_upgrade=0 in the uci delta, so
+# set_opt sees nothing to change -- but the config on disk is still
+# the shipped auto_upgrade=1. The forced-off path must commit anyway
+# before clearing the record and enabling kmvpn-feed, or the delta
+# dies on reboot and automatic updates silently turn on.
+rm -rf "$UCI_STATE"; mkdir -p "$UCI_STATE"; : > "$KMVPN_FEED_CONFIG"
+ship_defaults
+setopt auto_upgrade 0
+printf 'existing\nauto_upgrade=1\nstate=retrying\n' > "$KMVPN_FEED_MARKER"
+: > "$work/initd.log"
+if postinst_tail 0.3.8 0.3.7 2>/dev/null; then
+	ok "damaged retrying, delta already off: postinst succeeds"
+else
+	bad "damaged retrying, delta already off: postinst failed"
+fi
+[ -s "$UCI_STATE/.commits" ] &&
+	ok "damaged retrying forced off commits even when delta already off" ||
+	bad "damaged retrying cleared the record without committing"
+[ ! -e "$KMVPN_FEED_MARKER" ] &&
+	grep -qx 'kmvpn-feed enable' "$work/initd.log" &&
+	ok "damaged retrying clears the record and enables feed after committing" ||
+	bad "damaged retrying left marker or feed disabled: $(cat "$work/initd.log")"
+# reboot: the delta is gone, the committed config is what remains
+expect "after reboot damaged-retrying forced off stays off" 0 04:00
+
+# same, but the forced commit fails: the record must stay (marked
+# retrying, holding the safe state), kmvpn-feed stays disabled and
+# the install fails, so reboot + reinstall cannot turn updates on
+rm -rf "$UCI_STATE"; mkdir -p "$UCI_STATE"; : > "$KMVPN_FEED_CONFIG"
+ship_defaults
+setopt auto_upgrade 0
+printf 'existing\nauto_upgrade=1\nstate=retrying\n' > "$KMVPN_FEED_MARKER"
+: > "$work/initd.log"
+if UCI_COMMIT_FAIL=1 postinst_tail 0.3.8 0.3.7 2>/dev/null; then
+	bad "damaged retrying, commit failure: postinst succeeded"
+else
+	ok "damaged retrying, commit failure: postinst exits non-zero"
+fi
+grep -qx 'state=retrying' "$KMVPN_FEED_MARKER" &&
+	grep -qx 'auto_upgrade=0' "$KMVPN_FEED_MARKER" &&
+	ok "damaged retrying, commit failure keeps a retrying record" ||
+	bad "damaged retrying, commit failure record: $(cat "$KMVPN_FEED_MARKER" 2>/dev/null)"
+grep -qx 'kmvpn-feed disable' "$work/initd.log" &&
+	! grep -qx 'kmvpn-feed enable' "$work/initd.log" &&
+	ok "damaged retrying, commit failure disables kmvpn-feed" ||
+	bad "damaged retrying, commit failure init.d calls: $(cat "$work/initd.log")"
+rm -f "$KMVPN_FEED_MARKER"
+
+# fresh retrying recovery: a fresh install whose postinst could not
+# commit the defaults; on reinstall the delta already shows 1/04:00,
+# and the retrying path must still commit before clearing the record
+rm -rf "$UCI_STATE"; mkdir -p "$UCI_STATE"; : > "$KMVPN_FEED_CONFIG"
+ship_defaults
+printf 'fresh\nstate=retrying\n' > "$KMVPN_FEED_MARKER"
+: > "$work/initd.log"
+if postinst_tail; then
+	ok "fresh retrying reinstall postinst succeeds"
+else
+	bad "fresh retrying reinstall postinst failed"
+fi
+[ -s "$UCI_STATE/.commits" ] &&
+	ok "fresh retrying recovery commits even when delta already matches" ||
+	bad "fresh retrying recovery cleared the record without committing"
+expect "fresh retrying recovery keeps defaults" 1 04:00
+[ ! -e "$KMVPN_FEED_MARKER" ] &&
+	grep -qx 'kmvpn-feed enable' "$work/initd.log" &&
+	ok "fresh retrying recovery clears the record and enables feed" ||
+	bad "fresh retrying recovery left marker or feed disabled: $(cat "$work/initd.log")"
+
 # a stale "recorded" record (install stopped after preinst) is still
 # cleared and the current settings recorded afresh
 rm -rf "$UCI_STATE"; mkdir -p "$UCI_STATE"; : > "$KMVPN_FEED_CONFIG"

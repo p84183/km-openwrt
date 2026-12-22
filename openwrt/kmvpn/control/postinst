@@ -109,6 +109,14 @@ if [ -z "$valid" ] && [ -n "${2:-}" ]; then
 	echo "kmvpn postinst: no update-settings record from preinst; forcing automatic updates off" >&2
 	ensure_section
 	set_opt auto_upgrade 0
+	# Force the commit like the retrying path below: the record may
+	# be a damaged retrying one from a postinst that already put
+	# auto_upgrade=0 in the uci delta but could not commit it, so
+	# set_opt sees the value already there and sets no changed --
+	# yet the config on disk can still carry the shipped
+	# auto_upgrade=1. Clearing the record and enabling kmvpn-feed
+	# without committing would silently turn updates on at reboot.
+	changed=1
 fi
 # A retrying record means a previous postinst may have put the
 # restored values in the uci delta but failed to commit them: uci get
