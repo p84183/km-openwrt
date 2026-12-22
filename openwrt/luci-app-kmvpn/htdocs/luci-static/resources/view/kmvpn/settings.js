@@ -556,9 +556,8 @@ function runSetup(node, info, token, url) {
 	}).then(function() {
 		if (!pendingWrite)
 			return null;
-		// "kmvpn-setup start" saves it with the uci command line: rpcd
-		// refuses uci commit while a LuCI apply waits for its rollback
-		// confirmation (DECISIONS D6b)
+		// "kmvpn-setup start" saves it with the uci command line: LuCI's
+		// ACLs never grant ubus uci commit (DECISIONS D6b)
 		return uploadBlob(SETUP_DIR + '/feed.json',
 			new Blob([ JSON.stringify(pendingWrite) ], { type: 'application/json' }));
 	}).then(function() {
