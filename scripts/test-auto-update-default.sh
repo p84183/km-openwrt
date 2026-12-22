@@ -99,14 +99,19 @@ expect "existing off stays off at 03:00" 0 03:00
 [ -s "$UCI_STATE/.commits" ] && ok "restore commits" || bad "restore did not commit"
 
 # existing config the package manager kept as-is (user had modified it):
-# values already match the record, so nothing is written or committed
+# values already match the record, so nothing is staged -- but the
+# commit is still forced before the record is cleared, because uci
+# get also reads the delta: the recorded values could exist only in
+# an uncommitted delta while the disk config carries the shipped
+# auto_upgrade=1. With no delta staged, uci commit does not rewrite
+# the config, so its comments survive.
 rm -rf "$UCI_STATE"; mkdir -p "$UCI_STATE"; : > "$KMVPN_FEED_CONFIG"
 printf 'feed' > "$UCI_STATE/kmvpn_feed.feed"
 setopt auto_upgrade 0; setopt upgrade_time 03:00
 sh "$root/openwrt/kmvpn/control/preinst"
 postinst_section
 expect "kept config unchanged" 0 03:00
-[ ! -e "$UCI_STATE/.commits" ] && ok "kept config not rewritten" || bad "kept config was committed"
+[ -s "$UCI_STATE/.commits" ] && ok "kept config still commits before clearing the record" || bad "kept config cleared the record without committing"
 
 # existing, on with a custom time
 rm -rf "$UCI_STATE"; mkdir -p "$UCI_STATE"; : > "$KMVPN_FEED_CONFIG"

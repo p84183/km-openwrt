@@ -45,8 +45,9 @@ for path in "$marker" "$fallback"; do
 		break
 	fi
 done
-# only write (and commit) when a value really differs, so an upgrade
-# that kept the config does not rewrite it and lose its comments.
+# only stage a write when a value really differs, so an upgrade
+# that kept the config does not rewrite it and lose its comments;
+# the commit itself is forced below before the record is cleared.
 # apply_failed: a uci set/delete/commit that fails must not be
 # ignored -- the delta would mask the shipped default only until
 # reboot, after which automatic updates would silently be on.
@@ -118,12 +119,18 @@ if [ -z "$valid" ] && [ -n "${2:-}" ]; then
 	# without committing would silently turn updates on at reboot.
 	changed=1
 fi
-# A retrying record means a previous postinst may have put the
-# restored values in the uci delta but failed to commit them: uci get
-# then already shows the recorded values, so nothing above sets
-# changed, yet the config on disk can still carry the shipped
-# auto_upgrade=1 and the delta vanishes on reboot. Force the commit
-# before the record may be cleared, even when no value differs.
+# Force the commit before the record may be cleared and kmvpn-feed
+# enabled, even when no value differs: uci get reads the delta as
+# well as the disk, so the values above can look already restored
+# while the config on disk still carries the shipped
+# auto_upgrade=1 -- a retrying record (previous postinst put the
+# restored values in the delta but could not commit), a damaged
+# retrying record on the forced-off path, or any delta left
+# uncommitted before preinst recorded it. The delta vanishes on
+# reboot, which would silently turn automatic updates on. With no
+# delta staged, uci commit does not rewrite the config, so a kept
+# config keeps its comments.
+[ -n "$valid" ] && changed=1
 [ -n "$retrying" ] && changed=1
 if [ -n "$changed" ] && [ -z "$apply_failed" ]; then
 	# one retry: a transient failure should not fail the install
