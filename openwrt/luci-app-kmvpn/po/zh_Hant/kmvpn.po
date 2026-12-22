@@ -453,8 +453,12 @@ msgid "New version available"
 msgstr "有新版"
 
 #: htdocs/luci-static/resources/view/kmvpn/settings.js
-msgid "Installed version"
-msgstr "目前版本"
+msgid "Installed KM VPN version"
+msgstr "目前版本（KM VPN）"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Installed LuCI version"
+msgstr "目前版本（LuCI）"
 
 #: htdocs/luci-static/resources/view/kmvpn/settings.js
 msgid "Latest version"
@@ -485,8 +489,8 @@ msgid "Update KM VPN"
 msgstr "更新 KM VPN"
 
 #: htdocs/luci-static/resources/view/kmvpn/settings.js
-msgid "Install version %s (now %s)?"
-msgstr "要安裝 %s 版嗎？（目前是 %s）"
+msgid "Install version %s (now KM VPN %s, LuCI %s)?"
+msgstr "要安裝 %s 版嗎？（目前 KM VPN %s、LuCI %s）"
 
 #: htdocs/luci-static/resources/view/kmvpn/settings.js
 msgid "The VPN disconnects for a few seconds while the new version is installed (with the kill switch on, LAN devices have no internet during that time)."

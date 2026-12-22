@@ -221,7 +221,7 @@ function readJSON(path) {
 	});
 }
 
-// { checked, current, latest, error } + { state, message, started, finished }
+// { checked, current, ui_current, latest, error, newer } + install state
 function readUpgrade() {
 	return Promise.all([ readJSON(UPGRADE_CHECK), readJSON(UPGRADE_STATE) ]).then(function(r) {
 		return Object.assign({}, r[0], r[1]);
@@ -248,16 +248,23 @@ function renderUpgrade(node, u, note, busy) {
 		result = E('span', { 'style': 'color:red' }, [ u.error ]);
 	else if (u.newer)
 		result = E('strong', {}, _('New version available'));
-	else if (u.latest == u.current)
+	else if (u.latest == u.current && (!u.ui_current || u.ui_current == u.latest ||
+			// ui_current is normalised (0.3.5-10), latest keeps the
+			// commit hash (0.3.5-10-gabcdef0): same build, no update
+			u.latest.indexOf(u.ui_current + '-g') == 0))
 		result = _('Up to date');
 	else
 		result = _('The update source has an older version');
 
 	var rows = [
-		[ _('Installed version'), [ u.current || '-' ] ],
+		[ _('Installed KM VPN version'), [ u.current || '-' ] ]
+	];
+	if (u.ui_current)
+		rows.push([ _('Installed LuCI version'), [ u.ui_current ] ]);
+	rows.push(
 		[ _('Latest version'), [ u.latest || '-' ] ],
 		[ _('Last checked'), E([], [ fmtTime(u.checked), ' · ', result ]) ]
-	];
+	);
 	if (u.state == 'done' || u.state == 'failed')
 		rows.push([ _('Last update'), E('span', { 'style': u.state == 'failed' ? 'color:red' : '' },
 			[ '%s · %s'.format(fmtTime(u.finished), u.message || '') ]) ]);
@@ -302,7 +309,7 @@ function checkUpgrade(node) {
 
 function confirmUpgrade(node, u) {
 	ui.showModal(_('Update KM VPN'), [
-		E('p', {}, [ _('Install version %s (now %s)?').format(u.latest, u.current || '-') ]),
+		E('p', {}, [ _('Install version %s (now KM VPN %s, LuCI %s)?').format(u.latest, u.current || '-', u.ui_current || '-') ]),
 		E('p', {}, E('strong', {}, _('The VPN disconnects for a few seconds while the new version is installed (with the kill switch on, LAN devices have no internet during that time).'))),
 		E('div', { 'class': 'right' }, [
 			E('button', { 'class': 'cbi-button cbi-button-neutral', 'click': ui.hideModal }, _('Cancel')),
