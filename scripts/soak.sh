@@ -90,7 +90,8 @@ collect() {
 BLOCKER='
 ip=$1 secs=$2
 nft delete table inet kmvpn_soak 2>/dev/null
-nft -f - <<EOF || exit 1
+# a file, not "nft -f -": OpenWrt 19.07 has no /dev/stdin
+cat > /tmp/kmvpn_soak.nft <<EOF
 table inet kmvpn_soak {
 	chain out {
 		type filter hook output priority 0; policy accept;
@@ -99,6 +100,8 @@ table inet kmvpn_soak {
 	}
 }
 EOF
+nft -f /tmp/kmvpn_soak.nft || exit 1
+rm -f /tmp/kmvpn_soak.nft
 (sleep $secs; nft delete table inet kmvpn_soak 2>/dev/null) </dev/null >/dev/null 2>&1 &
 sleep $secs
 while nft list table inet kmvpn_soak >/dev/null 2>&1; do sleep 1; done

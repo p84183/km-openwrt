@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"os"
 	"os/exec"
 	"strings"
 
@@ -55,10 +56,26 @@ table ip %[1]s {
 `, ntpNftTable, wanDev, tunDev, match, mark)
 }
 
+// nft loads an nftables script in one transaction.
+//
+// The script goes through a temporary file, not stdin: "nft -f -" opens
+// /dev/stdin, which OpenWrt 19.07 does not have (nft 0.9.2 then fails with
+// "Could not open file "/dev/stdin"" and no rule is loaded, DECISIONS D3c).
+// /tmp is RAM on OpenWrt.
 func nft(script string) error {
-	cmd := exec.Command("nft", "-f", "-")
-	cmd.Stdin = strings.NewReader(script)
-	if out, err := cmd.CombinedOutput(); err != nil {
+	f, err := os.CreateTemp("", "kmvpn-*.nft")
+	if err != nil {
+		return fmt.Errorf("nft: %v", err)
+	}
+	defer os.Remove(f.Name())
+	_, err = f.WriteString(script)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return fmt.Errorf("nft: %v", err)
+	}
+	if out, err := exec.Command("nft", "-f", f.Name()).CombinedOutput(); err != nil {
 		return fmt.Errorf("nft: %v %s", err, strings.TrimSpace(string(out)))
 	}
 	return nil

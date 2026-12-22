@@ -3,6 +3,7 @@ package client
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net"
 	"os"
 	"os/exec"
@@ -77,7 +78,7 @@ func TestGuardRulesetDNSRedirectOnly(t *testing.T) {
 	if strings.Contains(r, "chain forward") {
 		t.Error("kill switch rules without kill switch")
 	}
-	if !strings.Contains(r, `iifname { "br-lan" } ip daddr != {`) || !strings.Contains(r, "th dport 53 counter redirect to :53") {
+	if !strings.Contains(r, `iifname { "br-lan" } ip daddr != {`) || !strings.Contains(r, "udp dport 53 counter redirect to :53") || !strings.Contains(r, "tcp dport 53 counter redirect to :53") || strings.Contains(r, "th dport") {
 		t.Errorf("no dns redirect:\n%s", r)
 	}
 }
@@ -121,12 +122,26 @@ func TestOwner(t *testing.T) {
 // TestGuardRulesetKernel loads the rulesets into a real kernel, in a
 // throwaway network namespace. Skipped where nft or user namespaces are
 // not available (the CI runner may lack them).
+//
+// KMVPN_TEST_NFT names the nft binary to use (CI also runs this with nft
+// 0.9.2, the OpenWrt 19.07 version); with it set, a missing nft or
+// namespace fails the test instead of skipping it.
 func TestGuardRulesetKernel(t *testing.T) {
-	if _, err := exec.LookPath("nft"); err != nil {
-		t.Skip("nft not installed")
+	nftBin := os.Getenv("KMVPN_TEST_NFT")
+	skip := t.Skip
+	if nftBin != "" {
+		skip = t.Fatal
+	} else {
+		nftBin = "nft"
 	}
-	if err := exec.Command("unshare", "-rn", "nft", "list", "ruleset").Run(); err != nil {
-		t.Skip("cannot create a network namespace:", err)
+	if _, err := exec.LookPath(nftBin); err != nil {
+		skip("nft not installed")
+	}
+	if err := exec.Command("unshare", "-rn", nftBin, "list", "ruleset").Run(); err != nil {
+		skip("cannot create a network namespace:", err)
+	}
+	if v, err := exec.Command(nftBin, "--version").Output(); err == nil {
+		t.Logf("%s", strings.TrimSpace(string(v)))
 	}
 	cn, err := cnip.Load("../../openwrt/kmvpn/files/usr/share/kmvpn/cn_ip.txt")
 	if err != nil {
@@ -138,17 +153,25 @@ func TestGuardRulesetKernel(t *testing.T) {
 		"dns":    {LAN: []string{"br-lan"}, Tun: "kmvpn0", DNSRedirect: true},
 		"ipv6":   {LAN: []string{"br-lan"}, Tun: "kmvpn0", KillSwitch: true, BlockIPv6: true},
 		"v6only": {LAN: []string{"br-lan"}, Tun: "kmvpn0", BlockIPv6: true},
+		"off":    {LAN: []string{"br-lan"}, Tun: "kmvpn0"}, // only deletes (guardDown)
+	}
+	scripts := map[string]string{
+		"ntp":      ntpRuleset("eth0", "kmvpn0"),
+		"ntp-down": fmt.Sprintf("table ip %[1]s\ndelete table ip %[1]s\n", ntpNftTable),
 	}
 	for name, o := range cases {
+		scripts[name] = guardRuleset(o)
+	}
+	for name, script := range scripts {
+		o := cases[name]
 		// load twice: the second run must replace the first (restart after a crash)
-		script := guardRuleset(o)
 		f, err := os.CreateTemp(t.TempDir(), "rules")
 		if err != nil {
 			t.Fatal(err)
 		}
 		f.WriteString(script)
 		f.Close()
-		cmd := exec.Command("unshare", "-rn", "sh", "-c", `nft -f "$1" && nft -f "$1" && { nft list table ip kmvpn_guard 2>/dev/null; nft list table ip6 kmvpn_guard6 2>/dev/null; true; }`, "sh", f.Name())
+		cmd := exec.Command("unshare", "-rn", "sh", "-c", `"$2" -f "$1" && "$2" -f "$1" && { for t in "ip kmvpn_guard" "ip6 kmvpn_guard6" "ip kmvpn_ntp"; do "$2" list table $t 2>/dev/null; done; true; }`, "sh", f.Name(), nftBin)
 		out, err := cmd.CombinedOutput()
 		if err != nil {
 			t.Fatalf("%s: %v\n%s", name, err, out)
@@ -162,6 +185,12 @@ func TestGuardRulesetKernel(t *testing.T) {
 		if o.CN != nil && !strings.Contains(string(out), "223.255.252.0/23") {
 			t.Errorf("%s: cn set not loaded", name)
 		}
+		if o.DNSRedirect && strings.Count(string(out), "redirect to :53") != 2 {
+			t.Errorf("%s: dns redirect not loaded:\n%s", name, out)
+		}
+		if name == "ntp" && !strings.Contains(string(out), "masquerade") {
+			t.Errorf("ntp: rules not loaded:\n%s", out)
+		}
 	}
 }
 
@@ -171,7 +200,7 @@ func TestGuardRulesetKernel(t *testing.T) {
 func TestKillSwitchPauseOnAccountError(t *testing.T) {
 	dir := t.TempDir()
 	log := dir + "/log"
-	fake := "#!/bin/sh\n{ echo \"nft $*\"; cat; } >> " + log + "\n"
+	fake := "#!/bin/sh\n{ echo \"nft $1\"; cat \"$2\"; } >> " + log + "\n"
 	if err := os.WriteFile(dir+"/nft", []byte(fake), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -216,7 +245,7 @@ func TestKillSwitchPauseOnAccountError(t *testing.T) {
 func TestCleanupOnShutdown(t *testing.T) {
 	dir := t.TempDir()
 	log := dir + "/log"
-	_ = os.WriteFile(dir+"/nft", []byte("#!/bin/sh\ncat >> "+log+"\n"), 0o755)
+	_ = os.WriteFile(dir+"/nft", []byte("#!/bin/sh\ncat \"$2\" >> "+log+"\n"), 0o755)
 	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
 	c := testClient()
 	c.cfg.StateDir, c.cfg.Hook = dir, ""
@@ -241,7 +270,7 @@ func TestTakeOverEndsUpdateHold(t *testing.T) {
 	marker := dir + "/shutdown"
 	// nft and the hook log whether the marker was still there
 	probe := "if [ -e " + marker + " ]; then m=held; else m=released; fi\n"
-	_ = os.WriteFile(dir+"/nft", []byte("#!/bin/sh\n"+probe+"cat >/dev/null; echo \"nft $m\" >> "+log+"\n"), 0o755)
+	_ = os.WriteFile(dir+"/nft", []byte("#!/bin/sh\n"+probe+"cat \"$2\" >/dev/null || exit 1; echo \"nft $m\" >> "+log+"\n"), 0o755)
 	hook := dir + "/hook.sh"
 	_ = os.WriteFile(hook, []byte("#!/bin/sh\n"+probe+"echo \"hook $1 $DNS_SERVER $m\" >> "+log+"\n"), 0o755)
 	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
@@ -269,7 +298,7 @@ func TestTakeOverEndsUpdateHold(t *testing.T) {
 // grace period (the apps give up after one failed pass).
 func TestKillSwitchPauseWhenNeverConnected(t *testing.T) {
 	dir := t.TempDir()
-	_ = os.WriteFile(dir+"/nft", []byte("#!/bin/sh\ncat >/dev/null\n"), 0o755)
+	_ = os.WriteFile(dir+"/nft", []byte("#!/bin/sh\ncat \"$2\" >/dev/null\n"), 0o755)
 	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
 	old := bootWindow
 	bootWindow = 0 // not "just booted": pause after the first failure
@@ -322,7 +351,7 @@ func TestFirstConnectGrace(t *testing.T) {
 func TestGuardFollowsCNUpdate(t *testing.T) {
 	dir := t.TempDir()
 	log := dir + "/log"
-	_ = os.WriteFile(dir+"/nft", []byte("#!/bin/sh\ncat >> "+log+"\n"), 0o755)
+	_ = os.WriteFile(dir+"/nft", []byte("#!/bin/sh\ncat \"$2\" >> "+log+"\n"), 0o755)
 	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
 
 	c := testClient()
@@ -375,5 +404,26 @@ func TestBlockIPv6Effective(t *testing.T) {
 		if got := c.BlockIPv6Effective(); got != tc.want {
 			t.Errorf("mode=%s block_ipv6=%v: got %v, want %v", tc.mode, tc.v, got, tc.want)
 		}
+	}
+}
+
+// nft gets the script as a file, never on stdin: OpenWrt 19.07 has no
+// /dev/stdin ("nft -f -" fails there). The file is removed afterwards.
+func TestNftUsesFile(t *testing.T) {
+	dir := t.TempDir()
+	log := dir + "/log"
+	fake := "#!/bin/sh\n[ \"$1\" = -f ] && [ \"$2\" != - ] && [ -f \"$2\" ] || exit 1\n{ echo \"$2\"; cat \"$2\"; } > " + log + "\n"
+	_ = os.WriteFile(dir+"/nft", []byte(fake), 0o755)
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	if err := nft("table ip x\n"); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(log)
+	path, body, _ := strings.Cut(string(b), "\n")
+	if body != "table ip x\n" {
+		t.Fatalf("nft got %q", b)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Errorf("temporary file %s left behind", path)
 	}
 }

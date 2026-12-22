@@ -159,3 +159,38 @@ jobs:
           FEED_DEPLOY_KEY: ${{ secrets.FEED_DEPLOY_KEY }}
           FEED_REPO: ${{ vars.FEED_REPO || 'p84183/km-openwrt-feed' }}
         run: scripts/publish-feed.sh
+
+  # OpenWrt 19.07 ships nftables 0.9.2: the rules kmvpn loads (kill switch,
+  # DNS redirect, IPv6 block, NTP direct) must parse there too (DECISIONS D3c)
+  nft-0-9-2:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Build libnftnl 1.1.4 and nftables 0.9.2
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libmnl-dev bison flex pkg-config iproute2 python3
+          p=$RUNNER_TEMP/nft092
+          cd "$RUNNER_TEMP"
+          curl -fsSL https://www.netfilter.org/projects/libnftnl/files/libnftnl-1.1.4.tar.bz2 | tar -xj
+          curl -fsSL https://www.netfilter.org/projects/nftables/files/nftables-0.9.2.tar.bz2 | tar -xj
+          (cd libnftnl-1.1.4 && ./configure -q --prefix="$p" CFLAGS="-O2 -fcommon" && make -s -j"$(nproc)" && make -s install)
+          (cd nftables-0.9.2 && PKG_CONFIG_PATH="$p/lib/pkgconfig" ./configure -q --prefix="$p" \
+            --disable-man-doc --without-cli --without-json --with-mini-gmp --disable-python CFLAGS="-O2 -fcommon" \
+            && make -s -j"$(nproc)" && make -s install)
+          LD_LIBRARY_PATH="$p/lib" "$p/sbin/nft" --version
+          echo "NFT092=$p" >> "$GITHUB_ENV"
+      - name: Rules load with nft 0.9.2
+        run: |
+          go test -c -o "$RUNNER_TEMP/client.test" ./internal/client
+          cd internal/client
+          sudo env LD_LIBRARY_PATH="$NFT092/lib" KMVPN_TEST_NFT="$NFT092/sbin/nft" "$RUNNER_TEMP/client.test" -test.run 'TestGuardRulesetKernel' -test.v
+      - name: Kill switch with nft 0.9.2 in network namespaces
+        run: |
+          go build -o "$RUNNER_TEMP/kmvpn" ./cmd/kmvpn
+          sudo env PATH="$NFT092/sbin:$PATH" LD_LIBRARY_PATH="$NFT092/lib" sh -c 'nft --version && scripts/test-guard-netns.sh "$1"' sh "$RUNNER_TEMP/kmvpn"

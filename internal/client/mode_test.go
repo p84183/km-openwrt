@@ -57,7 +57,7 @@ func TestSwitchMode(t *testing.T) {
 	}
 	dir := t.TempDir()
 	nftLog := filepath.Join(dir, "log")
-	if err := os.WriteFile(filepath.Join(dir, "nft"), []byte("#!/bin/sh\n[ -e "+dir+"/fail ] && exit 1\n(echo ---; cat) >> "+nftLog+"\n"), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "nft"), []byte("#!/bin/sh\n[ -e "+dir+"/fail ] && exit 1\n(echo ---; cat \"$2\") >> "+nftLog+"\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
@@ -140,7 +140,7 @@ func TestReloadModeWhileConnected(t *testing.T) {
 		return p
 	}
 	events := filepath.Join(dir, "events")
-	write("nft", "#!/bin/sh\n[ -e "+dir+"/fail ] && exit 1\ncat >/dev/null; echo guard >> "+events+"\n", 0o755)
+	write("nft", "#!/bin/sh\n[ -e "+dir+"/fail ] && exit 1\ncat \"$2\" >/dev/null || exit 1; echo guard >> "+events+"\n", 0o755)
 	hook := write("hook", "#!/bin/sh\necho hook $1 $DNS_SERVER >> "+events+"\n", 0o755)
 	cn := write("cn.txt", "1.0.1.0/24\n9.9.9.0/24\n", 0o644)
 	lines := write("lines.json", `[{"LineId":1,"LineImage":"CN"},{"LineId":2,"LineImage":"HK"}]`, 0o644)

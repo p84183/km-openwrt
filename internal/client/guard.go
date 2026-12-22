@@ -33,6 +33,9 @@ import (
 // redirected to the router's own dnsmasq, so devices with a hardcoded DNS
 // (8.8.8.8 etc.) still follow the VPN / split DNS.
 //
+// The rules must load with nft 0.9.2 (OpenWrt 19.07): no "th dport" (newer),
+// one rule each for udp and tcp instead (DECISIONS D3c).
+//
 // IPv6 block (global mode): the tunnel is IPv4 only, so LAN IPv6 to the
 // internet would bypass it whether the VPN is up or not. An ip6 table
 // rejects it (reset / unreachable, so devices fall back to IPv4 at once),
@@ -140,7 +143,8 @@ func guardRules4(b *strings.Builder, o guardOptions, lan string) {
 	if o.DNSRedirect {
 		fmt.Fprintf(b, `	chain dstnat {
 		type nat hook prerouting priority dstnat - 1; policy accept;
-		iifname %s ip daddr != { %s } meta l4proto { tcp, udp } th dport 53 counter redirect to :53 comment "dns redirect"
+		iifname %[1]s ip daddr != { %[2]s } udp dport 53 counter redirect to :53 comment "dns redirect"
+		iifname %[1]s ip daddr != { %[2]s } tcp dport 53 counter redirect to :53 comment "dns redirect"
 	}
 `, lan, lanNets)
 	}
