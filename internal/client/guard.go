@@ -255,9 +255,17 @@ func (c *Client) updateGuardCN(l *cnip.List) {
 	if err := c.guardUp(g); err != nil {
 		// the old list stays in use (c.guard keeps it); retryGuard tries again
 		log.Printf("kill switch: mainland list not updated: %v", err)
+		c.setPending(g, "mainland list update not loaded, the previous list is still in use: "+err.Error())
 		return
 	}
 	c.guard = g
+}
+
+// setPending records a guard that failed to load, for retryGuard, and
+// shows why on the LuCI page. The caller holds guardMu.
+func (c *Client) setPending(g guardOptions, why string) {
+	c.guardPending, c.guardErr = &g, why
+	c.status.update(func(s *Status) { s.GuardError = why })
 }
 
 // retryGuard loads a guard whose load failed (guardPending), every minute
@@ -279,7 +287,7 @@ func (c *Client) retryGuardLocked() {
 	if err := c.guardUp(g); err != nil {
 		return // already logged and shown when it first failed
 	}
-	c.guard, c.guardErr = g, ""
+	c.guard, c.guardErr, c.guardPending = g, "", nil
 	log.Printf("guard loaded on a later try")
 	c.status.update(func(s *Status) {
 		s.KillSwitch, s.DNSRedirect, s.BlockIPv6, s.GuardError = g.KillSwitch, g.DNSRedirect, g.BlockIPv6, ""
@@ -292,15 +300,11 @@ func (c *Client) guardUp(o guardOptions) error {
 	fw := c.firewall()
 	if !o.any() {
 		fw.guardRemove()
-		c.guardPending = nil
 		return nil
 	}
 	if err := fw.guardApply(o); err != nil {
-		p := o
-		c.guardPending = &p
 		return err
 	}
-	c.guardPending = nil
 	var what []string
 	if o.KillSwitch {
 		scope := "all LAN traffic"

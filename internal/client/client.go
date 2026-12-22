@@ -857,13 +857,14 @@ func (c *Client) armKillSwitch() {
 		c.guardErr = ""
 		if err := c.guardUp(g); err != nil { // nothing enabled: removes leftovers
 			log.Printf("kill switch / dns redirect / ipv6 block NOT active: %v", err)
-			c.guardErr = err.Error()
+			p := g
+			c.guardErr, c.guardPending = err.Error(), &p
 			if !c.guardSet { // nothing loaded yet
 				g.KillSwitch, g.DNSRedirect, g.BlockIPv6 = false, false, false
 				c.guard = g
 			} // else: the guard of before is still loaded, and c.guard says so
 		} else {
-			c.guard = g
+			c.guard, c.guardPending = g, nil
 		}
 		c.guardSet = true
 	}
@@ -898,6 +899,9 @@ func (c *Client) pauseKillSwitch() {
 		g.KillSwitch = false
 		if err := c.guardUp(g); err != nil {
 			log.Printf("kill switch: %v", err)
+			if c.guardPending == nil { // still blocking: try lifting it again
+				c.setPending(g, "kill switch not paused: "+err.Error())
+			}
 		} else {
 			c.guard = g
 			log.Printf("kill switch paused until the next connection")

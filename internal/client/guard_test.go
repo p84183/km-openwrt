@@ -531,3 +531,41 @@ func TestGuardCNUpdateFailure(t *testing.T) {
 		t.Fatalf("after the retry: %v", c.guard.CN)
 	}
 }
+
+// A mode switch whose guard fails is rolled back; nothing of the new mode
+// may be loaded later by retryGuard.
+func TestGuardSwitchModeFailureNoRetry(t *testing.T) {
+	dir, fail := fakeNft(t)
+	c := testClient()
+	c.cfg.StateDir, c.cfg.Hook, c.cfg.DNS = dir, "", "none"
+	c.cfg.CNRouteFile = dir + "/cn.txt"
+	c.cfg.CNUpdateFile = dir + "/none"
+	_ = os.WriteFile(c.cfg.CNRouteFile, []byte("1.0.1.0/24\n"), 0o644)
+	c.status = newStatusWriter(dir)
+	c.guard, c.wantKS = c.guardOptions(), true
+	c.armKillSwitch()
+	fail(true)
+	c.cnMu.Lock()
+	err := c.switchMode("smart")
+	c.cnMu.Unlock()
+	if err == nil || c.cfg.Mode != "global" {
+		t.Fatalf("switch: err %v mode %s", err, c.cfg.Mode)
+	}
+	if c.guardPending != nil {
+		t.Fatalf("failed switch left a pending guard: %+v", c.guardPending)
+	}
+	fail(false)
+	_ = os.Remove(dir + "/log")
+	c.retryGuard()
+	if b, _ := os.ReadFile(dir + "/log"); len(b) != 0 || c.guard.CN != nil {
+		t.Fatalf("retry loaded the smart mode guard:\n%s", b)
+	}
+	// a switch that works clears an earlier failure from the page
+	c.guardErr = "earlier"
+	c.cnMu.Lock()
+	err = c.switchMode("smart")
+	c.cnMu.Unlock()
+	if err != nil || c.guardErr != "" || readStatus(t, dir).GuardError != "" {
+		t.Fatalf("err %v guardErr %q", err, c.guardErr)
+	}
+}

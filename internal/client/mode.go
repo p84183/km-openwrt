@@ -254,6 +254,11 @@ func (c *Client) switchMode(mode string) (err error) {
 		return err
 	}
 	c.guard = g
+	if c.guardPending != nil || c.guardErr != "" {
+		// what failed to load before is replaced by this mode's guard
+		c.guardPending, c.guardErr = nil, ""
+		c.status.update(func(s *Status) { s.GuardError = "" })
+	}
 	c.flushAccel("mode switched")
 	if mode != "smart" && c.cfg.DNSMode() != "split" {
 		c.cn = nil // not needed; also stops the daily update
