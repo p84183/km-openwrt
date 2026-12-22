@@ -111,7 +111,7 @@
 - 由 `kmvpn feed sync` 帶 `Authorization` 下載再交給 apk/opkg，不把網址寫進套件來源：opkg 的 uclient-fetch 只在 401 後送帳密，GitHub 對私有 repo 回 404。
 - 來源網址與 token 在獨立的 `/etc/config/kmvpn_feed`，可隨時換。
 - opkg 索引用 usign 簽章（`tools/opkgfeed`），公鑰裝到 `/etc/opkg/keys/`。細節見 [FEED.md](FEED.md)。
-- 2026-12-21 使用者決定的 LuCI 更新介面：進頁面自動檢查；「刷新」「更新」兩個按鈕，feed 版本比目前新才算有新版、才能按更新（依 build.sh 的版本格式比大小；看不懂的格式只要不同就算），自動更新也一樣，比目前舊不裝（`kmvpn-upgrade -f` 才會裝）；「上次更新」只記真的安裝過的結果，已是最新版不覆蓋（2026-12-21 使用者決定），按下先確認（提醒 VPN 會斷幾秒），在背景安裝（`kmvpn-upgrade start`，不受 rpcd 重啟影響），完成後自動重新整理；顯示上次檢查的時間與結果。自動更新可勾選，預設不勾，時間預設 03:00（路由器時區），旁邊註明 VPN 會斷幾秒；用 cron 執行；安裝失敗時重新啟用並啟動 VPN、重新 start `kmvpn-feed`（補回 cron 排程和 procd 的設定變更 trigger；postinst 也是 start 而不只 enable，否則裝完不重開機時在 LuCI 改自動更新不會生效）（24.10 的 opkg 會先跑舊版 prerm 停掉服務並移除排程，失敗也不會復原），隔天再試。
+- 2026-12-21 使用者決定的 LuCI 更新介面：進頁面自動檢查；「刷新」「更新」兩個按鈕，feed 版本比目前新才算有新版、才能按更新（依 build.sh 的版本格式比大小；看不懂的格式只要不同就算），自動更新也一樣，比目前舊不裝（`kmvpn-upgrade -f` 才會裝）；「上次更新」只記真的安裝過的結果，已是最新版不覆蓋（2026-12-21 使用者決定），按下先確認（提醒 VPN 會斷幾秒），在背景安裝（`kmvpn-upgrade start`，不受 rpcd reload 影響），完成後自動重新整理；顯示上次檢查的時間與結果。自動更新可勾選，預設不勾，時間預設 03:00（路由器時區），旁邊註明 VPN 會斷幾秒；用 cron 執行；安裝失敗時重新啟用並啟動 VPN、重新 start `kmvpn-feed`（補回 cron 排程和 procd 的設定變更 trigger；postinst 也是 start 而不只 enable，否則裝完不重開機時在 LuCI 改自動更新不會生效）（24.10 的 opkg 會先跑舊版 prerm 停掉服務並移除排程，失敗也不會復原），隔天再試。
 - 2026-12-21 使用者決定：**更新期間 kill switch 繼續封鎖**，寧可區網斷網幾秒也不漏。做法：apk/opkg 執行前留下關機用的 `/var/run/kmvpn/shutdown` 標記，舊 kmvpn 停止與 `kmvpn cleanup` 都不解除封鎖。標記由**新 kmvpn 在 Go 裡**刪：取得 owner、重新封鎖並把 DNS 指回轉發器之後才刪（`takeOver`）；init script 啟動時不再刪（只在 `enabled=0` 時刪），因為 25.12 的 postinst restart 時舊 kmvpn 可能還在結束，標記太早刪會讓它拆掉封鎖。裝完後 `kmvpn-upgrade` 最多等 120 秒讓新 kmvpn 刪標記；逾時就自己刪，若沒有 owner 的 kmvpn 在跑（安裝失敗又起不來）就解除封鎖並還原 DNS，避免區網一直斷網。`/usr/bin/kmvpn` 不在時直接刪 nft 表、移除 dnsmasq 設定。更新程式在封鎖期間被中斷時，下次檢查（`fix_interrupted`）或下次安裝開始前也用同樣方式處理。`block_on_crash=0` 時，新 kmvpn 在接手前當掉，`run-unguarded.sh` 看到標記也不解除，交給 procd 重啟或上面的逾時處理。
 
 ### D6b. 只裝 LuCI 套件，由頁面下載 kmvpn 主程式（2026-12-21）
@@ -136,6 +136,12 @@
 
 - 使用者發現進階設定「更新來源」的 token 好像被預填。程式不會預填：`/etc/config/kmvpn_feed` 的 token 預設是空的，內建 token 只在下載時讀出、不寫進設定也不顯示（D6b）。原因是 LuCI 的密碼欄（`password = true`）沒有設定 `autocomplete`，瀏覽器或密碼管理器會把存過的登入密碼（例如路由器 root 密碼）填進去，前面的「網址」欄被當成帳號欄；這時按儲存，填入的值就存成 feed token，之後更新改用它而不是內建 token，下載失敗。
 - 做法：更新來源 token 欄和安裝頁的 token 欄設 `autocomplete="new-password"`（另加 LastPass、1Password 的忽略屬性）。已經被存進去的值要清掉：`uci delete kmvpn_feed.feed.token; uci commit kmvpn_feed`，或在頁面清空 token 欄後儲存。沒在真的瀏覽器加密碼管理器上驗證；基本設定的帳號密碼／token 欄沒有改。
+
+### D6e. LuCI 套件 postinst 改 `rpcd reload`，更新後不用重新登入（2026-12-22）
+
+- 問題：`luci-app-kmvpn` 的 postinst 原本跑 `/etc/init.d/rpcd restart`，rpcd 重啟清掉所有 ubus session，每次更新 UI（正常更新流程兩個套件一起裝）使用者就被踢出 LuCI 要重新登入。
+- 做法：改成官方 `luci.mk` 預設 postinst 的寫法，清 `/tmp/luci-indexcache*`、`/tmp/luci-modulecache` 後 `/etc/init.d/rpcd reload`。reload 送 SIGHUP，rpcd 把 session freeze 到 `/var/run/rpcd/sessions/` 後 re-exec 自己、再 thaw 還原，session id 不變；還原時用目前的 `acl.d` 重算權限，所以新 ACL 對已登入的 session 直接生效，選單靠清 indexcache 更新。19.07 的 rpcd 原始碼也是同樣機制。
+- 代價：re-exec 瞬間（毫秒級）進行中的 ubus 請求可能失敗一次；頁面的 `waitUpgrade`／`waitSetup` 輪詢本來就會容忍讀取失敗、2 秒後重試。廠商 19.07 韌體的 rpcd 是否原版行為、實機更新後真的不重登，尚未實測（見 TODO）。
 
 ### D7. IPv6：全域模式擋住（2026-12-15）
 
