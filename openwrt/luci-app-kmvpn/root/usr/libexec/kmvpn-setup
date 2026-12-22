@@ -199,16 +199,18 @@ save_feed() {
 				echo "delete kmvpn_feed.feed.$k"
 			fi
 		done
-		echo "commit kmvpn_feed"
 	} | uci -q batch >/dev/null 2>&1
-	# uci batch stops at the first error and still exits 0: read back
-	if [ "$(uci -q get kmvpn_feed.feed.url)" != "$url" ] ||
-	   [ "$(uci -q get kmvpn_feed.feed.token)" != "$token" ] ||
-	   [ -n "$(uci -q changes kmvpn_feed)" ]; then
-		uci -q revert kmvpn_feed
-		echo "無法儲存更新來源設定"
-		return 1
+	# uci batch exits 0 even when a command failed: check what is staged
+	# before committing, then that the commit went through
+	if [ "$(uci -q get kmvpn_feed.feed.url)" = "$url" ] &&
+	   [ "$(uci -q get kmvpn_feed.feed.token)" = "$token" ] &&
+	   uci -q commit kmvpn_feed &&
+	   [ -z "$(uci -q changes kmvpn_feed)" ]; then
+		return 0
 	fi
+	uci -q revert kmvpn_feed
+	echo "無法儲存更新來源設定"
+	return 1
 }
 
 run() {
