@@ -165,6 +165,108 @@ function readStatus() {
 	});
 }
 
+// Real-time traffic rate chart. renderStatus runs on every 3s poll and
+// rebuilds the status block, so the history lives here at module level.
+// 60 points at one poll each is about the last 3 minutes; nothing is
+// stored on the router and the chart starts empty on every page load.
+var RATE_POINTS = 60,
+    rateHist = [],      // [{ rx, tx }] in bytes per second, oldest first
+    rateLast = null,    // last counters seen while connected
+    rateSeen = false;   // connected at least once since the page opened
+
+function fmtRate(n) {
+	return fmtBytes(n) + '/s';
+}
+
+// one sample per render; the rate uses the real time between samples,
+// as a poll can be late (busy router, background tab)
+function sampleRate(st) {
+	var now = Date.now(), rx = +st.rx_bytes, tx = +st.tx_bytes,
+	    point = { rx: 0, tx: 0 };
+	if (st.state == 'connected' && isFinite(rx) && isFinite(tx)) {
+		rateSeen = true;
+		if (rateLast) {
+			var dt = (now - rateLast.t) / 1000;
+			// counters only grow; a smaller one means the tunnel
+			// reconnected and restarted them, not a negative rate
+			if (dt > 0) {
+				point.rx = rx >= rateLast.rx ? (rx - rateLast.rx) / dt : 0;
+				point.tx = tx >= rateLast.tx ? (tx - rateLast.tx) / dt : 0;
+			}
+		}
+		rateLast = { t: now, rx: rx, tx: tx };
+	} else {
+		// disconnected or no counters: the line drops to zero and the
+		// next connection starts from its own counters, no spike
+		rateLast = null;
+	}
+	rateHist.push(point);
+	if (rateHist.length > RATE_POINTS) rateHist.shift();
+	return point;
+}
+
+function rateChart(st) {
+	var cur = sampleRate(st);
+	if (!rateSeen) return '';
+	var W = 600, H = 120, PAD = 6,
+	    max = 0, i;
+	for (i = 0; i < rateHist.length; i++)
+		max = Math.max(max, rateHist[i].rx, rateHist[i].tx);
+	var scale = max > 0 ? max : 1;
+	function points(key) {
+		return rateHist.map(function(p, i) {
+			// right-aligned: the newest point is always at the edge
+			var x = W - (rateHist.length - 1 - i) * (W / (RATE_POINTS - 1)),
+			    y = H - PAD - (p[key] / scale) * (H - 2 * PAD);
+			return x.toFixed(1) + ',' + y.toFixed(1);
+		}).join(' ');
+	}
+	// E() does not guarantee the SVG namespace on old LuCI, so build
+	// the chart nodes with createElementNS directly
+	function svgEl(tag, attrs, children) {
+		var el = document.createElementNS('http://www.w3.org/2000/svg', tag);
+		for (var k in attrs) el.setAttribute(k, attrs[k]);
+		(children || []).forEach(function(c) { el.appendChild(c); });
+		return el;
+	}
+	function line(key, color) {
+		return svgEl('polyline', {
+			'points': points(key), 'fill': 'none', 'stroke': color,
+			'stroke-width': 2, 'stroke-linejoin': 'round', 'stroke-linecap': 'round',
+			'vector-effect': 'non-scaling-stroke'
+		});
+	}
+	function legend(color, label, rate) {
+		return E('span', { 'style': 'white-space:nowrap' }, [
+			E('span', { 'style': 'display:inline-block;width:1.2em;height:0;border-top:3px solid ' + color + ';vertical-align:middle;margin-right:.35em' }),
+			label + ' ' + fmtRate(rate)
+		]);
+	}
+	var grid = [PAD, H / 2, H - PAD].map(function(y) {
+		return svgEl('line', {
+			'x1': 0, 'x2': W, 'y1': y, 'y2': y,
+			'stroke': 'currentColor', 'stroke-opacity': .15,
+			'vector-effect': 'non-scaling-stroke'
+		});
+	});
+	return E('div', { 'style': 'margin-top:.6em' }, [
+		E('div', { 'style': 'display:flex;flex-wrap:wrap;gap:.4em 1.2em;align-items:baseline' }, [
+			E('strong', {}, _('Traffic rate (last 3 minutes)')),
+			legend('#2a7fbe', '↓ ' + _('Download'), cur.rx),
+			legend('#e67e22', '↑ ' + _('Upload'), cur.tx),
+			E('span', { 'style': 'margin-left:auto;opacity:.7;white-space:nowrap' },
+				max > 0 ? _('Peak %s').format(fmtRate(max)) : _('Waiting for traffic data…'))
+		]),
+		svgEl('svg', {
+			'viewBox': '0 0 ' + W + ' ' + H,
+			'preserveAspectRatio': 'none',
+			'role': 'img',
+			'aria-label': _('Traffic rate (last 3 minutes)'),
+			'style': 'display:block;width:100%;height:120px;margin-top:.3em'
+		}, grid.concat([ line('rx', '#2a7fbe'), line('tx', '#e67e22') ]))
+	]);
+}
+
 function renderStatus(node, st, lines) {
 	var color = st.state == 'connected' ? 'green' : (st.state == 'error' ? 'red' : 'inherit');
 	var rows = [
@@ -202,12 +304,15 @@ function renderStatus(node, st, lines) {
 	if (st.dns_redirect) rows.push([_('Force LAN DNS'), _('On')]);
 	if (st.block_ipv6) rows.push([_('Block IPv6'), _('On (LAN devices use IPv4 through the VPN)')]);
 
-	dom.content(node, E('table', { 'class': 'table' }, rows.map(function(r) {
-		return E('tr', { 'class': 'tr' }, [
-			E('td', { 'class': 'td left', 'width': '25%' }, r[0]),
-			E('td', { 'class': 'td left' }, r[1])
-		]);
-	})));
+	dom.content(node, E('div', {}, [
+		E('table', { 'class': 'table' }, rows.map(function(r) {
+			return E('tr', { 'class': 'tr' }, [
+				E('td', { 'class': 'td left', 'width': '25%' }, r[0]),
+				E('td', { 'class': 'td left' }, r[1])
+			]);
+		})),
+		rateChart(st)
+	]));
 }
 
 // ---- update source: version check and install (kmvpn-upgrade) -------------

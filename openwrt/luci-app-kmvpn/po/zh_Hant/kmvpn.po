@@ -100,6 +100,26 @@ msgid "Traffic"
 msgstr "流量"
 
 #: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Traffic rate (last 3 minutes)"
+msgstr "即時速率（最近 3 分鐘）"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Download"
+msgstr "下載"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Upload"
+msgstr "上傳"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Peak %s"
+msgstr "峰值 %s"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Waiting for traffic data…"
+msgstr "等待流量資料…"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
 msgid "Connected since"
 msgstr "連線時間"
 
