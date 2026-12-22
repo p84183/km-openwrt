@@ -8,25 +8,97 @@
 # already existed and its auto_upgrade/upgrade_time exactly (including
 # "option absent"); postinst restores them, or writes the defaults on a
 # fresh install. Runs as ipk preinst and apk pre-install/pre-upgrade.
+#
+# Fail closed: if the record cannot be made, exit non-zero. opkg and
+# apk pre-install then abort before unpacking. apk pre-upgrade does
+# NOT abort on script failure (it only marks the package broken and
+# the upgrade proceeds), so postinst treats "upgrade with no valid
+# record" as a recording failure and forces automatic updates off
+# rather than leaving the shipped default on.
 [ -n "${IPKG_INSTROOT}" ] && exit 0
-marker=${KMVPN_FEED_MARKER:-/tmp/kmvpn-feed-prev}
+marker=${KMVPN_FEED_MARKER:-/etc/kmvpn-feed-prev}
+fallback=${KMVPN_FEED_MARKER_FALLBACK:-/tmp/kmvpn-feed-prev}
 config=${KMVPN_FEED_CONFIG:-/etc/config/kmvpn_feed}
-rm -f "$marker" "$marker.tmp"
-if [ ! -f "$config" ]; then
-	echo fresh > "$marker"
-	exit 0
+# fail() is called with a message, so stash the script argument it needs
+script_arg=${1:-}
+
+fail() {
+	echo "kmvpn preinst: $1; aborting install so existing update settings are not changed" >&2
+	# opkg runs the old package's prerm (which stops and disables the
+	# services) before preinst, and its unwind does not restart them:
+	# put them back so an aborted upgrade does not leave the VPN down.
+	# Only opkg passes "upgrade" as $1; apk pre-upgrade gets versions
+	# and its failure does not abort, so postinst handles that path.
+	if [ "$script_arg" = upgrade ]; then
+		initd=${KMVPN_INIT_DIR:-/etc/init.d}
+		"$initd/kmvpn" enable 2>/dev/null
+		"$initd/kmvpn" start >/dev/null 2>&1
+		"$initd/kmvpn-feed" enable 2>/dev/null
+		"$initd/kmvpn-feed" start >/dev/null 2>&1
+	fi
+	exit 1
+}
+
+# write_record <content>: create the marker without following a
+# pre-planted symlink (noclobber), mode 0600. The primary path is in
+# /etc (root-owned, not world-writable like /tmp); the /tmp fallback
+# covers a full/read-only overlay, and gets the same treatment.
+write_record() {
+	for path in "$marker" "$fallback"; do
+		[ -n "$path" ] || continue
+		rm -f "$path" 2>/dev/null
+		if (umask 077; set -C; printf '%s' "$1" > "$path") 2>/dev/null; then
+			return 0
+		fi
+		rm -f "$path" 2>/dev/null
+	done
+	return 1
+}
+
+# read_opt <option>: prints the value, or "absent" when the option (or
+# section) does not exist. Any other uci failure (parse error, I/O)
+# is fatal: recording it as "absent" would make postinst delete a
+# value we simply failed to read.
+errfile=$(mktemp /tmp/kmvpn-preinst.XXXXXX) || fail "cannot create a temp file"
+trap 'rm -f "$errfile"' EXIT
+# sets opt_absent=1, or opt_value to the value
+read_opt() {
+	opt_absent= opt_value=
+	if opt_value=$(uci get "kmvpn_feed.feed.$1" 2>"$errfile"); then
+		:
+	elif grep -q 'Entry not found' "$errfile" || [ ! -s "$errfile" ]; then
+		opt_absent=1 opt_value=
+	else
+		cat "$errfile" >&2
+		fail "cannot read kmvpn_feed.feed.$1"
+	fi
+}
+
+if [ ! -e "$config" ]; then
+	record='fresh
+'
+elif [ -f "$config" ]; then
+	read_opt auto_upgrade; auto=$opt_value auto_absent=$opt_absent
+	read_opt upgrade_time; time=$opt_value time_absent=$opt_absent
+	record="existing
+"
+	if [ -n "$auto_absent" ]; then
+		record="${record}auto_upgrade-absent
+"
+	else
+		record="${record}auto_upgrade=$auto
+"
+	fi
+	if [ -n "$time_absent" ]; then
+		record="${record}upgrade_time-absent
+"
+	else
+		record="${record}upgrade_time=$time
+"
+	fi
+else
+	fail "$config exists but is not a regular file"
 fi
-{
-	echo existing
-	if v=$(uci -q get kmvpn_feed.feed.auto_upgrade); then
-		echo "auto_upgrade=$v"
-	else
-		echo auto_upgrade-absent
-	fi
-	if v=$(uci -q get kmvpn_feed.feed.upgrade_time); then
-		echo "upgrade_time=$v"
-	else
-		echo upgrade_time-absent
-	fi
-} > "$marker.tmp" && mv "$marker.tmp" "$marker"
+
+write_record "$record" || fail "cannot write the update-settings record ($marker)"
 exit 0

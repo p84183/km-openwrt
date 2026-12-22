@@ -18,9 +18,15 @@ bad() { echo "FAIL $1"; fail=1; }
 mkdir -p "$work/bin" "$work/state"
 cat > "$work/bin/uci" <<'STUB'
 #!/bin/sh
-[ "$1" = -q ] && shift
+quiet=
+[ "$1" = -q ] && { quiet=1; shift; }
 case "$1" in
-get) [ -f "$UCI_STATE/$2" ] || exit 1; cat "$UCI_STATE/$2" ;;
+get)
+	if [ -n "${UCI_PARSE_ERROR:-}" ]; then
+		echo "uci: Parse error (invalid command) at line 1, byte 1" >&2; exit 1
+	fi
+	[ -f "$UCI_STATE/$2" ] || { [ -n "$quiet" ] || echo "uci: Entry not found" >&2; exit 1; }
+	cat "$UCI_STATE/$2" ;;
 set) printf '%s' "${2#*=}" > "$UCI_STATE/${2%%=*}" ;;
 delete) rm -f "$UCI_STATE/$2" ;;
 commit) echo x >> "$UCI_STATE/.commits" ;;
@@ -30,6 +36,7 @@ STUB
 chmod +x "$work/bin/uci"
 export UCI_STATE="$work/state"
 export KMVPN_FEED_MARKER="$work/marker"
+export KMVPN_FEED_MARKER_FALLBACK="$work/marker-fallback"
 export KMVPN_FEED_CONFIG="$work/kmvpn_feed"
 PATH="$work/bin:$PATH"
 
@@ -43,8 +50,10 @@ ship_defaults() {
 	setopt upgrade_time 04:00
 }
 postinst_section() {
-	eval "$(sed -n '/^# auto-update default: begin/,/^# auto-update default: end/p' \
-		"$root/openwrt/kmvpn/control/postinst")"
+	# in a subshell so "$@" is the postinst's (apk post-upgrade: new old;
+	# opkg: configure old), as on the router
+	( eval "$(sed -n '/^# auto-update default: begin/,/^# auto-update default: end/p' \
+		"$root/openwrt/kmvpn/control/postinst")" )
 }
 expect() { # description auto time   (time "-" = option absent)
 	if [ "$(getopt auto_upgrade)" = "$2" ] &&
@@ -118,6 +127,114 @@ printf 'feed' > "$UCI_STATE/kmvpn_feed.feed"
 setopt auto_upgrade 0; setopt upgrade_time 03:00
 postinst_section
 expect "no marker, nothing changes" 0 03:00
+
+# --- fail closed: recording failure must not silently turn updates on ---
+
+# marker cannot be written anywhere (both paths in a missing directory):
+# preinst exits non-zero, for an existing config and for a fresh install
+rm -rf "$UCI_STATE"; mkdir -p "$UCI_STATE"; : > "$KMVPN_FEED_CONFIG"
+printf 'feed' > "$UCI_STATE/kmvpn_feed.feed"
+setopt auto_upgrade 0; setopt upgrade_time 03:00
+if KMVPN_FEED_MARKER="$work/nope/marker" KMVPN_FEED_MARKER_FALLBACK="$work/nope/fallback" \
+	sh "$root/openwrt/kmvpn/control/preinst" 2>/dev/null; then
+	bad "existing config, marker unwritable: preinst succeeded"
+else
+	ok "existing config, marker unwritable: preinst fails"
+fi
+rm -f "$KMVPN_FEED_CONFIG"
+if KMVPN_FEED_MARKER="$work/nope/marker" KMVPN_FEED_MARKER_FALLBACK="$work/nope/fallback" \
+	sh "$root/openwrt/kmvpn/control/preinst" 2>/dev/null; then
+	bad "fresh install, marker unwritable: preinst succeeded"
+else
+	ok "fresh install, marker unwritable: preinst fails"
+fi
+
+# opkg upgrade: old prerm already stopped the services before preinst,
+# so a recording failure must restart them before aborting
+mkdir -p "$work/initd"
+for svc in kmvpn kmvpn-feed; do
+	printf '#!/bin/sh\necho "%s $1" >> "%s/initd.log"\n' "$svc" "$work" > "$work/initd/$svc"
+	chmod +x "$work/initd/$svc"
+done
+rm -rf "$UCI_STATE"; mkdir -p "$UCI_STATE"; : > "$KMVPN_FEED_CONFIG"
+printf 'feed' > "$UCI_STATE/kmvpn_feed.feed"
+setopt auto_upgrade 0; setopt upgrade_time 03:00
+: > "$work/initd.log"
+if KMVPN_INIT_DIR="$work/initd" KMVPN_FEED_MARKER="$work/nope/marker" \
+	KMVPN_FEED_MARKER_FALLBACK="$work/nope/fallback" \
+	sh "$root/openwrt/kmvpn/control/preinst" upgrade 0.3.7 2>/dev/null; then
+	bad "opkg upgrade, marker unwritable: preinst succeeded"
+elif grep -qx 'kmvpn start' "$work/initd.log" && grep -qx 'kmvpn-feed start' "$work/initd.log"; then
+	ok "opkg upgrade abort restarts services"
+else
+	bad "opkg upgrade abort did not restart services: $(cat "$work/initd.log")"
+fi
+
+
+# primary marker unwritable but fallback works: record lands in fallback
+rm -rf "$UCI_STATE"; mkdir -p "$UCI_STATE"; : > "$KMVPN_FEED_CONFIG"
+printf 'feed' > "$UCI_STATE/kmvpn_feed.feed"
+setopt auto_upgrade 0; setopt upgrade_time 03:00
+KMVPN_FEED_MARKER="$work/nope/marker" sh "$root/openwrt/kmvpn/control/preinst" &&
+	[ -f "$KMVPN_FEED_MARKER_FALLBACK" ] &&
+	ok "fallback marker used" || bad "fallback marker not used"
+ship_defaults
+KMVPN_FEED_MARKER="$work/nope/marker" postinst_section
+expect "fallback record restored" 0 03:00
+[ ! -e "$KMVPN_FEED_MARKER_FALLBACK" ] && ok "fallback marker cleaned up" ||
+	bad "fallback marker left behind"
+
+# a pre-planted symlink at the marker path is not followed, and the
+# marker preinst creates is a regular 0600 file
+rm -rf "$UCI_STATE" "$KMVPN_FEED_MARKER"; mkdir -p "$UCI_STATE"; : > "$KMVPN_FEED_CONFIG"
+printf 'feed' > "$UCI_STATE/kmvpn_feed.feed"
+setopt auto_upgrade 0; setopt upgrade_time 03:00
+echo sentinel > "$work/victim"
+ln -s "$work/victim" "$KMVPN_FEED_MARKER"
+sh "$root/openwrt/kmvpn/control/preinst"
+if [ "$(cat "$work/victim")" = sentinel ] && [ -f "$KMVPN_FEED_MARKER" ] &&
+   [ ! -L "$KMVPN_FEED_MARKER" ] &&
+   [ "$(stat -c %a "$KMVPN_FEED_MARKER" 2>/dev/null || stat -f %Lp "$KMVPN_FEED_MARKER")" = 600 ]; then
+	ok "marker symlink not followed, created 0600"
+else
+	bad "marker symlink handling: victim=$(cat "$work/victim") mode=$(stat -c %a "$KMVPN_FEED_MARKER" 2>/dev/null)"
+fi
+ship_defaults
+postinst_section
+expect "record after symlink attempt restored" 0 03:00
+
+# config exists but uci cannot parse it: fail, do not record "absent"
+rm -rf "$UCI_STATE" "$KMVPN_FEED_MARKER" "$KMVPN_FEED_MARKER_FALLBACK"
+mkdir -p "$UCI_STATE"; : > "$KMVPN_FEED_CONFIG"
+if UCI_PARSE_ERROR=1 sh "$root/openwrt/kmvpn/control/preinst" 2>/dev/null; then
+	bad "unparsable config: preinst succeeded"
+else
+	ok "unparsable config: preinst fails"
+fi
+[ ! -e "$KMVPN_FEED_MARKER" ] && [ ! -e "$KMVPN_FEED_MARKER_FALLBACK" ] &&
+	ok "unparsable config: no marker written" || bad "unparsable config: marker written"
+
+# apk pre-upgrade failure does not abort the upgrade, so postinst on an
+# upgrade (old version argument) with no record forces updates off
+rm -rf "$UCI_STATE" "$KMVPN_FEED_MARKER" "$KMVPN_FEED_MARKER_FALLBACK"
+mkdir -p "$UCI_STATE"
+ship_defaults
+postinst_section 0.3.8 0.3.7 2>/dev/null
+expect "upgrade without record forces off" 0 04:00
+
+# same for a record that is not valid, and for a symlinked marker
+rm -rf "$UCI_STATE"; mkdir -p "$UCI_STATE"
+ship_defaults
+printf 'existing\nauto_upgrade=1\n' > "$KMVPN_FEED_MARKER"
+postinst_section configure 0.3.7 2>/dev/null
+expect "upgrade with truncated record forces off" 0 04:00
+rm -rf "$UCI_STATE" "$KMVPN_FEED_MARKER"; mkdir -p "$UCI_STATE"
+ship_defaults
+printf 'existing\nauto_upgrade=1\nupgrade_time=04:00\n' > "$work/victim"
+ln -s "$work/victim" "$KMVPN_FEED_MARKER"
+postinst_section 0.3.8 0.3.7 2>/dev/null
+expect "upgrade with symlinked marker forces off" 0 04:00
+
 
 # shipped config carries the new-install defaults, and both package
 # formats run preinst
