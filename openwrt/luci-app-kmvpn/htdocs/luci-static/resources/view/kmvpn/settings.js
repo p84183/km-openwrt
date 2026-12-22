@@ -74,13 +74,24 @@ function pingLines() {
 	return fs.exec_direct('/usr/bin/kmvpn', ['lines', '-ping'], 'json');
 }
 
-// signal: key of the ping result (LineId, or "s" + LineServerId) or nothing
+// signal: key of the ping result (LineId, or "s" + LineServerId) or nothing.
+// server: a specific line, listed under its country: while the list is open
+// it is indented and shows only its own name; closed (the chosen value) it
+// shows the flag and "country line" so the choice stays readable.
+// The hide-open/hide-close classes come from LuCI's dropdown CSS; the
+// elements carrying them get no inline display, which would override them.
 function lineLabel(l, signal, server, index) {
-	var src = flagSrc(l.LineImage);
+	var src = flagSrc(l.LineImage),
+	    flag = src ? E('img', { 'src': src, 'width': 20, 'height': 20, 'alt': '', 'style': 'border-radius:50%;flex:none',
+		'onerror': function(ev) { ev.target.style.visibility = 'hidden'; } }) : E('span', { 'style': 'width:20px;flex:none' });
+	if (server)
+		flag.classList.add('hide-open');
 	return E('span', { 'style': 'display:inline-flex;align-items:center;gap:.5em' + (signal ? ';width:100%' : '') }, [
-		src ? E('img', { 'src': src, 'width': 20, 'height': 20, 'alt': '', 'style': 'border-radius:50%',
-			'onerror': function(ev) { ev.target.style.visibility = 'hidden'; } }) : E('span', { 'style': 'display:inline-block;width:20px' }),
-		server ? '%s %s'.format(lineName(l), serverName(server, index)) : lineName(l),
+		server ? E('span', { 'class': 'hide-close', 'style': 'width:20px;flex:none' }) : '',
+		flag,
+		server ? E('span', {}, [ E('span', { 'class': 'hide-open' }, lineName(l) + ' '), serverName(server, index) ]) : lineName(l),
+		// a country itself: the API picks one of its lines
+		(signal && !server) ? E('small', { 'class': 'hide-close', 'style': 'opacity:.6' }, _('any line')) : '',
 		// hide-close: only shown while the dropdown is open, like the app
 		signal ? E('span', { 'style': 'margin-left:auto;padding-left:1em' },
 			E('span', { 'class': 'hide-close', 'data-signal': signal })) : ''
@@ -199,11 +210,6 @@ function renderStatus(node, st, lines) {
 	})));
 }
 
-// One dropdown for the line, with flags and (when open) signal bars, like the
-// app's line picker (iOS "group and line"), and the reload button next to it.
-// Values: "0" automatic, "<LineId>" a country line (the API picks the
-// server), "<LineId>-<LineServerId>" a specific line (only that server).
-// They are stored as line_id + server_id.
 // ---- update source: version check and install (kmvpn-upgrade) -------------
 
 var UPGRADE_CHECK = '/var/run/kmvpn/upgrade-check.json',   // last check
@@ -597,6 +603,11 @@ function waitSetup(node, info) {
 	});
 }
 
+// One dropdown for the line, with flags and (when open) signal bars, like the
+// app's line picker (iOS "group and line"), and the reload button next to it.
+// Each country is followed by its lines. Values: "0" automatic, "<LineId>"
+// a country (the API picks the server), "<LineId>-<LineServerId>" one of
+// its lines (only that server). They are stored as line_id + server_id.
 var LineValue = form.ListValue.extend({
 	__name__: 'CBI.KmvpnLineValue',
 
@@ -617,18 +628,12 @@ var LineValue = form.ListValue.extend({
 	renderDropdown: function(section_id, cfgvalue) {
 		var value = String(cfgvalue != null ? cfgvalue : '0'),
 		    choices = { '0': E('span', {}, _('Automatic (first line)')) },
-		    order = ['0'],
-		    header = function(key, text) {
-			choices[key] = E('strong', {}, text);
-			order.push(key);
-		    };
-		header('h-lines', _('Country lines'));
+		    order = ['0'];
+		// each country, then its lines under it (like the app's "group and
+		// line" list). Picking the country lets the API choose the line.
 		this.lines.forEach(function(l) {
 			choices[String(l.LineId)] = lineLabel(l, String(l.LineId));
 			order.push(String(l.LineId));
-		});
-		header('h-servers', _('Specific lines'));
-		this.lines.forEach(function(l) {
 			(l.Servers || []).forEach(function(srv, i) {
 				var key = l.LineId + '-' + srv.LineServerId;
 				choices[key] = lineLabel(l, 's' + srv.LineServerId, srv, i);
@@ -646,11 +651,6 @@ var LineValue = form.ListValue.extend({
 		});
 		var node = widget.render();
 		node.style.minWidth = '14em';
-		// section titles: shown in the open list, cannot be picked
-		node.querySelectorAll('li[data-value^="h-"]').forEach(function(li) {
-			li.setAttribute('unselectable', '');
-			li.style.cursor = 'default';
-		});
 		// like the app: measure each time the list opens
 		new MutationObserver(L.bind(function() {
 			if (node.hasAttribute('open'))
@@ -759,7 +759,7 @@ return view.extend({
 		o.password = true;
 
 		lineOpt = o = s.taboption('basic', LineValue, 'line_id', _('Line'),
-			_('Country line: the server is picked for you and changed when it is busy. Specific line: only that server is used. If it leaves the line list, this menu switches back to its country line (takes effect after Save); until then the VPN stops and retries every 10 minutes.'));
+			_('Pick a country: the server is picked for you and changed when it is busy. Pick a line under it: only that server is used. If that line leaves the line list, this menu switches back to its country (takes effect after Save); until then the VPN stops and retries every 10 minutes.'));
 		o.lines = lines;
 
 		// the automatic refresh and a click can overlap: apply only the
