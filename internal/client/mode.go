@@ -247,6 +247,12 @@ func (c *Client) switchMode(mode string) (err error) {
 	}
 	g := c.guardOptions()
 	g.KillSwitch = c.guard.KillSwitch
+	if c.guardPending != nil {
+		// what is wanted, not what is loaded: a pause (account error) that
+		// failed to lift the kill switch must not end up armed by this
+		// switch, and a failed arm is done now
+		g.KillSwitch = c.guardPending.KillSwitch
+	}
 	if err := c.guardUp(g); err != nil {
 		if c.up != nil {
 			_, _ = changeRoutes(c.up.tun.Name, nil, add)
@@ -285,7 +291,9 @@ func (c *Client) switchMode(mode string) (err error) {
 		oldDNS.Close()
 	}
 	log.Printf("%s mode now (%s chosen)", mode, c.cfg.ChosenMode)
-	c.status.update(func(s *Status) { s.Mode, s.BlockIPv6, s.DNSRedirect = mode, g.BlockIPv6, g.DNSRedirect })
+	c.status.update(func(s *Status) {
+		s.Mode, s.KillSwitch, s.BlockIPv6, s.DNSRedirect = mode, g.KillSwitch, g.BlockIPv6, g.DNSRedirect
+	})
 	return nil
 }
 
