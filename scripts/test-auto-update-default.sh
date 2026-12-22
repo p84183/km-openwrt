@@ -343,6 +343,38 @@ expect "reboot + reinstall restores off at 03:00" 0 03:00
 	ok "recovery clears the record and re-enables kmvpn-feed" ||
 	bad "recovery left marker or feed disabled: $(cat "$work/initd.log")"
 
+# recovery without rebooting first: the failed postinst already put
+# the restored values in the uci delta, so on reinstall uci get shows
+# them and nothing looks changed -- but the config on disk is still
+# the shipped auto_upgrade=1 and the delta dies on reboot. The
+# retrying recovery must commit anyway before clearing the record.
+rm -rf "$UCI_STATE"; mkdir -p "$UCI_STATE"; : > "$KMVPN_FEED_CONFIG"
+printf 'feed' > "$UCI_STATE/kmvpn_feed.feed"
+setopt auto_upgrade 0; setopt upgrade_time 03:00
+sh "$root/openwrt/kmvpn/control/preinst"
+ship_defaults
+if UCI_COMMIT_FAIL=1 postinst_tail 2>/dev/null; then
+	bad "no-reboot recovery setup: postinst succeeded"
+fi
+# delta still holds the restored values; disk still shipped defaults
+expect "failed commit leaves restored values in delta" 0 03:00
+rm -f "$UCI_STATE/.commit-attempts" "$UCI_STATE/.commits"
+sh "$root/openwrt/kmvpn/control/preinst"
+: > "$work/initd.log"
+if postinst_tail; then
+	ok "no-reboot reinstall postinst succeeds"
+else
+	bad "no-reboot reinstall postinst failed"
+fi
+[ -s "$UCI_STATE/.commits" ] &&
+	ok "retrying recovery commits even when delta already matches" ||
+	bad "retrying recovery cleared the record without committing"
+[ ! -e "$KMVPN_FEED_MARKER" ] &&
+	ok "no-reboot recovery clears the record after committing" ||
+	bad "no-reboot recovery left the record behind"
+# reboot: the delta is gone, the committed config is what remains
+expect "after reboot the committed restore stays off" 0 03:00
+
 # uci set failure is likewise not ignored: tail fails, feed disabled,
 # record marked retrying
 rm -rf "$UCI_STATE"; mkdir -p "$UCI_STATE"; : > "$KMVPN_FEED_CONFIG"

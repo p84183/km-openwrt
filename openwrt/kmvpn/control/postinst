@@ -65,6 +65,7 @@ ensure_section() {
 		{ if uci -q set kmvpn_feed.feed=feed; then changed=1; else apply_failed=1; fi; }
 }
 valid=
+retrying=
 if [ -n "$record" ]; then
 	# validate the whole record before applying any of it; the state
 	# line is "recorded" from preinst, or "retrying" when a previous
@@ -81,6 +82,7 @@ if [ -n "$record" ]; then
 	if [ "$l1" = fresh ] && [ -z "$l3" ] &&
 	   { [ "$l2" = state=recorded ] || [ "$l2" = state=retrying ]; }; then
 		valid=1
+		[ "$l2" = state=retrying ] && retrying=1
 		ensure_section
 		set_opt auto_upgrade 1
 		set_opt upgrade_time 04:00
@@ -90,6 +92,7 @@ if [ -n "$record" ]; then
 		case "$l3" in upgrade_time=*|upgrade_time-absent) ;; *) l3= ;; esac
 		if [ -n "$l2" ] && [ -n "$l3" ]; then
 			valid=1
+			[ "$l4" = state=retrying ] && retrying=1
 			ensure_section
 			case "$l2" in
 			auto_upgrade=*) set_opt auto_upgrade "${l2#auto_upgrade=}" ;;
@@ -107,6 +110,13 @@ if [ -z "$valid" ] && [ -n "${2:-}" ]; then
 	ensure_section
 	set_opt auto_upgrade 0
 fi
+# A retrying record means a previous postinst may have put the
+# restored values in the uci delta but failed to commit them: uci get
+# then already shows the recorded values, so nothing above sets
+# changed, yet the config on disk can still carry the shipped
+# auto_upgrade=1 and the delta vanishes on reboot. Force the commit
+# before the record may be cleared, even when no value differs.
+[ -n "$retrying" ] && changed=1
 if [ -n "$changed" ] && [ -z "$apply_failed" ]; then
 	# one retry: a transient failure should not fail the install
 	uci -q commit kmvpn_feed || uci -q commit kmvpn_feed || apply_failed=1
