@@ -71,7 +71,7 @@ opkg install /tmp/kmvpn_*.ipk /tmp/luci-app-kmvpn_*.ipk
 
 相依 `kmod-tun`、`ca-bundle`（自動安裝）。約佔 6.5–8MB。安裝時會建立防火牆區域 `kmvpn` 與 `lan → kmvpn` 轉送。
 
-之後升級：在 LuCI 進階設定的「更新來源」填 token，執行 `kmvpn-upgrade`，見 [FEED.md](docs/FEED.md)。
+之後升級：在 LuCI 的「更新」tab 填更新來源 token，執行 `kmvpn-upgrade`，見 [FEED.md](docs/FEED.md)。
 
 ## 設定
 
