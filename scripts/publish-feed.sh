@@ -2,11 +2,14 @@
 # Push dist/feed/ (made by scripts/mkfeed.sh) to one channel of the feed
 # repository: CHANNEL=stable (default) is the repository root, tag
 # builds; CHANNEL=test is the test/ subdirectory, main builds (see
-# docs/FEED.md). A stable publish also puts the five PC installers
-# from dist/ in installer/ at the root as .zip files (a bare
-# extensionless binary loses its execute bit on download and macOS
-# opens it as text; the zip entry keeps 0755), where the download
-# page links them; a test publish carries installer/ over untouched, so
+# docs/FEED.md). A stable publish also puts the PC installers from
+# dist/ in installer/ at the root, where the download page links
+# them: Windows as the bare .exe, Linux as .zip files (a bare
+# extensionless binary loses its execute bit on download), macOS
+# as a .command launcher in a .zip (the launcher needs +x to be
+# double-clickable, which only the zip preserves; it downloads the
+# darwin binary for the Mac's CPU, kept bare beside it for curl,
+# chmod +x'es it and starts it); a test publish carries installer/ over untouched, so
 # the page always gets the latest stable installer. The other
 # channel is carried over from the current feed, and the push is a
 # single orphan commit that replaces everything, so the repository
@@ -48,6 +51,8 @@ if [ "$channel" = stable ]; then
 	for f in $installers; do
 		[ -s "dist/$f" ] || { echo "::error::dist/$f missing or empty: refusing to publish stable without all five installers"; exit 1; }
 	done
+	[ -s scripts/kmvpn-installer-macos.command ] ||
+		{ echo "::error::scripts/kmvpn-installer-macos.command missing: refusing to publish stable without the macOS launcher"; exit 1; }
 fi
 # apk signing is gated by the CI job, which refuses to build without
 # APK_SIGN_KEY; the pinned public key is always in the feed, so its

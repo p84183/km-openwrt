@@ -59,6 +59,13 @@ for f in kmvpn-installer-linux-amd64 kmvpn-installer-linux-arm64; do
 done
 showzip kmvpn-installer-macos.command | grep -q 'uname -m' ||
 	fail "macOS launcher not published as zip"
+[ "$(git --git-dir="$work/feed.git" ls-tree --name-only main installer/ | sort)" = "installer/kmvpn-installer-darwin-amd64
+installer/kmvpn-installer-darwin-arm64
+installer/kmvpn-installer-linux-amd64.zip
+installer/kmvpn-installer-linux-arm64.zip
+installer/kmvpn-installer-macos.command.zip
+installer/kmvpn-installer-windows-amd64.exe" ] ||
+	fail "installer/ file list is not exactly the six expected files"
 show test/VERSION >/dev/null && fail "test channel appeared" || true
 for f in kmvpn-installer-linux-amd64 kmvpn-installer-linux-arm64 \
 	kmvpn-installer-macos.command; do

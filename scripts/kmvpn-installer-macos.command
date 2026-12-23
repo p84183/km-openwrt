@@ -24,8 +24,10 @@ if ! curl -fL --progress-bar -o "$file.tmp" "$url"; then
 	echo "請確認網路連線後，再雙擊一次這個檔案。" >&2
 	exit 1
 fi
-mv "$file.tmp" "$file"
-chmod +x "$file"
+mv "$file.tmp" "$file" && chmod +x "$file" || {
+	echo "無法寫入 $file，請確認這個資料夾可以寫入。" >&2
+	exit 1
+}
 # curl does not set quarantine, but clear it anyway in case the file
 # was replaced by a browser download earlier
 xattr -dr com.apple.quarantine "$file" 2>/dev/null || true
