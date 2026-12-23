@@ -25,7 +25,7 @@
    - mark 有沒有撞：`iptables-save -t mangle | grep -i mark; ip rule`，除了 kmvpn 的 0x10000000/0x10000000 以外，不要有別的規則用到 0x10000000 這個 bit。
    - 硬體加速：`logread | grep "hardware acceleration"` 要看到 flushed。先停 kmvpn，在區網電腦開一個大檔下載（國外網站），再用全域模式啟動 kmvpn：下載應該斷掉或卡住後從 VPN 重新開始；如果繼續全速跑完，就是加速的連線漏出去了，請貼 `cat /sys/kernel/debug/ecm/ecm_db/connection_count_simple` 和 log。
 6. [ ] **查清楚 UDP 測速逾時**：MBE70 0.3.7 在 12-22 17:18 到 12-23 09:50 重連 41 次（19:00–23:00 最密，每次約 1 秒恢復），原因全是 `[udp 47.86.31.43:35678] 伺服器無回應（測速逾時）`。要分清楚是伺服器／線路真的沒回應，還是 kmvpn 的判定太敏感。kmvpn：10 秒沒收到伺服器封包送一次測速，3 秒沒回就重連；Android（peng-ev 上的 Kotlin 原始碼）：socket 讀取 10 秒逾時送一次測速，2 秒沒回就關掉重連，所以 kmvpn 比 App 寬鬆。iOS 未比對。
-7. [ ] **nft 檢查失敗不要洗 log**：iptables 機器（MBE70）每次啟動先跑 nft 檢查，log 留一串 nft 錯誤才改用 iptables，功能正常但看起來像故障。改成一行摘要。
+7. [x] ~~**nft 檢查失敗不要洗 log**：iptables 機器（MBE70）每次啟動先跑 nft 檢查，log 留一串 nft 錯誤才改用 iptables，功能正常但看起來像故障。改成一行摘要。~~ 已由 PR 35 修好（12-23）。
 8. [ ] **MIPS 實測**：`mips`／`mipsel` 只有編譯過，沒在真機上跑（記憶體、效能）。
 9. [ ] **自訂分流規則**：LuCI 指定網域／IP 一定走 VPN 或一定直連。
 10. [ ] 確定目標機型；有低階機（≤16MB flash / ≤64MB RAM）需求時評估改 C 或 UPX 壓縮。
