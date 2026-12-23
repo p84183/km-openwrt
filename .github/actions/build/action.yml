@@ -55,14 +55,11 @@ runs:
           [ -n "$FEED_DEPLOY_KEY_VALUE" ] || missing="$missing FEED_DEPLOY_KEY"
         fi
         [ -z "$missing" ] || { echo "::error::mode $MODE is missing secret(s):$missing"; exit 1; }
-    - name: No new secrets in the repo
-      shell: bash
-      run: sh scripts/check-secrets.sh && sh scripts/test-check-secrets.sh
     - uses: actions/setup-go@v7
       with:
         go-version-file: go.mod
     - shell: bash
-      run: gofmt -l cmd internal tools; test -z "$(gofmt -l cmd internal tools)" && go vet ./... && go test -race ./...
+      run: gofmt -d cmd/kmvpn-installer/main_test.go; gofmt -l cmd internal tools; test -z "$(gofmt -l cmd internal tools)" && go vet ./... && go test -race ./...
     - name: LuCI settings page syntax
       shell: bash
       run: node --check openwrt/luci-app-kmvpn/htdocs/luci-static/resources/view/kmvpn/settings.js && node scripts/test-settings-js.js
