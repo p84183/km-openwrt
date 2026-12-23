@@ -11,6 +11,9 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+
+	"github.com/p84183/km-openwrt/internal/api"
+	"github.com/p84183/km-openwrt/internal/feed"
 )
 
 // Runner runs external commands (uci, init scripts). Tests substitute a
@@ -312,20 +315,46 @@ func (m *Manager) Import(b []byte) (*ImportResult, error) {
 	if err != nil {
 		return nil, err
 	}
-	// Changing the update source without carrying a token clears the
-	// stored one, like the LuCI setup flow: a token saved for one
-	// source must never be sent to another.
-	clearFeedToken := f.Settings.Update.URL != nil && cur.Update.URL != nil &&
-		*f.Settings.Update.URL != *cur.Update.URL &&
-		(f.Settings.Update.Token == nil || *f.Settings.Update.Token == "")
+	// Changing a URL without carrying its secret clears the stored
+	// one: a secret saved for one server must never be sent to
+	// another. That is the feed token when update.url changes (like
+	// the LuCI setup flow) and the VPN password/token when
+	// vpn.api_url changes -- a file that only points api_url at an
+	// attacker's server must not hand it the stored credentials.
+	// Each secret is judged on its own: one carried in the file is
+	// the new server's, one absent/empty is cleared.
+	clear := map[string]bool{}
+	// "" means the default server and a trailing slash changes
+	// nothing, so compare effective URLs, not the raw strings:
+	// spelling the same server differently must not clear secrets
+	urlChanged := func(newURL, curURL *string, def string) bool {
+		eff := func(p *string) string {
+			if p == nil || *p == "" {
+				return def
+			}
+			return strings.TrimRight(*p, "/")
+		}
+		return newURL != nil && eff(newURL) != eff(curURL)
+	}
+	absent := func(p *string) bool { return p == nil || *p == "" }
+	if urlChanged(f.Settings.Update.URL, cur.Update.URL, feed.DefaultURL) && absent(f.Settings.Update.Token) {
+		clear["update.token"] = true
+	}
+	if urlChanged(f.Settings.VPN.APIURL, cur.VPN.APIURL, api.BaseDomain) {
+		if absent(f.Settings.VPN.Password) {
+			clear["vpn.password"] = true
+		}
+		if absent(f.Settings.VPN.Token) {
+			clear["vpn.token"] = true
+		}
+	}
 	// merge: absent fields and absent/empty secrets keep current values
 	merged := *cur
 	var changed, preserved []string
 	for _, fd := range fields() {
 		p := fd.get(&f.Settings)
-		if fd.jsonName == "update.token" && clearFeedToken {
-			empty := ""
-			merged.Update.Token = &empty
+		if clear[fd.jsonName] {
+			fd.set(&merged, "")
 			if old := fd.get(cur); old != nil && *old != "" {
 				changed = append(changed, fd.jsonName)
 			}
@@ -374,7 +403,7 @@ func (m *Manager) Import(b []byte) (*ImportResult, error) {
 		return nil, err
 	}
 	res.Backup = m.BackupDir
-	if err := m.apply(&f.Settings, clearFeedToken); err != nil {
+	if err := m.apply(&f.Settings, clear); err != nil {
 		if rerr := m.rollback(); rerr != nil {
 			return nil, fmt.Errorf("匯入失敗（%v），且還原備份也失敗（%v）；備份在 %s", err, rerr, m.BackupDir)
 		}
@@ -497,7 +526,7 @@ func (m *Manager) rollback() error {
 
 // apply stages every present field with one uci batch per config
 // (secrets travel on stdin), verifies the staged values, then commits.
-func (m *Manager) apply(s *Settings, clearFeedToken bool) error {
+func (m *Manager) apply(s *Settings, clear map[string]bool) error {
 	for _, cfg := range []struct{ name, section, typ string }{
 		{"kmvpn", "main", "kmvpn"}, {"kmvpn_feed", "feed", "feed"},
 	} {
@@ -515,7 +544,7 @@ func (m *Manager) apply(s *Settings, clearFeedToken bool) error {
 				continue
 			}
 			key := cfg.name + "." + cfg.section + "." + fd.option
-			if fd.jsonName == "update.token" && clearFeedToken {
+			if clear[fd.jsonName] {
 				lines = append(lines, "delete "+key)
 				deletes = append(deletes, key)
 				continue
@@ -552,6 +581,11 @@ func (m *Manager) apply(s *Settings, clearFeedToken bool) error {
 			m.Runner.Output("uci", "-q", "revert", cfg.name)
 			return fmt.Errorf("儲存 %s 失敗: %s", cfg.name, strings.TrimSpace(stderr))
 		}
+	}
+	// both configs hold secrets; uci commit may rewrite them with a
+	// wider mode than the 0600 they ship with
+	for _, cfg := range []string{"kmvpn", "kmvpn_feed"} {
+		_ = os.Chmod(filepath.Join(m.ConfigDir, cfg), 0o600)
 	}
 	return nil
 }

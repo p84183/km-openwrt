@@ -23,6 +23,8 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+      - name: No new secrets in the repo
+        run: sh scripts/check-secrets.sh
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod

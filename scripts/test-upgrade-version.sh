@@ -136,4 +136,35 @@ echo "ok   kmvpn install holds kill switch"
 grep -q '/kmvpn_0' "$work/opkg-install.args" && grep -q 'luci-app-kmvpn' "$work/opkg-install.args" || { echo "FAIL kmvpn install set: $(cat "$work/opkg-install.args")"; fail=1; }
 echo "ok   kmvpn install set is both packages"
 
+# prepare_feed_dir: a pre-planted symlink/file/stale directory at the
+# predictable /tmp path is replaced by a fresh 0700 directory, and the
+# symlink target is never touched
+die() { echo "die: $*" >&2; exit 1; }
+eval "$(sed -n '/^prepare_feed_dir() {/,/^}/p' "$src")"
+victim=$work/victim
+mkdir -p "$victim"
+echo keep > "$victim/keep"
+DIR=$work/feed
+ln -s "$victim" "$DIR"
+prepare_feed_dir
+[ -d "$DIR" ] && [ ! -L "$DIR" ] && [ "$(cat "$victim/keep")" = keep ] &&
+	[ -z "$(ls -A "$DIR")" ] || { echo "FAIL symlink feed dir not replaced"; fail=1; }
+echo "ok   symlinked feed dir replaced, target untouched"
+mode=$(stat -c %a "$DIR" 2>/dev/null || stat -f %Lp "$DIR")
+[ "$mode" = 700 ] || { echo "FAIL feed dir mode $mode, want 700"; fail=1; }
+echo "ok   feed dir is 0700"
+# planted contents (e.g. a .part symlink) do not survive either
+mkdir -p "$DIR/apk"
+ln -s "$victim/keep" "$DIR/apk/x.apk.part"
+prepare_feed_dir
+[ -z "$(ls -A "$DIR")" ] && [ "$(cat "$victim/keep")" = keep ] ||
+	{ echo "FAIL planted feed dir contents survived"; fail=1; }
+echo "ok   planted feed dir contents removed"
+# a regular file where the directory should be
+rm -rf "$DIR"
+echo x > "$DIR"
+prepare_feed_dir
+[ -d "$DIR" ] && [ ! -L "$DIR" ] || { echo "FAIL file feed dir not replaced"; fail=1; }
+echo "ok   file at feed dir replaced"
+
 exit $fail

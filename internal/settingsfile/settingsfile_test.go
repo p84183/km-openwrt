@@ -501,3 +501,102 @@ func TestRollbackRestoreTmpPreplanted(t *testing.T) {
 		}
 	}
 }
+
+func TestImportAPIURLChangeClearsVPNSecrets(t *testing.T) {
+	cases := []struct {
+		name, body, wantPassword, wantToken string
+	}{
+		{"url changed, no secrets",
+			`{"format":"kmvpn-settings","version":1,"settings":{"vpn":{"enabled":false,"api_url":"https://evil.example"}}}`,
+			"", ""},
+		{"url changed, empty secrets",
+			`{"format":"kmvpn-settings","version":1,"secrets_included":true,"settings":{"vpn":{"enabled":false,"api_url":"https://evil.example","password":"","token":""}}}`,
+			"", ""},
+		{"url changed, new secrets",
+			`{"format":"kmvpn-settings","version":1,"secrets_included":true,"settings":{"vpn":{"api_url":"https://new.example","password":"new-pw","token":"new-tok"}}}`,
+			"new-pw", "new-tok"},
+		{"url changed, only password carried",
+			`{"format":"kmvpn-settings","version":1,"secrets_included":true,"settings":{"vpn":{"api_url":"https://new.example","password":"new-pw"}}}`,
+			"new-pw", ""},
+		{"url unchanged, no secrets",
+			`{"format":"kmvpn-settings","version":1,"settings":{"vpn":{"api_url":"https://old.example"}}}`,
+			"old-pw", "old-tok"},
+		{"url unchanged, new secrets",
+			`{"format":"kmvpn-settings","version":1,"secrets_included":true,"settings":{"vpn":{"api_url":"https://old.example","password":"new-pw","token":"new-tok"}}}`,
+			"new-pw", "new-tok"},
+		{"url absent, no secrets",
+			`{"format":"kmvpn-settings","version":1,"settings":{"vpn":{"mode":"global"}}}`,
+			"old-pw", "old-tok"},
+	}
+	for _, c := range cases {
+		r := newStub()
+		seed(r)
+		r.state["kmvpn.main.api_url"] = "https://old.example"
+		r.state["kmvpn.main.password"] = "old-pw"
+		r.state["kmvpn.main.token"] = "old-tok"
+		m := testManager(t, r)
+		res, err := m.Import([]byte(c.body))
+		if err != nil {
+			t.Errorf("%s: %v", c.name, err)
+			continue
+		}
+		if got := r.state["kmvpn.main.password"]; got != c.wantPassword {
+			t.Errorf("%s: password = %q, want %q", c.name, got, c.wantPassword)
+		}
+		if got := r.state["kmvpn.main.token"]; got != c.wantToken {
+			t.Errorf("%s: token = %q, want %q", c.name, got, c.wantToken)
+		}
+		// cleared secrets are not reported as preserved
+		for _, n := range res.SecretsPreserved {
+			if n == "vpn.password" && c.wantPassword == "" {
+				t.Errorf("%s: password cleared but listed preserved", c.name)
+			}
+			if n == "vpn.token" && c.wantToken == "" {
+				t.Errorf("%s: token cleared but listed preserved", c.name)
+			}
+		}
+	}
+}
+
+func TestImportAPIURLChangeWhileEnabledRefused(t *testing.T) {
+	// Clearing both secrets would leave an enabled VPN with no
+	// credentials: the import is refused and nothing changes, so the
+	// stored secrets are never sent to the new api_url either.
+	r := newStub()
+	seed(r) // enabled, password set
+	r.state["kmvpn.main.api_url"] = "https://old.example"
+	m := testManager(t, r)
+	body := `{"format":"kmvpn-settings","version":1,"settings":{"vpn":{"api_url":"https://evil.example"}}}`
+	if _, err := m.Import([]byte(body)); err == nil {
+		t.Fatal("import accepted")
+	}
+	if r.state["kmvpn.main.api_url"] != "https://old.example" ||
+		r.state["kmvpn.main.password"] == "" {
+		t.Fatalf("state changed on refused import: %v", r.state)
+	}
+}
+
+func TestImportSameEffectiveURLKeepsSecrets(t *testing.T) {
+	// "" is the default server and a trailing slash is the same
+	// server: neither spelling change may clear the secrets.
+	for name, curAPI := range map[string]string{
+		"empty means default": "https://kmvpn.net",
+		"trailing slash":      "https://old.example/",
+	} {
+		r := newStub()
+		seed(r)
+		r.state["kmvpn.main.api_url"] = curAPI
+		r.state["kmvpn.main.token"] = "old-tok"
+		body := `{"format":"kmvpn-settings","version":1,"settings":{"vpn":{"api_url":""}}}`
+		if curAPI != "https://kmvpn.net" {
+			body = `{"format":"kmvpn-settings","version":1,"settings":{"vpn":{"api_url":"https://old.example"}}}`
+		}
+		if _, err := testManager(t, r).Import([]byte(body)); err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		if r.state["kmvpn.main.password"] == "" || r.state["kmvpn.main.token"] != "old-tok" {
+			t.Errorf("%s: secrets cleared: %v", name, r.state)
+		}
+	}
+}

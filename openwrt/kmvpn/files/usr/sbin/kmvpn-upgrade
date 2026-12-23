@@ -401,6 +401,22 @@ release_kill_switch() {
 	drop_hold
 }
 
+# $DIR is a predictable path in world-writable /tmp: anything
+# pre-planted there (a symlink to somewhere root would then write
+# packages into, or a directory with planted .part symlinks the
+# download would follow) must go. Recreate it fresh as a root-owned
+# 0700 directory -- mkdir without -p fails if something is raced in
+# between, and in sticky /tmp nobody else can swap a root-owned
+# directory out afterwards. The price is re-downloading the packages
+# on every install; a check never downloads. Same idea as the
+# settings import directory (PrepareImportDir in Go).
+prepare_feed_dir() {
+	rm -rf "$DIR"
+	mkdir -m 700 "$DIR" || die "無法建立 $DIR"
+	[ -d "$DIR" ] && [ ! -L "$DIR" ] || die "$DIR 不是目錄，拒絕使用"
+	chmod 700 "$DIR" || die "無法設定 $DIR 權限"
+}
+
 # installs what the feed has (lock held); output goes to stdout and $LOG
 do_install() {
 	local arch rc
@@ -410,6 +426,7 @@ do_install() {
 		return 1
 	}
 	save_install upgrading "$current → $latest"
+	prepare_feed_dir
 	mkdir -p "${LOG%/*}"
 	: > "$LOG"
 	rm -f "$LOG.ran"

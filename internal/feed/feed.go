@@ -22,11 +22,12 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/p84183/km-openwrt/internal/httpx"
 )
 
 // DefaultURL is the private feed repository, read through the GitHub
@@ -40,6 +41,11 @@ type Client struct {
 }
 
 func (c *Client) open(ctx context.Context, name string) (io.ReadCloser, error) {
+	// the token must never go out in clear text (httpx also keeps
+	// redirects on https and drops the token cross-host)
+	if err := httpx.CheckURL(c.URL); err != nil {
+		return nil, err
+	}
 	u := strings.TrimRight(c.URL, "/") + "/" + name
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
@@ -57,7 +63,7 @@ func (c *Client) open(ctx context.Context, name string) (io.ReadCloser, error) {
 	if hc == nil {
 		hc = &http.Client{Timeout: 5 * time.Minute}
 	}
-	resp, err := hc.Do(req)
+	resp, err := httpx.Client(hc, false).Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -120,6 +126,12 @@ func truncate(s string, n int) string {
 
 type entry struct{ sum, name string }
 
+// nameRe is the file-name whitelist, the same one the LuCI setup page
+// uses: names become local paths and, in the PC installer, part of a
+// shell command on the router, so nothing outside this set (no ";",
+// "$()", quotes, slashes) may come from a feed response.
+var nameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+~-]*$`)
+
 func parseList(b []byte) ([]entry, error) {
 	var list []entry
 	sc := bufio.NewScanner(bytes.NewReader(b))
@@ -128,7 +140,10 @@ func parseList(b []byte) ([]entry, error) {
 		if len(f) == 0 {
 			continue
 		}
-		if len(f) != 2 || len(f[0]) != 64 || f[1] != path.Base(f[1]) || strings.HasPrefix(f[1], ".") {
+		if len(f) != 2 || !nameRe.MatchString(f[1]) {
+			return nil, fmt.Errorf("files.txt: bad line %q", sc.Text())
+		}
+		if _, err := hex.DecodeString(f[0]); len(f[0]) != 64 || err != nil {
 			return nil, fmt.Errorf("files.txt: bad line %q", sc.Text())
 		}
 		list = append(list, entry{f[0], f[1]})
@@ -163,6 +178,11 @@ func (c *Client) Sync(ctx context.Context, sub, dir string, logf func(string, ..
 	list, err := parseList(b)
 	if err != nil {
 		return err
+	}
+	// a pre-planted symlink at dir must not redirect the downloads
+	// (kmvpn-upgrade prepares its 0700 directory the same way)
+	if fi, err := os.Lstat(dir); err == nil && !fi.IsDir() {
+		return fmt.Errorf("%s 不是目錄，拒絕下載到那裡", dir)
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err

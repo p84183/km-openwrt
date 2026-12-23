@@ -149,9 +149,30 @@ function cnipText(c) {
 	return t;
 }
 
+// cnipDesc is assigned through innerHTML (the form description and
+// the refresh after "update now"), and c.error inside cnipText comes
+// from the network (an APNIC error answer): escape the whole line so
+// it can never become markup. cnipText itself stays plain text for
+// the notifications, which insert it as a text node.
+function escHtml(s) {
+	return String(s).replace(/[&<>"']/g, function(ch) {
+		return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch];
+	});
+}
+
 function cnipDesc(c) {
 	return _('Fetches the latest mainland China IP list from APNIC, like the app: checked daily while KM VPN runs, downloaded and saved on the router only when it changed.') +
-		'<br />' + _('Current list: %s').format(cnipText(c));
+		'<br />' + _('Current list: %s').format(escHtml(cnipText(c)));
+}
+
+// Empty means the default; anything else must be an https URL with a
+// host and no userinfo, like the settings file and the daemon require:
+// the password/token must never go out in clear text.
+function httpsUrlValidate(section_id, value) {
+	if (!value)
+		return true;
+	return /^https:\/\/[^\/\s@'"`\\]+(\/\S*)?$/.test(value) ? true :
+		_('Use an https:// URL (without a user name or password), otherwise the password/token would be sent unencrypted.');
 }
 
 function readCnip() {
@@ -821,9 +842,11 @@ function runSetup(node, info, token, url) {
 	var say = function(msg) { renderSetup(node, info, msg, true); };
 	var pendingWrite = null; // config change, applied after the download
 
-	// the token goes in a header: never over plain HTTP
-	if (token && !/^https:\/\//.test(base)) {
-		renderSetup(node, info, _('With a token the URL must start with https://, otherwise the token would be sent unencrypted.'));
+	// the token goes in a header: never over plain HTTP (and the
+	// packages are only signature-checked after download, so a
+	// clear-text source could also just refuse service / feed junk)
+	if (!/^https:\/\/[^\/\s@'"`\\]+/.test(base)) {
+		renderSetup(node, info, _('The URL must start with https://, otherwise the token would be sent unencrypted.'));
 		return Promise.resolve();
 	}
 
@@ -849,8 +872,6 @@ function runSetup(node, info, token, url) {
 		}
 		if (url == savedUrl && savedToken) {
 			token = savedToken;
-			if (!/^https:\/\//.test(base))
-				throw new Error(_('With a token the URL must start with https://, otherwise the token would be sent unencrypted.'));
 			return null;
 		}
 		if (url != savedUrl) {
@@ -1217,6 +1238,7 @@ return view.extend({
 
 		o = s.taboption('advanced', form.Value, 'api_url', _('API URL'), _('Empty = https://kmvpn.net'));
 		o.placeholder = 'https://kmvpn.net';
+		o.validate = httpsUrlValidate;
 
 		o = s.taboption('advanced', form.Flag, 'domain_fallback', _('Backup domains'),
 			_("When the API URL cannot be reached, also try the app's monthly backup domains (*.xyz) and kmvpn.net."));
@@ -1254,6 +1276,7 @@ return view.extend({
 		o = fs_.option(form.Value, 'url', _('Update source URL'),
 			_('Where the router downloads new versions of KM VPN (also from SSH: <code>kmvpn-upgrade</code>). Empty = the default private source (GitHub p84183/km-openwrt-feed). For a public source enter its HTTPS URL.'));
 		o.placeholder = 'https://api.github.com/repos/p84183/km-openwrt-feed/contents';
+		o.validate = httpsUrlValidate;
 
 		o = fs_.option(form.Value, 'token', _('Update source token'), _('Empty = the built-in token for the default source. Fill in to use your own token, or for a custom private source; a public source needs none.'));
 		o.password = true;

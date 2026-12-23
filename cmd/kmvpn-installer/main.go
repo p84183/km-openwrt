@@ -233,10 +233,19 @@ func (r *sshRemote) run(cmd string, stdin []byte) (string, error) {
 	return string(out), nil
 }
 
+// shellQuote single-quotes s for the router's shell. Upload paths
+// contain feed file names, which a hostile feed controls; the feed
+// whitelist (internal/feed) already rejects shell metacharacters, and
+// this quoting is the second layer so a name can never become syntax.
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
 // upload writes through the SSH channel (Dropbear has no sftp-server
 // by default); the file content never appears in a command line.
 func (r *sshRemote) upload(path string, data []byte, mode os.FileMode) error {
-	cmd := fmt.Sprintf("cat > %s && chmod %04o %s", path, mode.Perm(), path)
+	q := shellQuote(path)
+	cmd := fmt.Sprintf("cat > %s && chmod %04o %s", q, mode.Perm(), q)
 	_, err := r.run(cmd, data)
 	return err
 }
@@ -267,7 +276,7 @@ func dial(c *config, password, knownHosts string) (*sshRemote, error) {
 
 // detect reads what the install needs from the router in one go.
 type routerInfo struct {
-	distrib, arch, pm, current, uiCurrent   string
+	distrib, arch, pm, current, uiCurrent                string
 	kmvpnEnabled, kmvpnRunning, feedEnabled, feedRunning bool
 }
 

@@ -78,7 +78,15 @@ func main() {
 	if *conffiles != "" {
 		var b strings.Builder
 		for _, c := range strings.Split(*conffiles, ",") {
-			b.WriteString(strings.TrimSpace(c) + "\n")
+			c = strings.TrimSpace(c)
+			b.WriteString(c + "\n")
+			// conffiles here are the UCI configs holding the
+			// password/token: ship them root-only (git cannot
+			// store 0600, so the mode is set at packaging time)
+			if e, ok := files[strings.TrimPrefix(c, "/")]; ok {
+				e.mode = 0o600
+				files[strings.TrimPrefix(c, "/")] = e
+			}
 		}
 		control["conffiles"] = entry{name: "conffiles", mode: 0o644, data: []byte(b.String())}
 	}

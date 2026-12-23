@@ -1,2 +1,10 @@
 dist/
 .DS_Store
+
+# secrets must not be committed (CI: scripts/check-secrets.sh).
+# key/km-openwrt.key is the one existing exception, kept in this
+# private repo by the owner's decision; it stays tracked.
+*.key
+!key/km-openwrt.key
+kmvpn-installer.json
+feed-token

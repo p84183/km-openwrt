@@ -265,11 +265,13 @@ prepare)
 	busy && die "已經在安裝中"
 	feed_arch >/dev/null || die "不支援這台路由器的 CPU（$(. /etc/openwrt_release 2>/dev/null; echo "$DISTRIB_ARCH")）"
 	rm -rf "$DIR"
-	mkdir -p "$DIR"
-	chmod 700 "$DIR"
+	# mkdir without -p: fails rather than following a raced-in symlink
+	mkdir -m 700 "$DIR" || die "無法建立 $DIR"
+	[ -d "$DIR" ] && [ ! -L "$DIR" ] || die "$DIR 不是目錄，拒絕使用"
 	# the token goes here, so kmvpn-upgrade can use it later; the kmvpn
 	# package keeps this file (conffile) and adds its comments as a copy
 	[ -f /etc/config/kmvpn_feed ] || touch /etc/config/kmvpn_feed
+	chmod 600 /etc/config/kmvpn_feed 2>/dev/null
 	uci -q get kmvpn_feed.feed >/dev/null || {
 		# first creation = new install: automatic updates on by
 		# default at 04:00 (the install page says so). An existing

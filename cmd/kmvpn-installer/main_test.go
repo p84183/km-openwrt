@@ -327,3 +327,17 @@ func TestRestoreServices(t *testing.T) {
 		t.Errorf("feed enabled but cron absent:\n%s\nwant:\n%s", got, want)
 	}
 }
+
+func TestShellQuote(t *testing.T) {
+	for in, want := range map[string]string{
+		"/tmp/x/a.apk":        "'/tmp/x/a.apk'",
+		"/tmp/x/a;reboot":     "'/tmp/x/a;reboot'",
+		"/tmp/x/$(reboot)":    "'/tmp/x/$(reboot)'",
+		"/tmp/x/a'b":          `'/tmp/x/a'\''b'`,
+		"/tmp/x/a'b;reboot #": `'/tmp/x/a'\''b;reboot #'`,
+	} {
+		if got := shellQuote(in); got != want {
+			t.Errorf("shellQuote(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

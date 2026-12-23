@@ -79,7 +79,11 @@ kill switch、強制區網 DNS、擋 IPv6、NTP 直連的規則預設用 nftable
 
 ## 設定
 
-LuCI **服務 → KM VPN**：填帳號、密碼、選線路，儲存並套用。或：
+LuCI **服務 → KM VPN**：填帳號、密碼、選線路，儲存並套用。
+
+注意：這個頁面的 rpcd ACL（`luci-app-kmvpn`）是**管理員等級**的權限——能讀寫含密碼/token 的設定、匯出含秘密的設定檔、執行更新與安裝，等同 root。不要把這個 ACL 授權給非管理員的 LuCI 帳號。
+
+或：
 
 ```bash
 uci set kmvpn.main.account='12345678'

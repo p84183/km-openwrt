@@ -92,6 +92,8 @@ gen_config() {
 }
 
 start_service() {
+	# holds the password/token; a uci commit may have rewritten it
+	chmod 600 /etc/config/kmvpn 2>/dev/null
 	config_load kmvpn
 	local enabled
 	config_get_bool enabled main enabled 0

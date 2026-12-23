@@ -38,7 +38,7 @@ func TestDomainsOrder(t *testing.T) {
 }
 
 func TestCheckAvailable(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
 		if r.URL.Path != "/Member/CheckAvailable" || q.Get("Account") != "123" || q.Get("Token") != "tk" || q.Get("Ajax") != "1" || q.Get("LineServerId") != "" {
 			w.WriteHeader(400)
@@ -49,6 +49,7 @@ func TestCheckAvailable(t *testing.T) {
 	}))
 	defer srv.Close()
 	c := New(srv.URL, false, 2, "zh_tw", "1.9")
+	c.HTTP = srv.Client()
 	a, err := c.CheckAvailable(context.Background(), 123, "tk", 1, 0, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -62,13 +63,21 @@ func TestCheckAvailable(t *testing.T) {
 }
 
 func TestAPIErrorStops(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, `{"Status":0,"Msg":"密碼錯誤","Data":null}`)
 	}))
 	defer srv.Close()
 	c := New(srv.URL, false, 2, "zh_tw", "1.9")
+	c.HTTP = srv.Client()
 	_, err := c.Login(context.Background(), 1, "x")
 	if ae, ok := err.(*APIError); !ok || ae.Msg != "密碼錯誤" {
 		t.Fatalf("err=%v", err)
+	}
+}
+
+func TestRefusesHTTP(t *testing.T) {
+	c := New("http://example.com", false, 2, "zh_tw", "1.9")
+	if _, err := c.Login(context.Background(), 1, "x"); err == nil {
+		t.Fatal("http api_url accepted (password would go in clear text)")
 	}
 }

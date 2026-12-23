@@ -121,10 +121,10 @@ func (f *fakeAPNIC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func TestUpdater(t *testing.T) {
 	f := &fakeAPNIC{}
 	f.data.Store(bigSample("20261201", MinNets+10))
-	srv := httptest.NewServer(f)
+	srv := httptest.NewTLSServer(f)
 	defer srv.Close()
 	dir := t.TempDir()
-	u := &Updater{URL: srv.URL + "/delegated-apnic-latest", Dest: filepath.Join(dir, "etc/cn_ip.txt"), StateFile: filepath.Join(dir, "run/cnip.json")}
+	u := &Updater{URL: srv.URL + "/delegated-apnic-latest", Client: srv.Client(), Dest: filepath.Join(dir, "etc/cn_ip.txt"), StateFile: filepath.Join(dir, "run/cnip.json")}
 	ctx := context.Background()
 
 	l, st, err := u.Update(ctx)
