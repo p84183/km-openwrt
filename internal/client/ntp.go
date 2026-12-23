@@ -74,10 +74,13 @@ func ntpBypassUp(fw firewall, rb *netcfg.RouteBatch, wan netcfg.Route, tunDev st
 	return nil
 }
 
-// ntpBypassDown removes everything ntpBypassUp added; safe to call anytime.
-func ntpBypassDown(fw firewall) {
-	fw.ntpRemove()
+// ntpBypassDown removes everything ntpBypassUp added; safe to call
+// anytime. The policy rule/route removal is best effort (they may not
+// exist); a firewall removal failure is returned.
+func ntpBypassDown(fw firewall) error {
+	err := fw.ntpRemove()
 	ntpRouteDown()
+	return err
 }
 
 // ntpRouteDown removes the policy rule and the route of the bypass.

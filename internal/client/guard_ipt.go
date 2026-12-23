@@ -544,14 +544,18 @@ func (f *iptFirewall) guardApply(o guardOptions) error {
 	return nil
 }
 
-func (f *iptFirewall) guardRemove() {
+func (f *iptFirewall) guardRemove() error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	prev := f.guard
 	f.guard = iptPlan{}
-	if err := f.sync(guardOwned); err != nil {
-		log.Printf("iptables: %v", err)
+	err := f.sync(guardOwned)
+	if err != nil {
+		f.guard = prev // still loaded, as far as anyone can tell
+		return err
 	}
 	f.dropSet()
+	return nil
 }
 
 func (f *iptFirewall) ntpApply(wanDev, tunDev string) error {
@@ -565,13 +569,16 @@ func (f *iptFirewall) ntpApply(wanDev, tunDev string) error {
 	return nil
 }
 
-func (f *iptFirewall) ntpRemove() {
+func (f *iptFirewall) ntpRemove() error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	prev := f.ntp
 	f.ntp = iptPlan{}
 	if err := f.sync(ntpOwned); err != nil {
-		log.Printf("iptables: %v", err)
+		f.ntp = prev
+		return err
 	}
+	return nil
 }
 
 func (f *iptFirewall) plan() iptPlan { return f.guard.merge(f.ntp) }
@@ -713,22 +720,12 @@ func (c *Client) RestoreFirewall() {
 	}
 }
 
-// restoreGuardError shows the guard's own state again once fwWatch has
-// put the rules back.
-func (c *Client) restoreGuardError() {
-	c.guardMu.Lock()
-	msg := c.guardErr
-	c.guardMu.Unlock()
-	c.status.update(func(s *Status) { s.GuardError = msg })
-}
-
-// fwWatch keeps the iptables rules in place for the whole run, and retries
-// a guard that failed to load (both backends) once a minute.
+// fwWatch keeps the guard rules in place for the whole run (both backends:
+// fw3/fw4 reloads and manual deletes take them away), retries a guard that
+// failed to load once a minute, and retries the DNS pointing every tick.
 func (c *Client) fwWatch(ctx context.Context) {
-	f, isIpt := c.firewall().(*iptFirewall)
 	t := time.NewTicker(fwWatchEvery)
 	defer t.Stop()
-	lastErr := ""
 	for tick := 1; ; tick++ {
 		why := "check"
 		select {
@@ -741,38 +738,83 @@ func (c *Client) fwWatch(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		if tick%guardRetryTicks == 0 || why != "check" {
-			c.retryGuard()
+		c.fwTick(why, tick%guardRetryTicks == 0 || why != "check")
+	}
+}
+
+// fwTick is one fwWatch round, in one flock section so it cannot fight a
+// newer kmvpn's takeover or this one's exit. Failures are state, not
+// just a status write: ensureErr / otherErr / lockErr / claimErr are
+// part of the red text until they really clear, so no other status
+// update can overwrite them away (guardErrorTextLocked).
+func (c *Client) fwTick(why string, retry bool) {
+	unlock, _ := c.lockGuard()
+	defer unlock()
+	if c.stopped.Load() {
+		return
+	}
+	if errText(&c.claimErr) != "" {
+		if pid, alive := c.ownerAlive(); alive && int64(pid) != c.prevOwner.Load() {
+			// a newer kmvpn claimed while this one's claim kept
+			// failing: yield instead of stealing ownership back
+			// (its guard and status are the current ones). Clearing
+			// claimErr lets init/cycle exit as superseded.
+			log.Printf("a newer kmvpn (pid %d) took over while the owner claim was failing; yielding", pid)
+			c.claimErr.Store("")
+			c.tookOver.Store(true) // stop writing the status it owns
+			return
 		}
-		if !isIpt {
-			continue
-		}
-		fixed, err := f.ensure()
-		switch {
-		case err != nil:
-			// once per kind of failure, not every 10 s
-			if msg := err.Error(); msg != lastErr {
-				log.Printf("iptables: rules were missing (%s), restoring failed: %v", why, err)
-				lastErr = msg
-				c.status.update(func(s *Status) { s.GuardError = "rules removed by the firewall and not restored: " + msg })
-			}
-		case fixed:
-			if lastErr != "" {
-				log.Printf("iptables: rules restored after the earlier failure (%s)", why)
-			} else {
-				log.Printf("iptables: rules were missing (%s), restored", why)
-			}
-			if lastErr != "" {
-				c.restoreGuardError()
-			}
-			lastErr = ""
-			c.flushAccel("firewall rules restored")
-		default:
-			if lastErr != "" {
-				log.Printf("iptables: rules in place again")
-				c.restoreGuardError()
-				lastErr = ""
-			}
+		if err := c.claimOwner(); err == nil {
+			// the takeover is only now really ours: the old owner
+			// or cleanup may have moved dnsmasq meanwhile
+			c.dnsMu.Lock()
+			c.dnsKnown = false
+			c.dnsMu.Unlock()
+			c.dnsPinned.Store(false)
 		}
 	}
+	if !c.isOwner() && errText(&c.claimErr) == "" {
+		c.publishGuardError()
+		return
+	}
+	// A claim that still fails falls through: this kmvpn armed the guard
+	// in takeOver and the previous owner is dead or on its way out, so
+	// ensure / DNS reconcile keep the block in place while claimErr
+	// stays red and the shutdown marker stays held.
+	c.guardMu.Lock()
+	if retry {
+		c.retryGuardLocked()
+	}
+	c.reconcilePinLocked()
+	c.guardMu.Unlock()
+
+	fixed, err := c.firewall().ensure()
+	c.guardMu.Lock()
+	switch {
+	case err != nil:
+		msg := "rules removed by the firewall and not restored: " + err.Error()
+		if msg != c.ensureErr { // once per kind of failure, not every 10 s
+			log.Printf("%s: rules were missing (%s), restoring failed: %v", c.firewall().name(), why, err)
+			c.ensureErr = msg
+		}
+	case fixed:
+		if c.ensureErr != "" {
+			log.Printf("%s: rules restored after the earlier failure (%s)", c.firewall().name(), why)
+		} else {
+			log.Printf("%s: rules were missing (%s), restored", c.firewall().name(), why)
+		}
+		c.ensureErr = ""
+	default:
+		if c.ensureErr != "" {
+			log.Printf("%s: rules in place again", c.firewall().name())
+			c.ensureErr = ""
+		}
+	}
+	c.publishGuardErrorLocked()
+	c.maybeReleaseHoldLocked()
+	c.guardMu.Unlock()
+	if fixed {
+		c.flushAccel("firewall rules restored")
+	}
+	c.retryOtherFirewall()
 }

@@ -67,6 +67,9 @@ func (c *Client) ReloadCN() {
 // forwarder gets the new list, and in smart mode the tunnel routes are
 // changed by the difference.
 func (c *Client) applyCN(l *cnip.List) {
+	if c.stopped.Load() {
+		return // shutdown already removed the guard; do not arm it again
+	}
 	c.cnMu.Lock()
 	defer c.cnMu.Unlock()
 	old := c.cn
@@ -74,8 +77,9 @@ func (c *Client) applyCN(l *cnip.List) {
 		return // switched to global mode while downloading
 	}
 	c.cn = l
-	if c.dns != nil {
-		c.dns.SetCN(l)
+	c.cnReady.Store(true)
+	if p := c.dns.Load(); p != nil {
+		p.SetCN(l)
 	}
 	c.updateGuardCN(l)
 	if c.cfg.Mode != "smart" {

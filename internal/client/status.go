@@ -2,10 +2,12 @@ package client
 
 import (
 	"encoding/json"
+	"log"
 	"os"
 	"path/filepath"
 	"runtime"
 	"runtime/metrics"
+	"strconv"
 	"sync"
 	"time"
 )
@@ -53,6 +55,7 @@ type Status struct {
 
 	FWBackend  string `json:"fw_backend,omitempty"`  // nft or iptables (firewall.go)
 	GuardError string `json:"guard_error,omitempty"` // why the guard is not installed
+	DNSError   string `json:"dns_error,omitempty"`   // DNS forwarder / dnsmasq pin not in place
 	NTPError   string `json:"ntp_error,omitempty"`   // why the NTP bypass is not installed
 	AccelError string `json:"accel_error,omitempty"` // hardware acceleration not flushed / stopped (accel.go)
 	AccelOff   bool   `json:"accel_off,omitempty"`   // hardware acceleration stopped by kmvpn
@@ -70,28 +73,72 @@ func heapKB() uint64 {
 }
 
 type statusWriter struct {
-	mu   sync.Mutex
-	path string
-	s    Status
+	mu      sync.Mutex
+	path    string
+	s       Status
+	allow   func() bool // false once a newer kmvpn owns the status file
+	lastErr string      // last write failure logged (not every counter sync)
 }
 
 func newStatusWriter(dir string) *statusWriter {
 	_ = os.MkdirAll(dir, 0o755)
-	return &statusWriter{path: filepath.Join(dir, "status.json")}
+	w := &statusWriter{path: filepath.Join(dir, "status.json")}
+	// keep what a previous kmvpn published: cleanup updates the stopped
+	// status (clearing or setting the red text) without wiping the rest;
+	// Run resets it when a daemon starts
+	if b, err := os.ReadFile(w.path); err == nil {
+		_ = json.Unmarshal(b, &w.s)
+	}
+	return w
 }
 
-func (w *statusWriter) update(f func(*Status)) {
+// update writes the status and reports whether it really landed: a
+// caller that dedups on "already shown" (guardErrShown) must not mark
+// text as published when the write failed or a newer kmvpn owns the
+// file, or the red text would never come back once the disk recovers.
+// The change is applied to a copy and committed to w.s only once it
+// landed, so a failed write cannot leave w.s holding text the dedup
+// believes was never shown (or the reverse), for an unrelated later
+// update to publish.
+func (w *statusWriter) update(f func(*Status)) bool {
+	if w == nil {
+		return false
+	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	f(&w.s)
-	w.s.Updated = time.Now().Unix()
-	w.s.Goroutines = runtime.NumGoroutine()
-	w.s.HeapKB = heapKB()
-	b, _ := json.MarshalIndent(w.s, "", "  ")
-	tmp := w.path + ".tmp"
-	if os.WriteFile(tmp, b, 0o644) == nil {
-		_ = os.Rename(tmp, w.path)
+	if w.allow != nil && !w.allow() {
+		return false // a newer kmvpn writes the status now
 	}
+	s := w.s
+	f(&s)
+	s.Updated = time.Now().Unix()
+	s.Goroutines = runtime.NumGoroutine()
+	s.HeapKB = heapKB()
+	b, _ := json.MarshalIndent(s, "", "  ")
+	// the tmp name carries the pid: the old and new kmvpn of a restart
+	// must not write the same tmp file, and allow is checked again
+	// right before the rename, so a claim that lands while this update
+	// is being written still wins
+	tmp := w.path + ".tmp." + strconv.Itoa(os.Getpid())
+	err := os.WriteFile(tmp, b, 0o644)
+	if err == nil && w.allow != nil && !w.allow() {
+		_ = os.Remove(tmp)
+		return false
+	}
+	if err == nil {
+		err = os.Rename(tmp, w.path)
+	}
+	if err != nil {
+		_ = os.Remove(tmp)
+		if msg := err.Error(); msg != w.lastErr {
+			w.lastErr = msg
+			log.Printf("status not written: %v", err)
+		}
+		return false
+	}
+	w.s = s
+	w.lastErr = ""
+	return true
 }
 
 func ReadStatus(dir string) ([]byte, error) {

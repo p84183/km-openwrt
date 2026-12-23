@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -67,5 +68,93 @@ func TestSyncCountersWritesOnlyOnChange(t *testing.T) {
 	}
 	if fi.ModTime().Equal(old) {
 		t.Errorf("status.json not rewritten after counter change")
+	}
+}
+
+// A claim landing while an update is being written wins: allow is
+// checked again right before the rename, and no tmp file is left.
+func TestStatusWriterAllowRecheck(t *testing.T) {
+	dir := t.TempDir()
+	w := newStatusWriter(dir)
+	calls := 0
+	w.allow = func() bool { calls++; return calls == 1 } // claimed mid-write
+	if w.update(func(s *Status) { s.State = StateConnected }) {
+		t.Fatal("superseded status update reported as written")
+	}
+	if _, err := ReadStatus(dir); err == nil {
+		t.Fatal("superseded status update was renamed into place")
+	}
+	if tmp, _ := filepath.Glob(filepath.Join(dir, "status.json.tmp.*")); len(tmp) != 0 {
+		t.Fatalf("tmp files left behind: %v", tmp)
+	}
+	w.allow = func() bool { return false }
+	if w.update(func(s *Status) { s.State = StateConnected }) {
+		t.Fatal("status update with allow=false reported as written")
+	}
+	w.allow = func() bool { return true }
+	blocker := filepath.Join(dir, "status.json.tmp."+strconv.Itoa(os.Getpid()))
+	if err := os.Mkdir(blocker, 0o755); err != nil { // the write itself fails
+		t.Fatal(err)
+	}
+	if w.update(func(s *Status) { s.State = StateConnected }) {
+		t.Fatal("failed status write reported as written")
+	}
+	_ = os.Remove(blocker)
+	if !w.update(func(s *Status) { s.State = StateConnected }) {
+		t.Fatal("status update not reported as written")
+	}
+	if _, err := ReadStatus(dir); err != nil {
+		t.Fatal(err)
+	}
+	if tmp, _ := filepath.Glob(filepath.Join(dir, "status.json.tmp.*")); len(tmp) != 0 {
+		t.Fatalf("tmp files left behind: %v", tmp)
+	}
+}
+
+// A failed status write must not pollute the in-memory status: when
+// the red text returns to the guardErrShown value, the publish dedups
+// and writes nothing, so an unrelated later update would otherwise
+// publish the failed write's text -- clearing red text that is back
+// (disappear), or reviving red text that is gone, deduped forever.
+func TestGuardErrorWriteFailureDoesNotPollute(t *testing.T) {
+	dir := t.TempDir()
+	c := &Client{status: newStatusWriter(dir)}
+	blocker := filepath.Join(dir, "status.json.tmp."+strconv.Itoa(os.Getpid()))
+	setErr := func(msg string) {
+		c.guardMu.Lock()
+		c.ensureErr = msg
+		c.guardMu.Unlock()
+		c.publishGuardError()
+	}
+	unrelated := func() { // a counters/cycle update that lands
+		if !c.status.update(func(s *Status) { s.RxBytes++ }) {
+			t.Fatal("unrelated status update not written")
+		}
+	}
+
+	// revive: publishing A fails, A clears (deduped, nothing written),
+	// an unrelated update must not bring A back
+	_ = os.Mkdir(blocker, 0o755)
+	setErr("ensure failed for test")
+	setErr("")
+	_ = os.Remove(blocker)
+	unrelated()
+	if st := statusOf(t, dir); st.GuardError != "" {
+		t.Fatalf("cleared red text revived by an unrelated update: %+v", st)
+	}
+
+	// disappear: A is published, clearing it fails to write, A comes
+	// back (deduped), an unrelated update must not clear it
+	setErr("ensure failed for test")
+	if st := statusOf(t, dir); st.GuardError != "ensure failed for test" {
+		t.Fatalf("red text not published: %+v", st)
+	}
+	_ = os.Mkdir(blocker, 0o755)
+	setErr("")
+	setErr("ensure failed for test")
+	_ = os.Remove(blocker)
+	unrelated()
+	if st := statusOf(t, dir); st.GuardError != "ensure failed for test" {
+		t.Fatalf("red text cleared by an unrelated update after a failed clear: %+v", st)
 	}
 }

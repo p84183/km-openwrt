@@ -38,7 +38,7 @@ func usage() {
                                   只套用／移除上面那些規則，不連 VPN（測試用；kmvpn 執行中不要用）；
                                   -ntp-wan 一併載入 NTP 直連的規則（不含 policy route）
   kmvpn fw-restore [-c config.json]
-                                  請執行中的 kmvpn 補回 iptables 規則（fw3 重建防火牆後由 include 呼叫）
+                                  請執行中的 kmvpn 補回防火牆規則（fw3 重建防火牆後由 include 呼叫）
   kmvpn cleanup [-c config.json]  清除 kmvpn 留下的防火牆規則與 DNS 設定（停止服務時自動執行）
   kmvpn feed version [-url URL]   顯示更新來源（feed）上的版本
   kmvpn feed sync -path apk/<arch> -dir DIR [-url URL]
@@ -93,31 +93,12 @@ func main() {
 		// mode did (init script).
 		hup := make(chan os.Signal, 1)
 		signal.Notify(hup, syscall.SIGHUP)
-		// SIGUSR1 (kmvpn fw-restore): fw3 rebuilt the firewall
+		// SIGUSR1 (kmvpn fw-restore): the firewall was rebuilt
 		usr1 := make(chan os.Signal, 1)
 		signal.Notify(usr1, syscall.SIGUSR1)
-		cfg := mustConfig(*cfgPath)
 		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 		defer stop()
-		mode := cfg.Mode
-		if cfg.ChosenMode != mode {
-			mode = fmt.Sprintf("%s (%s only splits on mainland lines)", mode, cfg.ChosenMode)
-		}
-		log.Printf("kmvpn %s starting, account=%d mode=%s protocol=%s", version, cfg.Account, mode, cfg.Protocol)
-		c := client.New(cfg)
-		go func() {
-			for range hup {
-				c.ReloadCN()
-				c.ReloadMode(ctx, *cfgPath)
-			}
-		}()
-		go func() {
-			for range usr1 {
-				c.RestoreFirewall()
-			}
-		}()
-		_ = c.Run(ctx)
-		log.Printf("kmvpn stopped")
+		os.Exit(runDaemon(ctx, *cfgPath, hup, usr1))
 	case "lines":
 		// like the app: fetch the newest list and keep it as a cache that
 		// survives reboots; LuCI shows the cache (or the built-in list) first
@@ -201,7 +182,10 @@ func main() {
 			log.Printf("cleanup: %v (using defaults)", err)
 			cfg = client.DefaultConfig()
 		}
-		client.Cleanup(cfg)
+		if err := client.Cleanup(cfg); err != nil {
+			log.Printf("%v", err)
+			os.Exit(1)
+		}
 	case "cnip":
 		cnipCmd(sub, client.LoadConfigLoose(*cfgPath))
 	case "version":
@@ -212,13 +196,43 @@ func main() {
 	}
 }
 
-func mustConfig(path string) *client.Config {
-	cfg, err := client.LoadConfig(path)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "設定錯誤: %v\n", err)
-		os.Exit(1)
+// runDaemon is "kmvpn run". A config that does not load or validate does
+// not exit into a procd respawn loop with the LAN direct: the client arms
+// the guard from the loose config, shows the error and waits for a restart
+// with fixed settings. A Run error exits non-zero; the guard stays in
+// place for the respawn (see Client.Run).
+func runDaemon(ctx context.Context, cfgPath string, hup, usr1 chan os.Signal) int {
+	cfg, err := client.LoadConfig(cfgPath)
+	if cfg == nil {
+		cfg = client.LoadConfigLoose(cfgPath)
 	}
-	return cfg
+	mode := cfg.Mode
+	if cfg.ChosenMode != mode {
+		mode = fmt.Sprintf("%s (%s only splits on mainland lines)", mode, cfg.ChosenMode)
+	}
+	log.Printf("kmvpn %s starting, account=%d mode=%s protocol=%s", version, cfg.Account, mode, cfg.Protocol)
+	c := client.New(cfg)
+	if err != nil {
+		log.Printf("設定錯誤: %v", err)
+		c.SetConfigError(err)
+	}
+	go func() {
+		for range hup {
+			c.ReloadCN()
+			c.ReloadMode(ctx, cfgPath)
+		}
+	}()
+	go func() {
+		for range usr1 {
+			c.RestoreFirewall()
+		}
+	}()
+	if err := c.Run(ctx); err != nil {
+		log.Printf("kmvpn stopped with error: %v", err)
+		return 1
+	}
+	log.Printf("kmvpn stopped")
+	return 0
 }
 
 func feedCmd(args []string) {
