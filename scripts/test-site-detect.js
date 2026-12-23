@@ -1,0 +1,42 @@
+// Regression tests for the platform detection in site/index.html.
+// detect() is lifted out of the page so no browser is needed:
+//   node scripts/test-site-detect.js
+'use strict';
+const fs = require('fs');
+const assert = require('assert');
+const src = fs.readFileSync(__dirname + '/../site/index.html', 'utf8');
+const m = src.match(/function detect\([\s\S]*?\n  \}\n/);
+assert(m, 'detect not found');
+const detect = eval(m[0] + ';detect');
+
+// [platform, arch, bitness, ua, expected]
+const cases = [
+	// Windows: userAgentData, UA fallback, and ARM64 (no such build)
+	['Windows', 'x86', '64', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)', 'windows-amd64'],
+	['Windows', 'x86', '32', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)', null],
+	['Windows', 'x86', '', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)', 'windows-amd64'],
+	['Windows', 'arm', '64', 'Mozilla/5.0 (Windows NT 10.0; Win64; ARM64)', null],
+	['', '', '', 'Mozilla/5.0 (Windows NT 10.0; Win64; ARM64; rv:128.0) Gecko/20100101 Firefox/128.0', null],
+	['', '', '', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0', 'windows-amd64'],
+	['', '', '', 'Mozilla/5.0 (Windows NT 10.0; WOW64) AppleWebKit/537.36 Chrome/126.0', 'windows-amd64'],
+	['', '', '', 'Mozilla/5.0 (Windows NT 10.0) AppleWebKit/537.36 Chrome/126.0', null],
+	// macOS: arch from userAgentData only, never guessed from the frozen UA
+	['macOS', 'arm', '64', 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', 'darwin-arm64'],
+	['macOS', 'x86', '64', 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', 'darwin-amd64'],
+	['', '', '', 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Safari/605.1.15', 'mac'],
+	['', '', '', 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15', null],
+	['', '', '', 'Mozilla/5.0 (iPad; CPU OS 17_0 like Mac OS X) AppleWebKit/605.1.15', null],
+	// Linux / others
+	['Linux', 'x86', '64', 'Mozilla/5.0 (X11; Linux x86_64)', 'linux-amd64'],
+	['Linux', 'x86', '', 'Mozilla/5.0 (X11; Linux x86_64)', 'linux-amd64'],
+	['Linux', 'arm', '64', 'Mozilla/5.0 (X11; Linux aarch64)', 'linux-arm64'],
+	['Linux', 'arm', '', 'Mozilla/5.0 (X11; Linux aarch64)', 'linux-arm64'],
+	['Linux', 'arm', '32', 'Mozilla/5.0 (X11; Linux armv7l)', null],
+	['', '', '', 'Mozilla/5.0 (X11; Linux i686) AppleWebKit/537.36 Chrome/126.0', null],
+	['', '', '', 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Chrome/126.0', null],
+	['', '', '', 'Mozilla/5.0 (X11; CrOS x86_64 14541.0.0) AppleWebKit/537.36 Chrome/126.0', null],
+];
+for (const [platform, arch, bitness, ua, want] of cases)
+	assert.strictEqual(detect(platform, arch, bitness, ua), want,
+		JSON.stringify([platform, arch, bitness, ua]));
+console.log(`detect: ${cases.length} cases ok`);

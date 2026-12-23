@@ -1,0 +1,3 @@
+# installer 二進位檔由部署流程放入，不進版控（見 ../../docs/SITE.md）
+*
+!.gitignore
