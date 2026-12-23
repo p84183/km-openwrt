@@ -15,22 +15,17 @@
    - 12-18（每 5 分鐘擋 30 秒）：59 次全部自己連回，香港 0–8 秒，深圳 8–18 秒（中位數 9 秒）。記錄程式 14:48 停止，原因不明。
 3. [ ] **伺服器要求換線**：用真實帳號觸發 `SHOULD_CHANGE_SERVER`，確認會換到別台。
 4. [ ] **指定線路實測**：LuCI 選一台指定線路，確認只連那台、訊號格正確；國家線路行為不變。依國家分組的選單（12-22）要在 Bootstrap 和實際用的主題各看一次：展開時線路縮排、收起時顯示「國家 線路名」。
-5. [ ] **OpenWrt 19.07 實測**（MBE70，D4g、D4h）：nft 規則在這台核心載不進去，0.3.8 起自動改用 iptables（0.3.7 以前防護都沒生效）。12-23 已確認（唯讀）：0.3.8 後端是 iptables，kill switch、NTP 直連規則載入成功，`kmvpn_cn` 8795 筆。還沒確認：實際斷線擋住、強制區網 DNS 與擋 IPv6（這台目前沒開／不是全域模式）、fw3 reload、NTP 計數、硬體加速。在 MBE70 上依序確認（結果貼回來）：
-   - 後端：`logread | grep -e firewall: -e guard -e "hardware acceleration"`，要看到 `firewall: iptables (nftables probe failed ...)`、`guard (iptables): kill switch on ...`；LuCI 狀態表有「防火牆後端：iptables + ipset」、沒有紅字。
-   - 規則：`iptables -S FORWARD | head -3`（第一條是 `-i br-lan -j kmvpn_guard`）、`iptables -t nat -S | grep kmvpn`、`ip6tables -S FORWARD | head -2`、`iptables -t mangle -S | grep kmvpn`；`ipset list kmvpn_cn | head -8`（智能模式，Number of entries 約 8800）。
-   - 斷線擋住：連線中把 VPN 伺服器擋掉（或 `kill -STOP $(pidof kmvpn)`，記得 `kill -CONT`），區網電腦開國外網站要立刻失敗，不會改走原本的網路。
-   - fw3 reload：`iptables -S FORWARD | head -3; fw3 reload; iptables -S FORWARD | head -3; sleep 11; iptables -S FORWARD | head -3`（`-t nat -S PREROUTING`、`-t mangle -S PREROUTING`、`-t mangle -S OUTPUT`、`-t nat -S POSTROUTING` 也各看一次）。kmvpn 的 jump 要排在第一條（`-P` 那行之後），不能只是還在。第二次就在最前面表示 include 生效；第三次才在最前面表示靠 10 秒檢查，`logread | grep "rules were missing"`。
-   - NTP 直連：連線中 `logread | grep "ntp bypass"`；`iptables -t mangle -S kmvpn_ntp_mark | tail -1` 的計數在校時後會增加（`iptables -t mangle -L kmvpn_ntp_mark -v -n`）；路由器 `ntpd -q -p pool.ntp.org` 能校時；區網電腦校時（Windows：`w32tm /resync`）成功。
-   - ipset 載入時間：智能模式下 `logread` 看 `guard (iptables)` 和前一行的時間差；`kmvpn cnip update` 後看更新時有沒有斷線。
-   - mark 有沒有撞：`iptables-save -t mangle | grep -i mark; ip rule`，除了 kmvpn 的 0x10000000/0x10000000 以外，不要有別的規則用到 0x10000000 這個 bit。
-   - 硬體加速：`logread | grep "hardware acceleration"` 要看到 flushed。先停 kmvpn，在區網電腦開一個大檔下載（國外網站），再用全域模式啟動 kmvpn：下載應該斷掉或卡住後從 VPN 重新開始；如果繼續全速跑完，就是加速的連線漏出去了，請貼 `cat /sys/kernel/debug/ecm/ecm_db/connection_count_simple` 和 log。
+5. [ ] **OpenWrt 19.07 實測剩餘項目**（MBE70，D4g、D4h）：0.3.8（iptables 後端）12-23 已通過：kill switch 斷線時擋住（智能、全域）、fw3 reload 後規則仍在、強制區網 DNS、全域擋 IPv6（模擬 IPv6 位址與路由）。還沒確認：
+   - 硬體加速：`logread | grep "hardware acceleration"` 要看到 flushed。先停 kmvpn，區網電腦開一個大檔下載（國外網站），再用全域模式啟動 kmvpn：下載應斷掉或卡住後改走 VPN；繼續全速跑完就是加速的連線漏出去，貼 `cat /sys/kernel/debug/ecm/ecm_db/connection_count_simple` 和 log。
+   - NTP 直連：`iptables -t mangle -L kmvpn_ntp_mark -v -n` 計數在校時後增加；路由器 `ntpd -q -p pool.ntp.org`、區網電腦（`w32tm /resync`）都能校時。
+   - ipset 載入時間：智能模式 `logread` 看 `guard (iptables)` 和前一行的時間差；`kmvpn cnip update` 時有沒有斷線。
+   - mark 有沒有撞：`iptables-save -t mangle | grep -i mark; ip rule`，除了 kmvpn 的 0x10000000 以外沒有別的規則用這個 bit。
 6. [ ] **查清楚 UDP 測速逾時**：MBE70 0.3.7 在 12-22 17:18 到 12-23 09:50 重連 41 次（19:00–23:00 最密，每次約 1 秒恢復），原因全是 `[udp 47.86.31.43:35678] 伺服器無回應（測速逾時）`。要分清楚是伺服器／線路真的沒回應，還是 kmvpn 的判定太敏感。kmvpn：10 秒沒收到伺服器封包送一次測速，3 秒沒回就重連；Android（peng-ev 上的 Kotlin 原始碼）：socket 讀取 10 秒逾時送一次測速，2 秒沒回就關掉重連，所以 kmvpn 比 App 寬鬆。iOS 未比對。
-7. [x] ~~**nft 檢查失敗不要洗 log**：iptables 機器（MBE70）每次啟動先跑 nft 檢查，log 留一串 nft 錯誤才改用 iptables，功能正常但看起來像故障。改成一行摘要。~~ 已由 PR 35 修好（12-23）。
-8. [ ] **MIPS 實測**：`mips`／`mipsel` 只有編譯過，沒在真機上跑（記憶體、效能）。
-9. [ ] **自訂分流規則**：LuCI 指定網域／IP 一定走 VPN 或一定直連。
-10. [ ] 確定目標機型；有低階機（≤16MB flash / ≤64MB RAM）需求時評估改 C 或 UPX 壓縮。
-11. [ ] OpenWrt SDK 用的 `Makefile`（golang-package.mk），進正式 feed、對應精確 Architecture（優先度低）。
-12. [ ] **路由衝突**：加路由用 replace，會蓋掉其他 VPN 的同網段路由（如 `0.0.0.0/1`），且不會還原。要與其他 VPN 並存時再處理。
+7. [ ] **MIPS 實測**：`mips`／`mipsel` 只有編譯過，沒在真機上跑（記憶體、效能）。
+8. [ ] **自訂分流規則**：LuCI 指定網域／IP 一定走 VPN 或一定直連。
+9. [ ] 確定目標機型；有低階機（≤16MB flash / ≤64MB RAM）需求時評估改 C 或 UPX 壓縮。
+10. [ ] OpenWrt SDK 用的 `Makefile`（golang-package.mk），進正式 feed、對應精確 Architecture（優先度低）。
+11. [ ] **路由衝突**：加路由用 replace，會蓋掉其他 VPN 的同網段路由（如 `0.0.0.0/1`），且不會還原。要與其他 VPN 並存時再處理。
 
 ## 不做
 
