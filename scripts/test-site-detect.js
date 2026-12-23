@@ -43,9 +43,9 @@ for (const [platform, arch, bitness, ua, want] of cases)
 // stable, no token); the static list and the detect button share it.
 const base = 'https://raw.githubusercontent.com/p84183/km-openwrt-feed/main/installer/';
 assert(src.includes(`var BASE = '${base}';`), 'detect BASE');
-for (const f of ['kmvpn-installer-windows-amd64.exe', 'kmvpn-installer-darwin-arm64',
-	'kmvpn-installer-darwin-amd64', 'kmvpn-installer-linux-amd64',
-	'kmvpn-installer-linux-arm64'])
+for (const f of ['kmvpn-installer-windows-amd64.exe.zip', 'kmvpn-installer-darwin-arm64.zip',
+	'kmvpn-installer-darwin-amd64.zip', 'kmvpn-installer-linux-amd64.zip',
+	'kmvpn-installer-linux-arm64.zip'])
 	assert(src.includes(`href="${base}${f}"`), f);
 assert(!src.includes('/downloads/'), 'stale /downloads link');
 console.log(`detect: ${cases.length} cases ok`);

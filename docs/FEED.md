@@ -28,8 +28,9 @@ apk/<架構>/packages.adb           apk 索引（已簽章）
 apk/<架構>/kmvpn-*.apk、luci-app-kmvpn-*.apk、files.txt
 ipk/<架構>/Packages(.gz/.sig)     opkg 索引（已簽章）
 ipk/<架構>/kmvpn_*.ipk、luci-app-kmvpn_*.ipk、files.txt
-installer/kmvpn-installer-*      電腦端安裝器五平台（只有 stable 發佈時更新，
-                                 下載頁連這裡；test 發佈不覆寫）
+installer/kmvpn-installer-*.zip  電腦端安裝器五平台 zip（內含執行檔、保留
+                                 0755；只有 stable 發佈時更新，下載頁連
+                                 這裡；test 發佈不覆寫）
 test/…                           test channel，結構同上
 ```
 

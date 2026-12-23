@@ -1,7 +1,8 @@
 #!/bin/sh
 # publish-feed.sh channel handling, against a local bare repository:
 # publishing test keeps stable and vice versa, a stable publish puts
-# the five installers in installer/ and a test publish never touches
+# the five installers in installer/ as zips keeping mode 0755, and a
+# test publish never touches
 # them, the repository stays a single orphan commit, an older version
 # never overwrites a channel, a lease rejection retries, and a bad
 # channel / unsigned feed / stable without all installers is refused.
@@ -29,6 +30,18 @@ mkfeed() { # version marker (mkfeed.sh rebuilds dist/feed from scratch)
 }
 publish() { CHANNEL=$1 sh scripts/publish-feed.sh >/dev/null; }
 show() { git --git-dir="$work/feed.git" show "main:$1" 2>/dev/null; }
+# installer zips: print the single entry's content, checking its name
+# and that the entry mode is 0755 (the point of zipping at all)
+showzip() { # binary name
+	git --git-dir="$work/feed.git" show "main:installer/$1.zip" |
+	python3 -c 'import io, sys, zipfile
+z = zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read()))
+(name,) = z.namelist()
+assert name == sys.argv[1], name
+mode = z.getinfo(name).external_attr >> 16 & 0o777
+assert mode == 0o755, oct(mode)
+sys.stdout.write(z.read(name).decode())' "$1"
+}
 fail() { echo "FAIL $1"; exit 1; }
 
 # first publish ever: stable into an empty repository
@@ -36,9 +49,11 @@ mkfeed 0.3.9 stable1
 publish stable
 [ "$(show VERSION)" = 0.3.9 ] || fail "stable VERSION"
 for f in $installers; do
-	[ "$(show "installer/$f")" = stable1 ] || fail "installer/$f not published"
+	[ "$(showzip "$f")" = stable1 ] || fail "installer/$f not published"
 done
 show test/VERSION >/dev/null && fail "test channel appeared" || true
+show installer/kmvpn-installer-linux-amd64 >/dev/null &&
+	fail "bare installer published alongside the zip" || true
 echo "ok   first stable publish"
 
 # test publish keeps stable
@@ -48,7 +63,7 @@ publish test
 [ "$(show test/VERSION)" = 0.3.9-5-gabc1234 ] || fail "test VERSION"
 [ "$(show test/kmvpn-0.3.9-5-gabc1234.txt)" = test1 ] || fail "test files"
 [ "$(show kmvpn-0.3.9.txt)" = stable1 ] || fail "stable files lost"
-[ "$(show installer/kmvpn-installer-linux-amd64)" = stable1 ] ||
+[ "$(showzip kmvpn-installer-linux-amd64)" = stable1 ] ||
 	fail "test publish overwrote the stable installer"
 echo "ok   test publish keeps stable"
 
@@ -58,7 +73,7 @@ publish stable
 [ "$(show VERSION)" = 0.4.0 ] || fail "stable VERSION not replaced"
 [ "$(show test/VERSION)" = 0.3.9-5-gabc1234 ] || fail "test lost on stable publish"
 show kmvpn-0.3.9.txt >/dev/null && fail "old stable file kept" || true
-[ "$(show installer/kmvpn-installer-windows-amd64.exe)" = stable2 ] ||
+[ "$(showzip kmvpn-installer-windows-amd64.exe)" = stable2 ] ||
 	fail "stable publish did not replace the installer"
 show README.md | grep -q "stable" && show README.md | grep -q "0.3.9-5-gabc1234" ||
 	fail "README does not name both channels"
@@ -114,7 +129,7 @@ RACE=1 PATH="$work/bin:$PATH" CHANNEL=test sh scripts/publish-feed.sh >/dev/null
 [ -e "$work/raced" ] || fail "race never happened"
 [ "$(show VERSION)" = 0.4.1 ] || fail "retry clobbered the winning stable"
 [ "$(show test/VERSION)" = 0.3.9-9-gabc1234 ] || fail "retry did not publish test"
-[ "$(show installer/kmvpn-installer-darwin-arm64)" = stable3 ] ||
+[ "$(showzip kmvpn-installer-darwin-arm64)" = stable3 ] ||
 	fail "retry lost the winning stable installer"
 [ "$(git --git-dir="$work/feed.git" rev-list --count main)" = 1 ] ||
 	fail "feed history grew after retry"
@@ -127,7 +142,7 @@ rm dist/kmvpn-installer-linux-arm64
 CHANNEL=stable sh scripts/publish-feed.sh 2>/dev/null &&
 	fail "stable without all installers published" || true
 [ "$(show VERSION)" = 0.4.1 ] || fail "refused stable still published"
-[ "$(show installer/kmvpn-installer-linux-arm64)" = stable3 ] ||
+[ "$(showzip kmvpn-installer-linux-arm64)" = stable3 ] ||
 	fail "refused stable dropped an installer"
 echo "ok   stable without all five installers refused"
 

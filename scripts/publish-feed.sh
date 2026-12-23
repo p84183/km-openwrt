@@ -3,8 +3,10 @@
 # repository: CHANNEL=stable (default) is the repository root, tag
 # builds; CHANNEL=test is the test/ subdirectory, main builds (see
 # docs/FEED.md). A stable publish also puts the five PC installers
-# from dist/ in installer/ at the root, where the download page
-# links them; a test publish carries installer/ over untouched, so
+# from dist/ in installer/ at the root as .zip files (a bare
+# extensionless binary loses its execute bit on download and macOS
+# opens it as text; the zip entry keeps 0755), where the download
+# page links them; a test publish carries installer/ over untouched, so
 # the page always gets the latest stable installer. The other
 # channel is carried over from the current feed, and the push is a
 # single orphan commit that replaces everything, so the repository
@@ -115,7 +117,18 @@ while :; do
 	else
 		cp -a "$feed"/. "$tmp/tree/"
 		mkdir -p "$tmp/tree/installer"
-		for f in $installers; do cp -a "dist/$f" "$tmp/tree/installer/"; done
+		python3 - "$tmp/tree/installer" $installers <<'PYEOF'
+import os, sys, zipfile
+dest, names = sys.argv[1], sys.argv[2:]
+for name in names:
+    info = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
+    info.create_system = 3  # unix, so external_attr carries the mode
+    info.external_attr = 0o755 << 16
+    info.compress_type = zipfile.ZIP_DEFLATED
+    with open(os.path.join("dist", name), "rb") as fh, \
+            zipfile.ZipFile(os.path.join(dest, name + ".zip"), "w") as z:
+        z.writestr(info, fh.read())
+PYEOF
 		# keep the test channel, if one was ever published
 		if [ -n "$head" ] && [ -d "$tmp/old/test" ]; then
 			cp -a "$tmp/old/test" "$tmp/tree/test"
@@ -129,7 +142,7 @@ channel (tag builds$( [ -f "$tmp/tree/VERSION" ] && echo ", $(cat "$tmp/tree/VER
 test/ is the test channel (main builds$( [ -f "$tmp/tree/test/VERSION" ] && echo ", $(cat "$tmp/tree/test/VERSION")" )).
 Every publish replaces its channel and keeps the other; the repository
 holds only the latest of each. installer/ holds the PC installers of
-the latest stable, linked by the download page. Do not edit by hand.
+the latest stable as .zip files, linked by the download page. Do not edit by hand.
 Routers use it through \`kmvpn-upgrade\` (see docs/FEED.md in km-openwrt).
 EOF
 	git -C "$tmp/tree" init -q -b main
