@@ -1,6 +1,6 @@
 # TODO
 
-最新正式版 v0.3.8（2026-12-22）。發版時機由使用者決定，tag 在使用者的 Mac 上推（cloud 不能推 tag）。
+最新正式版 v0.3.8（2026-12-23 台北時間）。發版時機由使用者決定，tag 在使用者的 Mac 上推（cloud 不能推 tag）。
 
 ## 待辦（依建議順序）
 
@@ -24,7 +24,7 @@
    - ipset 載入時間：智能模式下 `logread` 看 `guard (iptables)` 和前一行的時間差；`kmvpn cnip update` 後看更新時有沒有斷線。
    - mark 有沒有撞：`iptables-save -t mangle | grep -i mark; ip rule`，除了 kmvpn 的 0x10000000/0x10000000 以外，不要有別的規則用到 0x10000000 這個 bit。
    - 硬體加速：`logread | grep "hardware acceleration"` 要看到 flushed。先停 kmvpn，在區網電腦開一個大檔下載（國外網站），再用全域模式啟動 kmvpn：下載應該斷掉或卡住後從 VPN 重新開始；如果繼續全速跑完，就是加速的連線漏出去了，請貼 `cat /sys/kernel/debug/ecm/ecm_db/connection_count_simple` 和 log。
-6. [ ] **斷線原因寫進 log**：MBE70 0.3.7 在 12-22 17:18 到 12-23 09:50 重連 41 次（19:00–23:00 最密，每次約 1 秒恢復），log 只有 `down`，查不出原因（逾時、伺服器關閉、讀寫錯誤）。
+6. [ ] **斷線原因寫進 log**：MBE70 0.3.7 在 12-22 17:18 到 12-23 09:50 重連 41 次（19:00–23:00 最密，每次約 1 秒恢復），`down` 那行沒有原因，回報的 log 裡也沒看到對應的 `[udp|tcp IP:port] <錯誤>` 行（還要確認那段 log 是否完整、沒過濾）。若真的沒有，就是 session 沒帶錯誤就結束，要補記原因。
 7. [ ] **nft 檢查失敗不要洗 log**：iptables 機器（MBE70）每次啟動先跑 nft 檢查，log 留一串 nft 錯誤才改用 iptables，功能正常但看起來像故障。改成一行摘要。
 8. [ ] **MIPS 實測**：`mips`／`mipsel` 只有編譯過，沒在真機上跑（記憶體、效能）。
 9. [ ] **自訂分流規則**：LuCI 指定網域／IP 一定走 VPN 或一定直連。
