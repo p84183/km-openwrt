@@ -610,6 +610,12 @@ func TestInstallScriptRealFeed(t *testing.T) {
 		keyName, key := "km-openwrt.usign.pub", usignPubKey
 		if pm == "apk" {
 			keyName, key = "km-openwrt.pem", apkPubKey
+			// PR builds: CI re-signed the feed with a throwaway key
+			if p := os.Getenv("KMVPN_TEST_APK_PUB"); p != "" {
+				if key, err = os.ReadFile(p); err != nil {
+					t.Fatal(err)
+				}
+			}
 		}
 		if err := os.WriteFile(filepath.Join(dir, keyName), key, 0o644); err != nil {
 			t.Fatal(err)

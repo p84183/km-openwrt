@@ -313,9 +313,25 @@ runs:
         grep -q 'name: kmvpn$' "$RUNNER_TEMP/index.txt"
         grep -q 'name: luci-app-kmvpn$' "$RUNNER_TEMP/index.txt"
     - name: The PC installer installs from the feed just built (real apk verify)
-      if: env.APK_SIGN_KEY != ''
       shell: bash
-      run: KMVPN_TEST_FEED="$PWD/dist/feed" go test -count=1 -run 'TestInstallScriptRealFeed' -v ./cmd/kmvpn-installer
+      run: |
+        feed=$PWD/dist/feed
+        if [ -z "$APK_SIGN_KEY" ]; then
+          # PR builds have no signing key: sign a copy of the feed with a
+          # throwaway key and let the test pin that one instead
+          feed=$RUNNER_TEMP/test-feed
+          rm -rf "$feed" && cp -r dist/feed "$feed"
+          openssl ecparam -name prime256v1 -genkey -noout -out "$RUNNER_TEMP/test-apk.key"
+          openssl ec -in "$RUNNER_TEMP/test-apk.key" -pubout -out "$RUNNER_TEMP/test-apk.pem"
+          for d in "$feed"/apk/*/; do
+            for f in "$d"*.apk "$d"packages.adb; do
+              "$APK" adbsign --allow-untrusted --reset-signatures --sign-key "$RUNNER_TEMP/test-apk.key" "$f"
+            done
+            rm "$d/files.txt" && (cd "$d" && sha256sum -- *) > "$RUNNER_TEMP/files.txt" && mv "$RUNNER_TEMP/files.txt" "$d/files.txt"
+          done
+          export KMVPN_TEST_APK_PUB=$RUNNER_TEMP/test-apk.pem
+        fi
+        KMVPN_TEST_FEED=$feed go test -count=1 -run 'TestInstallScriptRealFeed' -v ./cmd/kmvpn-installer
     - if: always()
       shell: bash
       run: rm -f "$RUNNER_TEMP/apk-sign.key" "$RUNNER_TEMP/opkg-sign.key" "$RUNNER_TEMP/feed-token"
