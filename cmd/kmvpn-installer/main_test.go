@@ -430,8 +430,8 @@ func runInstallScript(t *testing.T, pm string, extra map[string]string, env ...s
 	}
 	log := filepath.Join(root, "log")
 	stubs := map[string]string{
-		"uci": "true",
-		"apk": `[ "$1" = adbdump ] && { case "$2" in *luci*) echo "name: luci-app-kmvpn" ;; *) echo "name: ${STUB_NAME:-kmvpn}" ;; esac; echo "version: ${STUB_VER:-0.3.9-r0}"; exit 0; }
+		"uci":   "true",
+		"apk":   `[ "$1" = adbdump ] && { case "$2" in *luci*) echo "name: luci-app-kmvpn" ;; *) echo "name: ${STUB_NAME:-kmvpn}" ;; esac; echo "version: ${STUB_VER:-0.3.9-r0}"; exit 0; }
 [ "$3" = verify ] && [ -n "$STUB_VERIFY_FAIL" ] && exit 1; true`,
 		"opkg":  `[ "$1" = status ] && echo "Status: install user installed"; true`,
 		"usign": `[ -z "$STUB_USIGN_FAIL" ]`,
