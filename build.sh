@@ -46,6 +46,10 @@ echo "$VERSION" > dist/VERSION   # = "kmvpn version"; scripts/mkfeed.sh publishe
 cp key/km-openwrt.pem dist/km-openwrt.pem
 cp key/km-openwrt.usign.pub dist/km-openwrt.usign.pub
 fp=$(awk '/public key/ { print $NF }' key/km-openwrt.usign.pub)
+case "$fp" in
+*[!0-9a-f]* | "") echo "key/km-openwrt.usign.pub: no fingerprint in the public key comment" >&2; exit 1 ;;
+esac
+[ "${#fp}" = 16 ] || { echo "key/km-openwrt.usign.pub: fingerprint '$fp' is not 16 hex digits" >&2; exit 1; }
 opkg_key="dist/km-openwrt.usign.pub:/etc/opkg/keys/$fp"
 if [ -n "$APK_SIGN_KEY" ]; then
 	openssl ec -in "$APK_SIGN_KEY" -pubout 2>/dev/null | cmp -s - key/km-openwrt.pem ||

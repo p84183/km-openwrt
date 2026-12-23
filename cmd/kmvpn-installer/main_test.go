@@ -1,11 +1,13 @@
 package main
 
 import (
+	"archive/tar"
 	"bytes"
+	"compress/gzip"
 	"crypto/ed25519"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
-	"crypto/rand"
 	"errors"
 	"os"
 	"os/exec"
@@ -364,70 +366,132 @@ func TestEmbeddedKeysMatchRepo(t *testing.T) {
 // stub package managers: files.txt must be there and an uppercase
 // sha256 in it (and in Packages) must still verify -- both used to
 // make every install fail. apk must verify against the pinned key
-// directory before adding.
-func TestInstallScriptOnRouter(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("shell script")
+// directory before adding, and both paths must check each package's
+// internal name/version against the feed version.
+func mkIPK(t *testing.T, name, version string) string {
+	t.Helper()
+	var control bytes.Buffer
+	gz := gzip.NewWriter(&control)
+	tw := tar.NewWriter(gz)
+	body := "Package: " + name + "\nVersion: " + version + "\n"
+	if err := tw.WriteHeader(&tar.Header{Name: "./control", Mode: 0o644, Size: int64(len(body))}); err != nil {
+		t.Fatal(err)
 	}
+	if _, err := tw.Write([]byte(body)); err != nil {
+		t.Fatal(err)
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var ipk bytes.Buffer
+	gz = gzip.NewWriter(&ipk)
+	tw = tar.NewWriter(gz)
+	if err := tw.WriteHeader(&tar.Header{Name: "./control.tar.gz", Mode: 0o644, Size: int64(control.Len())}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tw.Write(control.Bytes()); err != nil {
+		t.Fatal(err)
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return ipk.String()
+}
+
+func runInstallScript(t *testing.T, pm string, extra map[string]string, env ...string) (string, string, error) {
+	t.Helper()
 	sum := func(s string) string {
 		h := sha256.Sum256([]byte(s))
 		return strings.ToUpper(hex.EncodeToString(h[:]))
 	}
+	root := t.TempDir()
+	dir := filepath.Join(root, "upload")
+	bin := filepath.Join(root, "bin")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// an old key under the hand-placed name (key rotation): the
+	// script must leave it alone and put the pin key beside it
+	keysDir := filepath.Join(root, "apk-keys")
+	if err := os.MkdirAll(keysDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(keysDir, "km-openwrt.pem"), []byte("old-key"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	log := filepath.Join(root, "log")
+	stubs := map[string]string{
+		"uci": "true",
+		"apk": `[ "$1" = adbdump ] && { case "$2" in *luci*) echo "name: luci-app-kmvpn" ;; *) echo "name: ${STUB_NAME:-kmvpn}" ;; esac; echo "version: ${STUB_VER:-0.3.9-r0}"; exit 0; }
+[ "$3" = verify ] && [ -n "$STUB_VERIFY_FAIL" ] && exit 1; true`,
+		"opkg":  `[ "$1" = status ] && echo "Status: install user installed"; true`,
+		"usign": `[ -z "$STUB_USIGN_FAIL" ]`,
+	}
+	for name, body := range stubs {
+		script := "#!/bin/sh\necho \"" + name + " $*\" >> \"$LOG\"\n" + body + "\n"
+		if err := os.WriteFile(filepath.Join(bin, name), []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	files := map[string]string{}
+	if pm == "apk" {
+		files["kmvpn-0.3.9-r0-armv7.apk"] = "KM"
+		files["luci-app-kmvpn-0.3.9-r0.apk"] = "LUCI"
+		files["km-openwrt.pem"] = string(apkPubKey)
+	} else {
+		km := mkIPK(t, "kmvpn", "0.3.9")
+		luci := mkIPK(t, "luci-app-kmvpn", "0.3.9")
+		files["kmvpn_0.3.9_armv7.ipk"] = km
+		files["luci-app-kmvpn_0.3.9_all.ipk"] = luci
+		files["km-openwrt.usign.pub"] = string(usignPubKey)
+		files["Packages"] = "Package: kmvpn\nFilename: kmvpn_0.3.9_armv7.ipk\nSHA256sum: " + sum(km) +
+			"\n\nPackage: luci-app-kmvpn\nFilename: luci-app-kmvpn_0.3.9_all.ipk\nSHA256sum: " + sum(luci) + "\n"
+		files["Packages.sig"] = "sig"
+	}
+	for name, body := range extra {
+		files[name] = body
+	}
+	var list strings.Builder
+	for name, body := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if strings.HasSuffix(name, ".apk") || strings.HasSuffix(name, ".ipk") ||
+			name == "Packages" || name == "Packages.sig" {
+			list.WriteString(sum(body) + "  " + name + "\n")
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "files.txt"), []byte(list.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("sh", "-s", "--", dir, pm, "0", "0", "0", "0", "0.3.9")
+	cmd.Stdin = strings.NewReader(installScript)
+	cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "LOG="+log,
+		"KMVPN_APK_KEYS_DIR="+keysDir)
+	cmd.Env = append(cmd.Env, env...)
+	out, err := cmd.CombinedOutput()
+	b, _ := os.ReadFile(log)
+	return root, string(b) + string(out), err
+}
+
+func TestInstallScriptOnRouter(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script")
+	}
 	for _, pm := range []string{"apk", "opkg"} {
-		root := t.TempDir()
-		dir := filepath.Join(root, "upload")
-		bin := filepath.Join(root, "bin")
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			t.Fatal(err)
+		root, got, err := runInstallScript(t, pm, nil)
+		if err != nil {
+			t.Fatalf("%s: install script failed: %v\n%s", pm, err, got)
 		}
-		if err := os.MkdirAll(bin, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		log := filepath.Join(root, "log")
-		for _, name := range []string{"uci", "apk", "opkg", "usign"} {
-			script := "#!/bin/sh\necho \"" + name + " $*\" >> \"$LOG\"\n"
-			if name == "opkg" {
-				script += `[ "$1" = status ] && echo "Status: install user installed"; true` + "\n"
-			}
-			if err := os.WriteFile(filepath.Join(bin, name), []byte(script), 0o755); err != nil {
-				t.Fatal(err)
-			}
-		}
-		files := map[string]string{}
-		if pm == "apk" {
-			files["kmvpn-0.3.9-r0-armv7.apk"] = "KM"
-			files["luci-app-kmvpn-0.3.9-r0.apk"] = "LUCI"
-			files["km-openwrt.pem"] = string(apkPubKey)
-		} else {
-			files["kmvpn_0.3.9_armv7.ipk"] = "KM"
-			files["luci-app-kmvpn_0.3.9_all.ipk"] = "LUCI"
-			files["km-openwrt.usign.pub"] = string(usignPubKey)
-			files["Packages"] = "Package: kmvpn\nFilename: kmvpn_0.3.9_armv7.ipk\nSHA256sum: " + sum("KM") +
-				"\n\nPackage: luci-app-kmvpn\nFilename: luci-app-kmvpn_0.3.9_all.ipk\nSHA256sum: " + sum("LUCI") + "\n"
-			files["Packages.sig"] = "sig"
-		}
-		var list strings.Builder
-		for name, body := range files {
-			if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
-				t.Fatal(err)
-			}
-			if strings.HasSuffix(name, ".apk") || strings.HasSuffix(name, ".ipk") ||
-				name == "Packages" || name == "Packages.sig" {
-				list.WriteString(sum(body) + "  " + name + "\n")
-			}
-		}
-		if err := os.WriteFile(filepath.Join(dir, "files.txt"), []byte(list.String()), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		cmd := exec.Command("sh", "-s", "--", dir, pm, "0", "0", "0", "0")
-		cmd.Stdin = strings.NewReader(installScript)
-		cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "LOG="+log,
-			"KMVPN_APK_KEYS_DIR="+filepath.Join(root, "apk-keys"))
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("%s: install script failed: %v\n%s", pm, err, out)
-		}
-		b, _ := os.ReadFile(log)
-		got := string(b)
 		if pm == "apk" {
 			if !strings.Contains(got, "apk --keys-dir keys verify ./kmvpn-0.3.9-r0-armv7.apk") ||
 				!strings.Contains(got, "apk add --force-reinstall") {
@@ -436,9 +500,50 @@ func TestInstallScriptOnRouter(t *testing.T) {
 			if strings.Index(got, "verify") > strings.Index(got, "apk add") {
 				t.Errorf("apk add before verify:\n%s", got)
 			}
+			// pin key refreshed at the package-owned name, the
+			// hand-placed old key untouched
+			pin, err := os.ReadFile(filepath.Join(root, "apk-keys", "km-openwrt-kmvpn.pem"))
+			if err != nil || !bytes.Equal(pin, apkPubKey) {
+				t.Errorf("pin key not refreshed: %v", err)
+			}
+			old, _ := os.ReadFile(filepath.Join(root, "apk-keys", "km-openwrt.pem"))
+			if string(old) != "old-key" {
+				t.Errorf("hand-placed key overwritten: %s", old)
+			}
 		} else if !strings.Contains(got, "usign -V -q -m Packages -x Packages.sig -p km-openwrt.usign.pub") ||
 			!strings.Contains(got, "opkg install --force-reinstall") {
 			t.Errorf("opkg log:\n%s", got)
 		}
+	}
+	// refused before any add/install: unknown file, duplicate
+	// package, internal name/version not the feed version, and a
+	// failed signature check
+	for name, tc := range map[string]struct {
+		pm    string
+		extra map[string]string
+		env   []string
+	}{
+		"unknown file":       {"apk", map[string]string{"evil.apk": "X"}, nil},
+		"duplicate apk":      {"apk", map[string]string{"kmvpn-0.3.9-r0-aarch64.apk": "KM2"}, nil},
+		"duplicate ipk":      {"opkg", map[string]string{"kmvpn_0.3.9_aarch64.ipk": mkIPK(t, "kmvpn", "0.3.9")}, nil},
+		"old internal apk":   {"apk", nil, []string{"STUB_VER=0.3.8-r0"}},
+		"wrong internal apk": {"apk", nil, []string{"STUB_NAME=evil"}},
+		"apk verify fails":   {"apk", nil, []string{"STUB_VERIFY_FAIL=1"}},
+		"usign fails":        {"opkg", nil, []string{"STUB_USIGN_FAIL=1"}},
+	} {
+		_, got, err := runInstallScript(t, tc.pm, tc.extra, tc.env...)
+		if err == nil {
+			t.Errorf("%s: accepted\n%s", name, got)
+		}
+		if strings.Contains(got, "apk add") || strings.Contains(got, "opkg install") {
+			t.Errorf("%s: installed anyway\n%s", name, got)
+		}
+	}
+	// internal version older than the feed version, ipk spelling
+	_, got, err := runInstallScript(t, "opkg", map[string]string{
+		"kmvpn_0.3.9_armv7.ipk": mkIPK(t, "kmvpn", "0.3.8"),
+	})
+	if err == nil || strings.Contains(got, "opkg install") {
+		t.Errorf("old internal ipk accepted: %v\n%s", err, got)
 	}
 }

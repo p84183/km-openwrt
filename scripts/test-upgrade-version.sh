@@ -31,6 +31,10 @@ check "feed older, ui older"    0 0.3.4 0.3.5 0.3.3
 check "commits after tag"       0 0.3.5-10-gabcdef0 0.3.5-2-g1234567 0.3.5-10
 check "ui apk _p spelling"      1 0.3.5-10-gabcdef0 0.3.5-10-gabcdef0 0.3.5_p10-r0
 check "ui apk old _p"           0 0.3.5-10-gabcdef0 0.3.5-10-gabcdef0 0.3.5_p2-r0
+# the spelling ui_version actually returns: norm_ver turned _pN into -N
+check "ui apk normalised"       1 0.3.5-10-gabcdef0 0.3.5-10-gabcdef0 "$(norm_ver 0.3.5_p10-r0)"
+check "ui apk normalised old"   0 0.3.5-10-gabcdef0 0.3.5-10-gabcdef0 "$(norm_ver 0.3.5_p2-r0)"
+check "ui apk normalised newer" 1 0.3.5 0.3.5 "$(norm_ver 0.3.5_p3-r0)"
 check "ui apk -r suffix"        1 0.3.5 0.3.5 0.3.5-r0
 check "ui ipk spelling"         1 0.3.5-10-gabcdef0 0.3.5-10-gabcdef0 0.3.5-10-gabcdef0
 check "ui not installed"        1 0.3.5 0.3.5 ""
@@ -122,15 +126,17 @@ kmvpn_stub() { # feed sync -url U -path <apk|ipk>/ARCH -dir D
 	case "$path" in
 	apk/*)
 		# adbdump stub below prints the file: name/version lines
-		printf 'name: kmvpn\nversion: %s\n' "${stub_kmvpn_ver:-0.3.5-r0}" > "$d/kmvpn-0.3.5-r0-armv7.apk"
+		printf 'name: %s\nversion: %s\n' "${stub_kmvpn_name:-kmvpn}" "${stub_kmvpn_ver:-0.3.5-r0}" > "$d/kmvpn-0.3.5-r0-armv7.apk"
 		printf 'name: luci-app-kmvpn\nversion: 0.3.5-r0\n' > "$d/luci-app-kmvpn-0.3.5-r0.apk"
 		[ -z "${stub_evil:-}" ] || printf 'name: evil\nversion: 0.3.5-r0\n' > "$d/evil-0.3.5-r0.apk"
+		[ -z "${stub_dup:-}" ] || printf 'name: kmvpn\nversion: 0.3.5-r0\n' > "$d/kmvpn-0.3.5-r0-aarch64.apk"
 		;;
 	*)
 		: > "$d/Packages"
-		mkipk "$d/kmvpn_0.3.5_armv7.ipk" kmvpn "${stub_kmvpn_ver:-0.3.5}"
+		mkipk "$d/kmvpn_0.3.5_armv7.ipk" "${stub_kmvpn_name:-kmvpn}" "${stub_kmvpn_ver:-0.3.5}"
 		mkipk "$d/luci-app-kmvpn_0.3.5_all.ipk" luci-app-kmvpn 0.3.5
 		[ -z "${stub_evil:-}" ] || mkipk "$d/evil_0.3.5_all.ipk" evil 0.3.5
+		[ -z "${stub_dup:-}" ] || mkipk "$d/kmvpn_0.3.5_aarch64.ipk" kmvpn 0.3.5
 		for f in "$d"/*.ipk; do
 			# uppercase on purpose: the checksum compare must not care
 			printf 'Filename: %s\nSHA256sum: %s\n\n' "${f##*/}" \
@@ -139,6 +145,27 @@ kmvpn_stub() { # feed sync -url U -path <apk|ipk>/ARCH -dir D
 		;;
 	esac
 }
+
+# want_pkg: a UI at _p3 (normalised 0.3.5-3) must not be rolled back
+# to a plain 0.3.5 feed, and a _p2 UI must take a -10 feed
+force=
+latest=0.3.5
+if want_pkg "$(norm_ver 0.3.5_p3-r0)"; then echo "FAIL want_pkg downgrades normalised _p3 UI"; fail=1; fi
+echo "ok   want_pkg refuses downgrade over normalised _p spelling"
+latest=0.3.5-10-gabcdef0
+want_pkg "$(norm_ver 0.3.5_p2-r0)" || { echo "FAIL want_pkg refuses normalised _p2 UI update"; fail=1; }
+echo "ok   want_pkg accepts update over normalised _p spelling"
+
+# apk version spelling: kmvpn-upgrade's apk_ver and build.sh's
+# APK_VERSION are the same conversion written twice; lock them to
+# the same vectors (CI's copy is the independent oracle)
+for pair in "0.3.5 0.3.5-r0" "0.3.5-10-gabcdef0 0.3.5_p10-r0" "0.3.5-dirty 0.3.5-r0"; do
+	set -- $pair
+	[ "$(apk_ver "$1")" = "$2" ] || { echo "FAIL apk_ver $1: $(apk_ver "$1") != $2"; fail=1; }
+	built=$(VERSION=$1 sh -c "$(sed -n 's/^APK_VERSION=/echo /p' "$root/build.sh")")
+	[ "$built" = "$2" ] || { echo "FAIL build.sh APK_VERSION $1: $built != $2"; fail=1; }
+done
+echo "ok   apk version spelling vectors (upgrade = build.sh)"
 
 # UI-only: kmvpn already at the feed version
 current=0.3.5 latest=0.3.5 ui_current=0.3.4 opkg_rc=0
@@ -196,12 +223,15 @@ echo "ok   older feed does not downgrade kmvpn"
 
 # apk path: pinned --keys-dir verify of both packages before add,
 # unknown package refused, internal version checked
+APK_KEYS=$work/apk-keys
+mkdir -p "$APK_KEYS"
+echo old-key > "$APK_KEYS/km-openwrt.pem"
 apk() {
 	echo "apk $*" >> "$work/apk.args"
 	case "$1" in
 	adbdump) cat "$2" ;;
 	info) return 0 ;;
-	--keys-dir) [ -f "$2/km-openwrt.pem" ] && [ "$(cat "$2/km-openwrt.pem")" = pin-pem ] ;;
+	--keys-dir) [ "${apk_verify_rc:-0}" = 0 ] && [ -f "$2/km-openwrt.pem" ] && [ "$(cat "$2/km-openwrt.pem")" = pin-pem ] ;;
 	add) return "${apk_rc:-0}" ;;
 	esac
 }
@@ -216,6 +246,11 @@ grep -q "apk --keys-dir $DIR/apk/keys verify $DIR/apk/kmvpn-0.3.5-r0-armv7.apk" 
 	{ echo "FAIL apk pinned verify: $(cat "$work/apk.args")"; fail=1; }
 [ "$hold_calls" = $((before + 1)) ] && [ -e "$LOG.ran" ] || { echo "FAIL apk install did not hold kill switch"; fail=1; }
 echo "ok   apk packages verified against the pinned key only"
+# pin key refreshed at the package-owned name for apk add (key
+# rotation), hand-placed old key untouched
+[ "$(cat "$APK_KEYS/km-openwrt-kmvpn.pem")" = pin-pem ] && [ "$(cat "$APK_KEYS/km-openwrt.pem")" = old-key ] ||
+	{ echo "FAIL apk pin key not refreshed beside hand-placed key"; fail=1; }
+echo "ok   apk pin key refreshed for add, hand-placed key untouched"
 
 stub_evil=1
 if upgrade_apk "$url" armv7 2>/dev/null; then echo "FAIL evil apk accepted"; fail=1; fi
@@ -238,6 +273,46 @@ grep -q 'apk add --upgrade .*/luci-app-kmvpn-' "$work/apk.args" &&
 	{ echo "FAIL apk downgrade install set: $(cat "$work/apk.args")"; fail=1; }
 [ "$hold_calls" = "$before" ] && [ ! -e "$LOG.ran" ] || { echo "FAIL apk UI-only held kill switch"; fail=1; }
 echo "ok   older feed does not downgrade kmvpn (apk)"
+
+# duplicate same-name packages, internal name mismatch, and failed
+# signature checks refuse everything before add/install
+stub_dup=1
+if upgrade_apk "$url" armv7 2>/dev/null; then echo "FAIL duplicate apk accepted"; fail=1; fi
+if upgrade_opkg "$url" armv7 2>/dev/null; then echo "FAIL duplicate ipk accepted"; fail=1; fi
+echo "ok   duplicate same-name packages refused"
+stub_dup=
+stub_kmvpn_name=evil
+if upgrade_apk "$url" armv7 2>/dev/null; then echo "FAIL wrong internal apk name accepted"; fail=1; fi
+if upgrade_opkg "$url" armv7 2>/dev/null; then echo "FAIL wrong internal ipk name accepted"; fail=1; fi
+echo "ok   internal name mismatch refused"
+stub_kmvpn_name=
+current=0.3.4 latest=0.3.5 ui_current=0.3.4
+: > "$work/apk.args"
+before=$hold_calls
+apk_verify_rc=1
+if upgrade_apk "$url" armv7 2>/dev/null; then echo "FAIL apk verify failure accepted"; fail=1; fi
+apk_verify_rc=0
+grep -q 'apk add' "$work/apk.args" && { echo "FAIL apk add after verify failure"; fail=1; }
+[ "$hold_calls" = "$before" ] || { echo "FAIL hold after apk verify failure"; fail=1; }
+echo "ok   apk verify failure: no add, no hold"
+rm -f "$work/opkg-install.args"
+usign_rc=1
+if upgrade_opkg "$url" armv7 2>/dev/null; then echo "FAIL usign failure accepted"; fail=1; fi
+usign_rc=0
+[ ! -e "$work/opkg-install.args" ] || { echo "FAIL opkg install after usign failure"; fail=1; }
+echo "ok   usign failure: no install"
+
+# -f reinstalls the same version on both paths
+current=0.3.5 latest=0.3.5 ui_current=0.3.5 force=1 opkg_rc=0
+upgrade_opkg "$url" armv7
+grep -q 'install --force-reinstall' "$work/opkg-install.args" ||
+	{ echo "FAIL opkg -f args: $(cat "$work/opkg-install.args")"; fail=1; }
+: > "$work/apk.args"
+upgrade_apk "$url" armv7
+grep -q 'apk add --upgrade --force-reinstall' "$work/apk.args" ||
+	{ echo "FAIL apk -f args: $(cat "$work/apk.args")"; fail=1; }
+echo "ok   -f force-reinstalls on apk and opkg"
+force=
 
 # prepare_feed_dir: a pre-planted symlink/file/stale directory at the
 # predictable /tmp path is replaced by a fresh 0700 directory, and the

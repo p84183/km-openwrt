@@ -33,6 +33,18 @@ for f in key/km-openwrt.usign.key key/feed-deploy; do
 	git add -f "$f"
 done
 expect ok "excepted usign/deploy key files (tracked)"
+# the exceptions are exact paths: the same names elsewhere, and a
+# new key file inside key/, are still blocked
+mkdir sub
+printf 'BEGIN %s PRIVATE %s\nx\n' RSA KEY >sub/km-openwrt.key
+expect bad "excepted name in another directory"
+rm sub/km-openwrt.key
+printf 'BEGIN %s PRIVATE %s\nx\n' RSA KEY >key/new.key
+expect bad "new .key inside key/"
+rm key/new.key
+printf 'BEGIN %s PRIVATE %s\nx\n' RSA KEY >sub/feed-deploy
+expect bad "feed-deploy name in another directory"
+rm sub/feed-deploy
 # every GitHub token kind, in an untracked file (before any commit)
 for k in p o u s r; do
 	printf 'gh%s_%s\n' "$k" AAAAAAAAAAAAAAAAAAAAAAAA >tok.txt

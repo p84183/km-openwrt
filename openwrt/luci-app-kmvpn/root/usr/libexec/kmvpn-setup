@@ -20,7 +20,7 @@ LOG=/var/run/kmvpn-setup.log
 PIDFILE=/var/run/kmvpn-setup.pid
 LOCKFILE=/var/lock/kmvpn-setup.lock
 KEYS=/usr/share/kmvpn-setup/keys
-APK_KEY=/etc/apk/keys/km-openwrt.pem
+APK_KEYS=${KMVPN_APK_KEYS_DIR:-/etc/apk/keys}
 GRACE=60
 
 . /usr/share/libubox/jshn.sh
@@ -113,13 +113,19 @@ busy() {
 	[ "$S_state" = installing ] && [ $(($(now) - ${S_time:-0})) -le $GRACE ]
 }
 
-# sha256 of every uploaded file must match files.txt
+# sha256 of every uploaded file must match files.txt; only the files
+# the page downloads are accepted at all (VERSION comes from the feed
+# root, so it is not in files.txt)
 check_sums() {
 	local f name want
 	[ -s "$DIR/files.txt" ] || { echo "沒有收到 files.txt"; return 1; }
 	for f in "$DIR"/*; do
 		name=${f##*/}
-		[ "$name" = files.txt ] && continue
+		case "$name" in
+		files.txt | VERSION) continue ;;
+		kmvpn-*.apk | luci-app-kmvpn-*.apk | kmvpn_*.ipk | luci-app-kmvpn_*.ipk | Packages | Packages.sig) ;;
+		*) echo "不認識的檔案 $name，拒絕安裝"; return 1 ;;
+		esac
 		want=$(awk -v n="$name" '$2 == n { print tolower($1); exit }' "$DIR/files.txt")
 		[ -n "$want" ] && [ "$want" = "$(sha256sum "$f" | cut -d' ' -f1)" ] || {
 			echo "$name 的 checksum 跟 files.txt 不符"
@@ -128,13 +134,55 @@ check_sums() {
 	done
 }
 
+# internal name/version of a package file, "name version" (same
+# reading as kmvpn-upgrade)
+pkg_id() {
+	case "$1" in
+	*.apk) apk adbdump "$1" 2>/dev/null | awk '$1 == "name:" && !n { n = $2 } $1 == "version:" && !v { v = $2 } n && v { print n, v; exit }' ;;
+	*.ipk) tar -xzOf "$1" ./control.tar.gz 2>/dev/null | tar -xzOf - ./control 2>/dev/null |
+		awk '$1 == "Package:" { n = $2 } $1 == "Version:" { v = $2 } END { if (n && v) print n, v }' ;;
+	esac
+}
+
+# the package inside the file must be $2 at the feed VERSION (the page
+# uploads it from the feed root): VERSION and files.txt are unsigned,
+# so an old signed package served under a new VERSION is refused
+# here, like kmvpn-upgrade. apk spells X.Y.Z-N-g<hash> as X.Y.Z_pN-r0.
+check_pkg() { # file expected-name
+	local id name ver want
+	id=$(pkg_id "$1") name=${id%% *} ver=${id#* }
+	case "$1" in
+	*.apk)
+		ver=$(echo "$ver" | sed -E 's/-r[0-9]+$//; s/_p([0-9]+)$/-\1/')
+		want=$(echo "$latest" | sed -E 's/-([0-9]+)-g[0-9a-f]+.*$/-\1/; s/-dirty$//')
+		;;
+	*) want=$latest ;;
+	esac
+	[ "$name" = "$2" ] && [ "$ver" = "$want" ] || {
+		echo "${1##*/} 內部是 ${name:-不明} ${ver:-不明}，不是 $2 $want，拒絕安裝"
+		return 1
+	}
+}
+
+feed_version() {
+	latest=$(cat "$DIR/VERSION" 2>/dev/null)
+	case "$latest" in
+	[0-9]*.[0-9]*.[0-9]*) ;;
+	*) echo "沒有收到 feed 的 VERSION，拒絕安裝"; return 1 ;;
+	esac
+}
+
 install_apk() {
-	local f
+	local f n_luci=0
+	feed_version || return 1
 	set -- "$DIR"/kmvpn-*.apk
-	[ -f "$1" ] && [ $# = 1 ] || { echo "沒有收到 kmvpn 套件"; return 1; }
+	[ -f "$1" ] && [ $# = 1 ] || { echo "kmvpn 套件不是恰好一份，拒絕安裝"; return 1; }
 	for f in "$DIR"/luci-app-kmvpn-*.apk; do
-		[ -f "$f" ] && set -- "$@" "$f"
+		[ -f "$f" ] || continue
+		n_luci=$((n_luci + 1))
+		set -- "$@" "$f"
 	done
+	[ "$n_luci" -le 1 ] || { echo "luci-app-kmvpn 套件不只一份，拒絕安裝"; return 1; }
 	# pinned signature first: --keys-dir holds only the public key
 	# shipped in this package, so a package signed by any other key
 	# in /etc/apk/keys (OpenWrt's official ones included) is refused.
@@ -144,19 +192,27 @@ install_apk() {
 	cp "$KEYS/km-openwrt.pem" "$DIR/keys/km-openwrt.pem"
 	for f in "$@"; do
 		apk --keys-dir "$DIR/keys" verify "$f" >/dev/null || { echo "${f##*/} 不是用 km-openwrt 公鑰簽的，拒絕安裝"; return 1; }
+		case "${f##*/}" in
+		luci-app-kmvpn-*) check_pkg "$f" luci-app-kmvpn || return 1 ;;
+		*) check_pkg "$f" kmvpn || return 1 ;;
+		esac
 	done
-	# the kmvpn package then installs the same key in /etc/apk/keys
-	if [ ! -f "$APK_KEY" ]; then
-		mkdir -p "${APK_KEY%/*}"
-		cp "$KEYS/km-openwrt.pem" "$APK_KEY"
-	fi
+	# apk add trusts /etc/apk/keys, not the pin directory: after a key
+	# rotation only the old key may be there, and add would refuse the
+	# verified packages as untrusted. Put the pin key at the
+	# package-owned name (the copy the kmvpn package ships) so add
+	# trusts what verify checked; the hand-placed km-openwrt.pem is
+	# not touched. Not yet checked on a real 25.12 router.
+	mkdir -p "$APK_KEYS" && cp "$KEYS/km-openwrt.pem" "$APK_KEYS/km-openwrt-kmvpn.pem" ||
+		{ echo "無法把 pin 公鑰放進 $APK_KEYS"; return 1; }
 	# kmvpn needs kmod-tun and ca-bundle from the OpenWrt repositories
 	apk update >/dev/null 2>&1
 	apk add "$@"
 }
 
 install_opkg() {
-	local f name want pub
+	local f name want pub n_kmvpn=0 n_luci=0
+	feed_version || return 1
 	[ -f "$DIR/Packages" ] && [ -f "$DIR/Packages.sig" ] || { echo "沒有收到 Packages 索引"; return 1; }
 	# .ipk files carry no signature: check the signed index against
 	# the one pinned key shipped in this package (-p, not -P a
@@ -171,11 +227,15 @@ install_opkg() {
 	for f in "$DIR"/kmvpn_*.ipk "$DIR"/luci-app-kmvpn_*.ipk; do
 		[ -f "$f" ] || continue
 		name=${f##*/}
+		case "$name" in
+		luci-app-kmvpn_*) n_luci=$((n_luci + 1)); check_pkg "$f" luci-app-kmvpn || return 1 ;;
+		*) n_kmvpn=$((n_kmvpn + 1)); check_pkg "$f" kmvpn || return 1 ;;
+		esac
 		want=$(awk -v n="$name" '$1 == "Filename:" { hit = ($2 == n) } hit && $1 == "SHA256sum:" { print tolower($2); exit }' "$DIR/Packages")
 		[ -n "$want" ] && [ "$want" = "$(sha256sum "$f" | cut -d' ' -f1)" ] || { echo "$name 的 checksum 跟簽章過的 Packages 不符"; return 1; }
 		set -- "$@" "$f"
 	done
-	case " $* " in *"/kmvpn_"*) ;; *) echo "沒有收到 kmvpn 套件"; return 1 ;; esac
+	[ "$n_kmvpn" = 1 ] && [ "$n_luci" -le 1 ] || { echo "kmvpn 套件不是恰好一份或 luci-app-kmvpn 不只一份，拒絕安裝"; return 1; }
 	# package lists are in RAM: fetch them when a dependency is missing
 	if ! opkg status kmod-tun 2>/dev/null | grep -q '^Status:.* installed' \
 		|| ! opkg status ca-bundle 2>/dev/null | grep -q '^Status:.* installed'; then

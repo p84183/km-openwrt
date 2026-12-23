@@ -11,7 +11,7 @@ kmvpn-upgrade         # 有新版就下載並安裝（VPN 會中斷幾秒）
 
 - 推 `v*` tag 時，CI 把該版套件推到 **private** repo `p84183/km-openwrt-feed`（只放套件、每次整個覆蓋，舊版在 Releases）。
 - `kmvpn-upgrade` 用 token 經 GitHub API 只下載自己架構的那份（約 3MB）到 `/tmp/kmvpn-feed/`，再交給 apk（25.12）或 opkg（24.10）。不寫進套件來源的原因見 [DECISIONS D6](DECISIONS.md)。
-- 安全性（pin 公鑰，DECISIONS D6g）：驗證只認我們自己的公鑰，不認 `/etc/apk/keys/`、`/etc/opkg/keys/` 裡的整批鑰（那裡也有 OpenWrt 官方鑰，官方簽的套件不是我們的更新）。apk（25.12，apk-tools v3）先用 `--keys-dir` 只放 pin 公鑰（`/usr/share/kmvpn/km-openwrt-pin.pem`，包在 kmvpn 套件裡）逐一 `apk verify`，通過才 `apk add`（add 本身仍用 `/etc/apk/keys/`，相依套件才能從官方來源來；裝的是已驗過的檔案，放在 0700 下載目錄）。opkg（24.10 與 19.07，沒有 apk）用 `usign -p /usr/share/kmvpn/km-openwrt-pin.usign.pub` 驗 `Packages` 索引（不再 `-P /etc/opkg/keys`），再比對每個 `.ipk` 的 SHA256。安裝清單只收 `kmvpn` 與 `luci-app-kmvpn`，其他套件出現就整批拒絕；每個套件內部的名稱與版號必須跟 feed 的 `VERSION` 一致（`VERSION` 與 `files.txt` 沒有簽章，舊的已簽套件不能冒充新版）。降版防護：feed 版號比已安裝的舊時該套件不裝（只裝還沒跟上的那邊），舊 feed 被重播也不能把新版降回去；`kmvpn-upgrade -f` 是明確的降版／重裝覆寫。兩把公鑰另外也包在套件的舊位置（apk 的 `/etc/apk/keys/km-openwrt-kmvpn.pem`，postinst 留一份不屬於套件的 `km-openwrt.pem`，移除 kmvpn 也不會刪，見 DECISIONS D6c；opkg 的 `/etc/opkg/keys/<fingerprint>`），給手動安裝與相依解析用。`kmvpn-setup`（只裝 LuCI 的首次安裝）與電腦端安裝器同樣 pin：前者用 LuCI 套件內的公鑰、後者用內嵌在執行檔裡的公鑰，feed 本身不是信任根。
+- 安全性（pin 公鑰，DECISIONS D6g）：驗證只認我們自己的公鑰，不認 `/etc/apk/keys/`、`/etc/opkg/keys/` 裡的整批鑰（那裡也有 OpenWrt 官方鑰，官方簽的套件不是我們的更新）。apk（25.12，apk-tools v3）先用 `--keys-dir` 只放 pin 公鑰（`/usr/share/kmvpn/km-openwrt-pin.pem`，包在 kmvpn 套件裡）逐一 `apk verify`，通過才 `apk add`（add 本身仍用 `/etc/apk/keys/`，相依套件才能從官方來源來；裝的是已驗過的檔案，放在 0700 下載目錄；verify 通過後先把 pin 公鑰寫到 `/etc/apk/keys/km-openwrt-kmvpn.pem`（套件自帶的那個名字），換鑰後目錄裡只剩舊鑰時 add 才不會以 untrusted 拒絕已驗過的套件，手放的 `km-openwrt.pem` 不覆寫；此換鑰路徑尚未在 25.12 真機驗證）。opkg（24.10 與 19.07，沒有 apk）用 `usign -p /usr/share/kmvpn/km-openwrt-pin.usign.pub` 驗 `Packages` 索引（不再 `-P /etc/opkg/keys`），再比對每個 `.ipk` 的 SHA256。安裝清單只收 `kmvpn` 與 `luci-app-kmvpn` 各恰好一份（同名重複也整批拒絕），其他套件出現就整批拒絕；每個套件內部的名稱與版號必須跟 feed 的 `VERSION` 一致（`VERSION` 與 `files.txt` 沒有簽章，舊的已簽套件不能冒充新版；`kmvpn-upgrade`、`kmvpn-setup`（頁面一併下載 `VERSION` 上傳）與電腦端安裝器三處都查）。降版防護：feed 版號比已安裝的舊時該套件不裝（只裝還沒跟上的那邊），舊 feed 被重播也不能把新版降回去；`kmvpn-upgrade -f` 是明確的降版／重裝覆寫。兩把公鑰另外也包在套件的舊位置（apk 的 `/etc/apk/keys/km-openwrt-kmvpn.pem`，postinst 留一份不屬於套件的 `km-openwrt.pem`，移除 kmvpn 也不會刪，見 DECISIONS D6c；opkg 的 `/etc/opkg/keys/<fingerprint>`），給手動安裝與相依解析用。`kmvpn-setup`（只裝 LuCI 的首次安裝）與電腦端安裝器同樣 pin：前者用 LuCI 套件內的公鑰、後者用內嵌在執行檔裡的公鑰，feed 本身不是信任根。
 
 feed 的目錄結構：
 
@@ -76,7 +76,7 @@ ipk/<架構>/kmvpn_*.ipk、luci-app-kmvpn_*.ipk、files.txt
 
    **換 token**：產生新 token → 更新 `FEED_TOKEN` secret → 在舊 token 到期／撤銷前推新 tag。路由器更新到新版 LuCI 套件後，內建 token 就換成新的（手動填的不動）。token 若已洩漏或過期、路由器更新不了，在 LuCI 的「更新」tab 手動貼新 token 即可，不用重裝。
 
-5. 推下一個 `v*` tag。沒設 `FEED_DEPLOY_KEY` 時 CI 只警告不推 feed；設了但缺簽章金鑰時 CI 失敗。
+5. 推下一個 `v*` tag。verify／release 缺任何一把需要的 secret（release 含 `FEED_DEPLOY_KEY`）時 CI 在建置前就失敗，不會留下「Release 有、feed 沒更新」的半套狀態。
 
 ## 路由器設定
 

@@ -24,6 +24,7 @@ GRACE=60   # seconds a just-started background install may take to lock
 # key in /etc/apk/keys or /etc/opkg/keys, where OpenWrt's own keys also
 # live -- a package signed by an official key is not our update
 APK_PIN=${KMVPN_APK_PIN:-/usr/share/kmvpn/km-openwrt-pin.pem}
+APK_KEYS=${KMVPN_APK_KEYS_DIR:-/etc/apk/keys}
 USIGN_PIN=${KMVPN_USIGN_PIN:-/usr/share/kmvpn/km-openwrt-pin.usign.pub}
 
 die() { echo "kmvpn-upgrade: $*" >&2; exit 1; }
@@ -190,15 +191,16 @@ feed_config() {
 # build.sh versions: X.Y.Z, X.Y.Z-N-g<hash> (N commits after the tag),
 # optionally -dirty. Package versions spell the same thing differently:
 # ipk keeps it as-is, apk turns -N-g<hash> into _pN and appends -r<rev>
-# (see APK_VERSION in build.sh). Prints a key that sorts like the
-# version; fails for anything else
+# (see APK_VERSION in build.sh), and norm_ver below turns _pN back into
+# -N -- so -N alone is a spelling too, and must read as the same N.
+# Prints a key that sorts like the version; fails for anything else
 ver_key() {
 	echo "$1" | awk '
-		match($0, /^[0-9]+\.[0-9]+\.[0-9]+(-[0-9]+-g[0-9a-f]+|_p[0-9]+)?(-r[0-9]+|-dirty)?$/) {
+		match($0, /^[0-9]+\.[0-9]+\.[0-9]+(-[0-9]+(-g[0-9a-f]+)?|_p[0-9]+)?(-r[0-9]+|-dirty)?$/) {
 			split($0, p, /[._-]/)
 			n = 0
-			if ($0 ~ /^[0-9]+\.[0-9]+\.[0-9]+-[0-9]+-g/) n = p[4]
-			else if ($0 ~ /^[0-9]+\.[0-9]+\.[0-9]+_p[0-9]+/) n = substr(p[4], 2)
+			if (p[4] ~ /^[0-9]+$/) n = p[4]
+			else if (p[4] ~ /^p[0-9]+$/) n = substr(p[4], 2)
 			printf "%09d%09d%09d%09d\n", p[1], p[2], p[3], n
 			ok = 1
 		}
@@ -322,17 +324,21 @@ do_check() {
 # ---- install ----------------------------------------------------------------
 
 upgrade_apk() {
-	local d="$DIR/apk" f installs_kmvpn=""
+	local d="$DIR/apk" f installs_kmvpn="" n_kmvpn=0 n_luci=0
 	/usr/bin/kmvpn feed sync -url "$1" -path "apk/$2" -dir "$d" || return 1
-	# install list: only our two packages, whatever else the feed holds
+	# install list: only our two packages, whatever else the feed holds,
+	# and at most one of each -- apk packages are noarch, so a second
+	# kmvpn-*.apk (another CPU's) cannot be told apart by arch
 	set --
 	for f in "$d"/*.apk; do
 		[ -f "$f" ] || continue
 		case "${f##*/}" in
-		kmvpn-*.apk | luci-app-kmvpn-*.apk) set -- "$@" "$f" ;;
+		kmvpn-*.apk) n_kmvpn=$((n_kmvpn + 1)); set -- "$@" "$f" ;;
+		luci-app-kmvpn-*.apk) n_luci=$((n_luci + 1)); set -- "$@" "$f" ;;
 		*) echo "feed 裡有不認識的套件 ${f##*/}，拒絕安裝"; return 1 ;;
 		esac
 	done
+	[ "$n_kmvpn" -le 1 ] && [ "$n_luci" -le 1 ] || { echo "feed 裡同名套件不只一份，拒絕安裝"; return 1; }
 	[ $# -gt 0 ] || { echo "feed 裡沒有 kmvpn 套件"; return 1; }
 	# pinned signature first: --keys-dir holds only our public key, so
 	# a package signed by any other key in /etc/apk/keys (OpenWrt's
@@ -365,16 +371,26 @@ upgrade_apk() {
 		set -- "$@" "$f"
 	done
 	[ $# -gt 0 ] || { echo "feed 裡沒有要安裝的套件"; return 1; }
+	# apk add trusts /etc/apk/keys, not the pin directory: after a key
+	# rotation that directory may still hold only the old key (the
+	# hand-placed km-openwrt.pem, or an old package's copy), and add
+	# would refuse the verified packages as untrusted. Put the pin key
+	# at the package-owned name (km-openwrt-kmvpn.pem, the copy the
+	# kmvpn package ships) so add trusts exactly what verify checked;
+	# the hand-placed name is not touched. Not yet checked on a real
+	# 25.12 router.
+	mkdir -p "$APK_KEYS" && cp "$APK_PIN" "$APK_KEYS/km-openwrt-kmvpn.pem" ||
+		{ echo "無法把 pin 公鑰放進 $APK_KEYS"; return 1; }
 	# hold only when kmvpn itself is replaced, like upgrade_opkg
 	if [ -n "$installs_kmvpn" ]; then
 		hold_kill_switch
 		: > "$LOG.ran"
 	fi
-	apk add --upgrade "$@"
+	apk add --upgrade ${force:+--force-reinstall} "$@"
 }
 
 upgrade_opkg() {
-	local d="$DIR/ipk" f name want got installs_kmvpn=""
+	local d="$DIR/ipk" f name want got installs_kmvpn="" n_kmvpn=0 n_luci=0
 	/usr/bin/kmvpn feed sync -url "$1" -path "ipk/$2" -dir "$d" || return 1
 	# .ipk files carry no signature: check the signed index against the
 	# pinned key only (-p, not -P /etc/opkg/keys: that directory also
@@ -389,9 +405,11 @@ upgrade_opkg() {
 		[ -f "$f" ] || continue
 		name=${f##*/}
 		case "$name" in
-		kmvpn_* | luci-app-kmvpn_*) ;;
+		luci-app-kmvpn_*) n_luci=$((n_luci + 1)) ;;
+		kmvpn_*) n_kmvpn=$((n_kmvpn + 1)) ;;
 		*) echo "feed 裡有不認識的套件 $name，拒絕安裝"; return 1 ;;
 		esac
+		[ "$n_kmvpn" -le 1 ] && [ "$n_luci" -le 1 ] || { echo "feed 裡同名套件不只一份，拒絕安裝"; return 1; }
 		want=$(awk -v n="$name" '$1 == "Filename:" { hit = ($2 == n) } hit && $1 == "SHA256sum:" { print tolower($2); exit }' "$d/Packages")
 		got=$(sha256sum "$f" | cut -d' ' -f1)
 		[ -n "$want" ] && [ "$want" = "$got" ] || { echo "$name 的 checksum 跟簽章過的 Packages 不符"; return 1; }

@@ -206,7 +206,7 @@
 - 使用者決定一鍵安裝走電腦端而不是路由器端 bundle：路由器上的 script 用不了 LuCI 的瀏覽器下載路徑（D6b），bundle 就得包主程式又很快過期；電腦端安裝器每次從 feed 下載最新版。LuCI 設定匯入／匯出（D8）先做、共用格式，安裝器第二步重用：外層放路由器位址、feed token、root 密碼（選填，有寫就用、沒寫執行時輸入不回顯），`settings` 原樣交給 `kmvpn settings import`，不重寫驗證。細節見 [INSTALLER.md](INSTALLER.md)。
 - Go 單一執行檔（Windows/macOS/Linux，CI 交叉編譯、隨 Release 附上）。SSH 用 `golang.org/x/crypto/ssh`（標準庫沒有 SSH client），密碼不回顯用 `golang.org/x/term`；選與既有 `x/sys` 對齊的版本，不連帶升級路由器 binary 的依賴。執行檔約 5MB，不含任何秘密（token 在使用者的設定檔裡，檔案等同鑰匙，文件警告）。
 - host key 第一次記錄指紋、之後比對，不符中止；不無條件信任，因為設定含秘密。只支援 root 密碼登入（OpenWrt 預設），不做 SSH 金鑰。
-- 下載與驗證比照既有流程：`internal/feed` 同步（files.txt 校驗）、路由器端再驗 checksum + apk 簽章／usign 簽章索引；公鑰內嵌在執行檔裡 pin 驗證（D6g，原本從 feed 下載），apk 已有公鑰就不覆寫，opkg 一律用內嵌公鑰驗索引（全新機 `/etc/opkg/keys/` 只有官方公鑰，審查 2026-12-23）。`feed_url` 強制 https，token 不明文。安裝期間 kill switch 維持封鎖（D6），失敗還原到安裝前的服務啟停狀態（原本關閉的不打開）；status 判定帶 enabled 期望，guard／ntp／accel error 與連線逾時都非零結束。已是最新版只套用設定，重跑冪等；比 feed 新會警告降版。
+- 下載與驗證比照既有流程：`internal/feed` 同步（files.txt 校驗）、路由器端再驗 checksum + apk 簽章／usign 簽章索引；公鑰內嵌在執行檔裡 pin 驗證（D6g，原本從 feed 下載），apk verify 通過後把 pin 公鑰寫到套件自帶名的 `km-openwrt-kmvpn.pem`（手放名不覆寫，換鑰後 add 不被舊鑰擋，真機未驗），opkg 一律用內嵌公鑰驗索引（全新機 `/etc/opkg/keys/` 只有官方公鑰，審查 2026-12-23）。`feed_url` 強制 https，token 不明文。安裝期間 kill switch 維持封鎖（D6），失敗還原到安裝前的服務啟停狀態（原本關閉的不打開）；status 判定帶 enabled 期望，guard／ntp／accel error 與連線逾時都非零結束。已是最新版只套用設定，重跑冪等；比 feed 新會警告降版。
 - 驗證：單元測試（config 解析、架構對照、版本比較、host key 記錄／不符中止、假 remote 的偵測與套用流程）、CI 交叉編譯五個目標。未實測：真路由器 SSH 安裝（TODO）。
 
 ### D10. 支援機型與範圍（2026-12-23，使用者決定）
