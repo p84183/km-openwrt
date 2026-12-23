@@ -93,7 +93,7 @@ func chooseFirewall(want string) (fw firewall, why string) {
 	if _, err := lookPath("nft"); err != nil {
 		why = "nft not installed"
 	} else if err := nftRun(nftProbe, "-c"); err != nil {
-		why = "nftables probe failed (" + err.Error() + ")"
+		why = "nftables probe failed (" + probeSummary(err) + ")"
 	} else {
 		return nftFirewall{}, "nftables probe ok"
 	}
@@ -101,6 +101,28 @@ func chooseFirewall(want string) (fw firewall, why string) {
 		return nftFirewall{}, why + ", iptables-restore not installed either"
 	}
 	return newIptFirewall(), why
+}
+
+// probeSummary shortens a failed nft probe to one line for the log: nft
+// prints every rejected rule with its source line and a ^^^ marker, which
+// on a kernel without nftables sets (OpenWrt 19.07 vendor firmware) is a
+// screenful that looks like a fault although kmvpn just uses iptables.
+// Keeps the first "Error:" message and counts the rest.
+func probeSummary(err error) string {
+	var errs []string
+	for _, l := range strings.Split(err.Error(), "\n") {
+		if i := strings.Index(l, "Error: "); i >= 0 {
+			errs = append(errs, strings.TrimSpace(l[i+len("Error: "):]))
+		}
+	}
+	if len(errs) == 0 {
+		first, _, _ := strings.Cut(err.Error(), "\n")
+		return first
+	}
+	if len(errs) == 1 {
+		return errs[0]
+	}
+	return fmt.Sprintf("%s; %d more errors", errs[0], len(errs)-1)
 }
 
 // otherFirewall is the backend not chosen: its leftovers (an older kmvpn,
