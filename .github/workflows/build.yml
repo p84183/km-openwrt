@@ -203,3 +203,25 @@ jobs:
         run: |
           go build -o "$RUNNER_TEMP/kmvpn" ./cmd/kmvpn
           sudo env KMVPN_FW=iptables scripts/test-guard-netns.sh "$RUNNER_TEMP/kmvpn"
+
+  # Keep only the newest 3 "packages" artifacts (~60MB each). Runs
+  # after a successful main/tag/dispatch build, never on PRs, so a PR
+  # build cannot delete other runs' artifacts; old PR artifacts are
+  # pruned here once they fall out of the newest 3 (they also expire
+  # after 3 days). Best-effort: failure never blocks the build.
+  cleanup-artifacts:
+    if: always() && github.event_name != 'pull_request' && (needs.test.result == 'success' || needs.verify.result == 'success' || needs.release.result == 'success')
+    needs: [test, verify, release]
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    continue-on-error: true
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/artifacts?per_page=100" \
+            --jq '.artifacts[] | select(.name == "packages" and .expired == false) | "\(.created_at) \(.id)"' \
+            | sort -r | tail -n +4 | while read -r _ id; do
+                gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$id" || true
+              done
