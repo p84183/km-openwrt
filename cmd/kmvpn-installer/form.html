@@ -21,6 +21,7 @@
   .row { display: flex; gap: 12px; }
   .row > div { flex: 1; min-width: 0; }
   .hint { color: #777; font-size: 12px; margin-top: 2px; }
+  #line_retry { padding: 6px 12px; font-size: 14px; margin-top: 6px; }
   fieldset { border: 1px solid #ddd; border-radius: 6px; margin: 16px 0 0; padding: 8px 14px 14px; }
   legend { font-size: 14px; padding: 0 4px; }
   .check { display: flex; align-items: flex-start; gap: 8px; margin: 10px 0 0; font-size: 14px; }
@@ -89,7 +90,8 @@
       <option value="0">自動（第一條線路）</option>
     </select>
     <div class="hint" id="line_hint">抓取最新線路中…</div>
-    <div class="row" id="manual_line">
+    <button type="button" id="line_retry" style="display:none">重新抓取</button>
+    <div class="row" id="manual_line" style="display:none">
       <div>
         <label for="line_id">線路 ID（0 = 自動）</label>
         <input type="number" id="line_id" name="line_id" value="0" min="0" autocomplete="off">
@@ -289,55 +291,102 @@ $("close_btn").addEventListener("click", async () => {
 // The line list needs no account: the server fetches it on open
 // (Account=0, like the app before login). Grouped by country like
 // LuCI: picking the country means any of its lines (server_id 0),
-// picking a server under it pins that server. On failure the
-// manual line_id/server_id inputs stay and the reason is shown.
+// picking a server under it pins that server. A failed fetch
+// retries automatically after 2s, 5s, then 10s (four attempts in
+// all, never more); only when every attempt fails do the manual
+// line_id/server_id inputs and the 重新抓取 button appear, with
+// the reason. The button runs the same round again (the server
+// caches only successes, so it really asks the API again), and a
+// successful round keeps whatever was typed manually as the menu
+// selection.
+const LINE_RETRY_DELAYS = [2000, 5000, 10000];
+let linesLoading = false;
 async function loadLines() {
+  if (linesLoading) return; // one round at a time
+  linesLoading = true;
+  const retry = $("line_retry"), hint = $("line_hint");
+  retry.disabled = true;
+  retry.textContent = "抓取中…";
+  hint.textContent = "抓取最新線路中…";
+  hint.classList.remove("warn");
   try {
-    const r = await fetch("lines");
-    const j = await r.json().catch(() => ({}));
-    if (!r.ok || j.error) throw new Error(j.error || ("HTTP " + r.status));
-    const sel = $("line");
-    for (const l of j.lines) {
-      const group = document.createElement("optgroup");
-      group.label = l.country && l.country.length === 2 ? l.name + " (" + l.country + ")" : l.name;
-      const any = document.createElement("option");
-      any.value = String(l.line_id);
-      any.textContent = l.name + "（任一線路）";
-      group.appendChild(any);
-      for (const srv of l.servers || []) {
-        const o = document.createElement("option");
-        o.value = l.line_id + "-" + srv.server_id;
-        o.textContent = "　" + l.name + " - " + srv.name;
-        group.appendChild(o);
+    for (let attempt = 0; ; attempt++) {
+      if (attempt) {
+        hint.textContent = "抓取最新線路中…（自動重試 " +
+          attempt + "/" + LINE_RETRY_DELAYS.length + "）";
+        hint.classList.remove("warn");
       }
-      sel.appendChild(group);
+      try {
+        const r = await fetch("lines");
+        const j = await r.json().catch(() => ({}));
+        if (!r.ok || j.error) throw new Error(j.error || ("HTTP " + r.status));
+        const sel = $("line");
+        if (!$("line_id").disabled) { // manual entry was in use
+          const lid = Math.max(0, parseInt($("line_id").value, 10) || 0);
+          const sid = Math.max(0, parseInt($("server_id").value, 10) || 0);
+          wantedLine = sid ? lid + "-" + sid : String(lid);
+        }
+        sel.innerHTML = '<option value="0">自動（第一條線路）</option>';
+        for (const l of j.lines) {
+          const group = document.createElement("optgroup");
+          group.label = l.country && l.country.length === 2 ? l.name + " (" + l.country + ")" : l.name;
+          const any = document.createElement("option");
+          any.value = String(l.line_id);
+          any.textContent = l.name + "（任一線路）";
+          group.appendChild(any);
+          for (const srv of l.servers || []) {
+            const o = document.createElement("option");
+            o.value = l.line_id + "-" + srv.server_id;
+            o.textContent = "　" + l.name + " - " + srv.name;
+            group.appendChild(o);
+          }
+          sel.appendChild(group);
+        }
+        if (![...sel.options].some(o => o.value === wantedLine)) {
+          const o = document.createElement("option");
+          o.value = wantedLine;
+          o.textContent = "#" + wantedLine + "（不在最新清單）";
+          sel.appendChild(o);
+        }
+        sel.value = wantedLine;
+        sel.disabled = false;
+        retry.style.display = "none";
+        $("manual_line").style.display = "none";
+        for (const id of ["line_id", "server_id"]) $(id).disabled = true;
+        hint.innerHTML = '最新線路清單。選國家 = 任一線路，選指定伺服器 = 只用那台。' +
+          ' <a href="#" id="manual_toggle">手動填寫</a>';
+        $("manual_toggle").addEventListener("click", ev => {
+          ev.preventDefault();
+          const [lid, sid] = sel.value.split("-");
+          $("line_id").value = lid; $("server_id").value = sid || 0;
+          sel.disabled = true;
+          $("manual_line").style.display = "";
+          for (const id of ["line_id", "server_id"]) $(id).disabled = false;
+          hint.textContent = "手動填寫線路 ID 與伺服器 ID（0 = 自動/任一）。";
+        });
+        return;
+      } catch (e) {
+        if (attempt >= LINE_RETRY_DELAYS.length) throw e;
+        const delay = LINE_RETRY_DELAYS[attempt];
+        hint.textContent = e.message + "，" + delay / 1000 +
+          " 秒後自動重試（" + (attempt + 1) + "/" + LINE_RETRY_DELAYS.length + "）…";
+        hint.classList.add("warn");
+        await new Promise(resolve => setTimeout(resolve, delay));
+      }
     }
-    if (![...sel.options].some(o => o.value === wantedLine)) {
-      const o = document.createElement("option");
-      o.value = wantedLine;
-      o.textContent = "#" + wantedLine + "（已儲存，不在最新清單）";
-      sel.appendChild(o);
-    }
-    sel.value = wantedLine;
-    sel.disabled = false;
-    $("manual_line").style.display = "none";
-    for (const id of ["line_id", "server_id"]) $(id).disabled = true;
-    $("line_hint").innerHTML = '最新線路清單。選國家 = 任一線路，選指定伺服器 = 只用那台。' +
-      ' <a href="#" id="manual_toggle">手動填寫</a>';
-    $("manual_toggle").addEventListener("click", ev => {
-      ev.preventDefault();
-      const [lid, sid] = sel.value.split("-");
-      $("line_id").value = lid; $("server_id").value = sid || 0;
-      sel.disabled = true;
-      $("manual_line").style.display = "";
-      for (const id of ["line_id", "server_id"]) $(id).disabled = false;
-      $("line_hint").textContent = "手動填寫線路 ID 與伺服器 ID（0 = 自動/任一）。";
-    });
   } catch (e) {
-    $("line_hint").textContent = e.message + "，請手動填線路 ID。";
-    $("line_hint").classList.add("warn");
+    hint.textContent = e.message + "，請手動填線路 ID。";
+    hint.classList.add("warn");
+    $("manual_line").style.display = "";
+    for (const id of ["line_id", "server_id"]) $(id).disabled = false;
+    retry.style.display = "";
+    retry.disabled = false;
+    retry.textContent = "重新抓取";
+  } finally {
+    linesLoading = false;
   }
 }
+$("line_retry").addEventListener("click", loadLines);
 
 prefill().then(loadLines);
 </script>
