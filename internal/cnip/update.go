@@ -30,6 +30,11 @@ var UserAgent = "kmvpn"
 // MinNets rejects obviously broken downloads (the list has ~8800 networks).
 const MinNets = 3000
 
+// maxDownload caps the APNIC file (about 10 MB today) so a broken or
+// hostile server cannot stream forever into the parser; the count cap
+// (MaxNets) bounds what a well-formed file can turn into.
+var maxDownload int64 = 32 << 20
+
 // Updater keeps an online copy of the list, the way the app does
 // (KmApplicationModel.initIPTable / RouteTableManager.processRemoteWebData):
 // fetch the .md5 first and download the whole file only when it changed.
@@ -107,8 +112,16 @@ func (u *Updater) update(ctx context.Context, prev State, st *State) (*List, err
 		return nil, fmt.Errorf("下載清單失敗：%w", err)
 	}
 	defer resp.Body.Close()
+	if resp.ContentLength > maxDownload {
+		return nil, fmt.Errorf("清單太大（%d bytes，上限 %d），不採用", resp.ContentLength, maxDownload)
+	}
 	h := md5.New()
-	l, err := ParseAPNIC(io.TeeReader(resp.Body, h), "CN")
+	var got int64
+	count := writerFunc(func(p []byte) (int, error) { got += int64(len(p)); return len(p), nil })
+	l, err := ParseAPNIC(io.TeeReader(io.LimitReader(resp.Body, maxDownload+1), io.MultiWriter(h, count)), "CN")
+	if got > maxDownload {
+		return nil, fmt.Errorf("清單超過 %d bytes，不採用", maxDownload)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("解析清單失敗：%w", err)
 	}
@@ -247,3 +260,7 @@ func Pick(downloaded, builtin string) (*List, string, error) {
 	}
 	return b, builtin, nil
 }
+
+type writerFunc func([]byte) (int, error)
+
+func (f writerFunc) Write(p []byte) (int, error) { return f(p) }

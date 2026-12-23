@@ -366,13 +366,11 @@ func nftListTable(family, table string) (string, error) {
 	return string(out), err
 }
 
-// nftExec runs the nft binary; a variable for the tests.
+// nftExec runs the nft binary through runExternal (timeout, output cap,
+// shutdown budget); a variable for the tests.
 var nftExec = func(args ...string) ([]byte, error) {
-	out, err := exec.Command("nft", args...).CombinedOutput()
-	if err != nil {
-		return out, fmt.Errorf("nft: %v %s", err, strings.TrimSpace(string(out)))
-	}
-	return out, nil
+	out, err := runExternal("", "nft", args...)
+	return []byte(out), err
 }
 
 // nftRun runs nft on script with extra flags ("-c": check only).

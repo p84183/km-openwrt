@@ -131,11 +131,14 @@ start_service() {
 	procd_set_param respawn 3600 5 0
 	# on stop kmvpn restarts dnsmasq before it lifts the kill switch, which
 	# takes 4 s or more on slow routers; procd's default is SIGKILL after 5 s.
-	# Worst case the stop queues behind an fwWatch round that is itself
-	# stuck in a hook (30 s) plus the dnsmasq wait (10 s), then runs its
-	# own unpin hook (30 s): 90 s covers that, so kmvpn ends a stuck hook
-	# itself instead of procd SIGKILLing it mid-cleanup (DECISIONS D4i).
-	# The kill switch stays up the whole time; a normal stop takes seconds.
+	# kmvpn's shutdown budget is 80 s from SIGTERM (35 s teardown and
+	# background join, then DNS unpin and guard removal in one flock
+	# section, every command tightened to the phase; DECISIONS D11), and
+	# a stop can also queue behind an fwWatch round stuck in a hook
+	# (30 s) plus the dnsmasq wait (10 s) before its own unpin hook
+	# (DECISIONS D4i): 90 s covers both, so kmvpn ends a stuck hook
+	# itself instead of procd SIGKILLing it mid-cleanup. The kill switch
+	# stays up the whole time; a normal stop takes seconds.
 	procd_set_param term_timeout 90
 	procd_set_param stdout 1
 	procd_set_param stderr 1

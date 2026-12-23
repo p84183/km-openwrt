@@ -6,15 +6,14 @@ import (
 	"log"
 	"os"
 	"os/exec"
-	"strings"
 	"time"
 )
 
 // hookTimeout limits one hook run. Restarting dnsmasq takes about 4 s on a
 // slow router; without a limit a stuck hook would keep its lock, and block
-// every later hook and the service stop. procd's term_timeout (90 s, init
-// script) covers a stuck fwWatch hook plus the stop's own unpin hook, so
-// kmvpn itself cleans up a stuck hook (DECISIONS D4i).
+// every later hook and the service stop. During shutdown it is tightened
+// to the shutdown budget (exec.go), which with procd's term_timeout 90 s
+// (init script, DECISIONS D4i/D11) leaves kmvpn itself to end a stuck hook.
 var hookTimeout = 30 * time.Second
 
 // runHook runs the hook and reports whether it worked. A hook that is
@@ -29,22 +28,31 @@ func (c *Client) runHook(action string, env []string) error {
 		log.Printf("hook %s: %v", action, err)
 		return fmt.Errorf("hook %s: %w", action, err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), hookTimeout)
+	timeout, err := extTimeout(hookTimeout)
+	if err != nil {
+		err = fmt.Errorf("hook %s: skipped, %w", action, err)
+		log.Printf("%v", err)
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, c.cfg.Hook, action)
 	cmd.Env = append(os.Environ(), env...)
 	// children of the hook may keep the output pipe open
 	cmd.WaitDelay = 2 * time.Second
 	killAll := killGroup(cmd)
-	out, err := cmd.CombinedOutput()
+	buf := &cappedBuffer{max: extCmdMaxOut}
+	cmd.Stdout, cmd.Stderr = buf, buf
+	err = cmd.Run()
+	out := excerpt(buf.String())
 	if ctx.Err() != nil && err != nil {
 		killAll()
-		err = fmt.Errorf("hook %s: not finished after %s %s", action, hookTimeout, strings.TrimSpace(string(out)))
+		err = fmt.Errorf("hook %s: not finished after %s %s", action, timeout, out)
 		log.Printf("%v", err)
 		return err
 	}
 	if err != nil {
-		err = fmt.Errorf("hook %s: %v %s", action, err, strings.TrimSpace(string(out)))
+		err = fmt.Errorf("hook %s: %v %s", action, err, out)
 		log.Printf("%v", err)
 		return err
 	}

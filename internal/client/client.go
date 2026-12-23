@@ -30,6 +30,18 @@ const (
 	tcpLoginTimeout = 2 * time.Second
 	dialTimeout     = 5 * time.Second
 	fatalRetryAfter = 10 * time.Minute
+
+	// Caps on what the API / a server may ask for (CheckAvailable): a
+	// broken or hostile answer must not turn into an unbounded login
+	// loop over an unbounded server list. The apps' values are far
+	// below these (TryTimes 2-3, Timeout about a second, a handful of
+	// servers per line).
+	maxTryTimes   = 10
+	maxLoginWait  = 5 * time.Second
+	maxCandidates = 64
+	// changeServerMin spaces SHOULD_CHANGE_SERVER restarts: the server
+	// asking again at once must not spin the API/login loop
+	changeServerMin = 10 * time.Second
 )
 
 // Like the apps, a VPN that never came up since start gives up blocking:
@@ -90,6 +102,7 @@ type Client struct {
 	lastRx     uint64 // last counters written to status.json (statusLoop only)
 	lastTx     uint64
 	reconnects int
+	lastChange time.Time // last SHOULD_CHANGE_SERVER (throttle, cycle)
 
 	cnMu sync.Mutex // guards cn, up, line and cfg.Mode/ChosenMode (list updates, mode changes)
 	cn   *cnip.List // smart mode / split DNS only
@@ -142,9 +155,10 @@ type Client struct {
 	// reused its pid meanwhile, the two cannot be told apart (the
 	// window is one claim failure plus a pid wrap, accepted).
 	prevOwner atomic.Int64
-	// stopped: shutdownGuard has run (or is running); background
-	// goroutines that were queued on the flock must not arm the guard
-	// or move dnsmasq again after it.
+	// stopped: shutdown has begun (beginShutdown, at ctx cancel, not
+	// only in shutdownGuard); background goroutines and signal
+	// handlers check it before installing anything, so nothing puts
+	// the guard or the DNS pin back after shutdown removed them.
 	stopped atomic.Bool
 	// guardPending: wanted but not loaded (the load failed; what was loaded
 	// before stays, and c.guard says what that is). retryGuard tries again.
@@ -155,8 +169,74 @@ type Client struct {
 	tookOver     atomic.Bool   // takeOver ran: status writes stop once superseded
 	cnReady      atomic.Bool   // mainland list loaded (smart mode / split DNS)
 	configErr    error         // config invalid: block and wait, do not connect
+	// cnPending: mainland routes of a list update (or bringUp) that
+	// could not be changed yet, under cnMu; cnErr is its red text, part
+	// of guardErrorTextLocked, written only with cnMu+guardMu held
+	// (setCNRouteErr). The pending is bound to its tunnel by the
+	// upState pointer itself.
+	cnPending *cnRoutePending
+	cnErr     string
+	// bg joins the goroutines Run started (status, fwWatch, list
+	// updater) before shutdownGuard removes the guard; the join holds
+	// no flock, so fwWatch's flock section can finish.
+	bg            sync.WaitGroup
+	shutdownOnce  sync.Once
+	shutdownStart atomic.Int64 // unix nano, beginShutdown
+	runReturned   atomic.Bool  // Run is done: the watcher must not set a budget
 
 	dnsWait time.Duration // how long to wait for dnsmasq after restarting it
+}
+
+// Shutdown budgets (DECISIONS D11), from ctx cancel: teardown and the
+// background join get shutdownJoinBudget, then removing the DNS pin and
+// the guard gets the rest of shutdownBudget. Every external command,
+// hook and route batch in between is tightened to the phase's wall clock
+// (exec.go extDeadline), so the worst case is the budget plus a command's
+// WaitDelay, not a round of ten 10 s commands plus a 30 s hook. The total
+// stays under procd's term_timeout 90 s (init script; PR C set the same
+// 90 for its flock-held hook), so kmvpn finishes its own cleanup instead
+// of being SIGKILLed mid-removal; a normal stop takes seconds.
+var (
+	shutdownJoinBudget = 35 * time.Second
+	shutdownBudget     = 80 * time.Second
+)
+
+// beginShutdown marks stopped and starts the join phase's budget. It runs
+// at ctx cancel (Run's watcher) or, for a Run that ends without one,
+// before the join in Run.
+func (c *Client) beginShutdown() {
+	c.shutdownOnce.Do(func() {
+		if c.runReturned.Load() {
+			return
+		}
+		now := time.Now()
+		c.shutdownStart.Store(now.UnixNano())
+		c.stopped.Store(true)
+		setExtDeadline(now.Add(shutdownJoinBudget))
+	})
+}
+
+// waitBg joins the background goroutines, giving up after d: the phase
+// budget should already have ended their work, this is the backstop so a
+// stuck goroutine cannot keep the guard/DNS removal from running at all
+// (stopped still keeps it from installing anything new).
+func (c *Client) waitBg(d time.Duration) bool {
+	done := make(chan struct{})
+	go func() { c.bg.Wait(); close(done) }()
+	if d <= 0 {
+		select {
+		case <-done:
+			return true
+		default:
+			return false
+		}
+	}
+	select {
+	case <-done:
+		return true
+	case <-time.After(d):
+		return false
+	}
 }
 
 func New(cfg *Config) *Client {
@@ -195,37 +275,64 @@ var initRetry = 5 * time.Second
 // invalid config) keeps the LAN blocked with the reason on the LuCI page
 // and retries, instead of exiting and leaving the LAN direct. A non-nil
 // return keeps the guard and DNS pin in place for the procd respawn.
+// Shutdown joins the background goroutines (bounded by the shutdown
+// budget, beginShutdown) before shutdownGuard removes anything, and the
+// join holds no flock: fwWatch's flock section must be able to finish.
 func (c *Client) Run(ctx context.Context) (err error) {
-	var shutdownErr error // guard / DNS not removed on stop: stays red
 	c.status.update(func(s *Status) { *s = Status{State: StateStarting, Since: time.Now().Unix()} })
-	statusCtx, cancelStatus := context.WithCancel(ctx)
-	defer cancelStatus()
-	go c.statusLoop(statusCtx)
+	bgCtx, cancelBg := context.WithCancel(ctx)
+	c.bg.Go(func() { c.statusLoop(bgCtx) })
+	// the shutdown budget starts at SIGTERM, not after the session
+	// teardown it has to bound
+	runDone := make(chan struct{})
 	defer func() {
-		if err != nil {
-			// procd restarts kmvpn; the guard stays until the new one
-			// takes over, and the page keeps showing why
-			c.status.update(func(s *Status) { s.State, s.Message = StateError, err.Error() })
-			return
-		}
-		c.status.update(func(s *Status) {
-			s.State, s.Message, s.KillSwitch, s.DNSRedirect, s.KillSwitchPaused = StateStopped, "", false, false, false
-			s.BlockIPv6, s.GuardError, s.DNSError, s.NTPError, s.AccelError, s.AccelOff = false, "", "", "", "", false
-			if shutdownErr != nil {
-				// the guard or the DNS pin could not be removed:
-				// LAN may still be blocked, or dnsmasq still points
-				// at a dead forwarder. "kmvpn cleanup" (service_stopped)
-				// retries and clears this. LuCI shows it while stopped.
-				s.Message, s.GuardError = shutdownErr.Error(), shutdownErr.Error()
-			}
-		})
+		c.runReturned.Store(true)
+		clearExtDeadline()
+		close(runDone)
 	}()
-	defer func() {
-		if p := c.dns.Load(); p != nil { // switchMode may start or stop it
-			p.Close()
+	go func() {
+		select {
+		case <-ctx.Done():
+			c.beginShutdown()
+		case <-runDone:
 		}
 	}()
+	err = c.runLoop(ctx, bgCtx)
 
+	c.beginShutdown()
+	cancelBg()
+	joinLeft := time.Until(time.Unix(0, c.shutdownStart.Load()).Add(shutdownJoinBudget + 5*time.Second))
+	if !c.waitBg(max(joinLeft, 0)) { // fwWatch / list updater / status
+		log.Printf("background work did not stop within the shutdown budget; removing the guard anyway")
+	}
+	// removal phase: the rest of the budget, for the unpin hook and the
+	// guard commands in shutdownGuard's flock section
+	setExtDeadline(time.Unix(0, c.shutdownStart.Load()).Add(shutdownBudget))
+	shutdownErr := c.shutdownGuard(err != nil)
+	if p := c.dns.Load(); p != nil { // switchMode may start or stop it
+		p.Close()
+	}
+	if err != nil {
+		// procd restarts kmvpn; the guard stays until the new one
+		// takes over, and the page keeps showing why
+		c.status.update(func(s *Status) { s.State, s.Message = StateError, err.Error() })
+		return err
+	}
+	c.status.update(func(s *Status) {
+		s.State, s.Message, s.KillSwitch, s.DNSRedirect, s.KillSwitchPaused = StateStopped, "", false, false, false
+		s.BlockIPv6, s.GuardError, s.DNSError, s.NTPError, s.AccelError, s.AccelOff = false, "", "", "", "", false
+		if shutdownErr != nil {
+			// the guard or the DNS pin could not be removed:
+			// LAN may still be blocked, or dnsmasq still points
+			// at a dead forwarder. "kmvpn cleanup" (service_stopped)
+			// retries and clears this. LuCI shows it while stopped.
+			s.Message, s.GuardError = shutdownErr.Error(), shutdownErr.Error()
+		}
+	})
+	return nil
+}
+
+func (c *Client) runLoop(ctx, bgCtx context.Context) error {
 	// kill switch / DNS redirect first, for the whole run: the LAN is also
 	// covered before the first connection, while reconnecting, and while
 	// startup below is still failing. In smart mode the list is not loaded
@@ -233,14 +340,9 @@ func (c *Client) Run(ctx context.Context) (err error) {
 	// smart one once the list is in. An account problem pauses the kill
 	// switch (see pauseKillSwitch).
 	c.takeOver()
-	defer func() { shutdownErr = c.shutdownGuard(err != nil) }()
-	{
-		// put the rules back after fw3/fw4 rebuilt the firewall, retry a
-		// guard / DNS pin that failed (stopped before the guard removal)
-		ctx, cancel := context.WithCancel(ctx)
-		defer cancel()
-		go c.fwWatch(ctx)
-	}
+	// put the rules back after fw3/fw4 rebuilt the firewall, retry a
+	// guard / DNS pin that failed (stopped before the guard removal)
+	c.bg.Go(func() { c.fwWatch(bgCtx) })
 
 	if err := c.init(ctx); err != nil {
 		return err // ctx cancelled, or superseded
@@ -250,9 +352,7 @@ func (c *Client) Run(ctx context.Context) (err error) {
 	}
 
 	if c.cfg.CNAutoUpdate() { // does nothing while no list is in use
-		ctx, cancel := context.WithCancel(ctx)
-		defer cancel()
-		go c.cnUpdateLoop(ctx)
+		c.bg.Go(func() { c.cnUpdateLoop(bgCtx) })
 	}
 
 	started, grace := time.Now(), firstConnectGrace()
@@ -414,7 +514,7 @@ func errText(v *atomic.Value) string {
 // merged, so no source can overwrite another away. Caller holds guardMu.
 func (c *Client) guardErrorTextLocked() string {
 	var parts []string
-	for _, p := range []string{c.guardErr, c.ensureErr, c.otherErr,
+	for _, p := range []string{c.guardErr, c.cnErr, c.ensureErr, c.otherErr,
 		errText(&c.lockErr), errText(&c.claimErr), c.initErr} {
 		if p != "" {
 			parts = append(parts, p)
@@ -576,10 +676,10 @@ func (c *Client) candidates(av api.Available) []candidate {
 	}
 	var out []candidate
 	if av.ServerPriority == 0 { // by server: first protocol of every server, then the second...
-		for i := 0; ; i++ {
+		for i := 0; len(out) < maxCandidates; i++ {
 			added := false
 			for _, s := range servers {
-				if p := protos(s); i < len(p) {
+				if p := protos(s); i < len(p) && len(out) < maxCandidates {
 					out = append(out, candidate{s, p[i]})
 					added = true
 				}
@@ -591,7 +691,9 @@ func (c *Client) candidates(av api.Available) []candidate {
 	} else { // by protocol: every protocol of the first server, then the next server
 		for _, s := range servers {
 			for _, p := range protos(s) {
-				out = append(out, candidate{s, p})
+				if len(out) < maxCandidates {
+					out = append(out, candidate{s, p})
+				}
 			}
 		}
 	}
@@ -642,13 +744,7 @@ func (c *Client) cycle(ctx context.Context) error {
 		return fmt.Errorf("線路 %d 沒有可用的伺服器", line)
 	}
 
-	tries, loginTimeout := 3, time.Second
-	if av.TryTimes > 0 {
-		tries = av.TryTimes
-	}
-	if av.Timeout > 0 {
-		loginTimeout = time.Duration(av.Timeout) * time.Millisecond
-	}
+	tries, loginTimeout := loginParams(av)
 
 	for i := 0; i < len(cands) && ctx.Err() == nil; {
 		cand := cands[i]
@@ -663,6 +759,11 @@ func (c *Client) cycle(ctx context.Context) error {
 		case errors.Is(res.err, errTokenRejected):
 			return res.err // the other servers need a new token too
 		case res.changeServer:
+			if wait := c.changeServerWait(time.Now()); wait > 0 {
+				log.Printf("server keeps asking to change server; waiting %s", wait.Round(time.Second))
+				sleep(ctx, wait)
+			}
+			c.lastChange = time.Now()
 			return nil
 		case res.connected:
 			c.reconnects++
@@ -676,6 +777,31 @@ func (c *Client) cycle(ctx context.Context) error {
 		return nil
 	}
 	return errors.New("所有伺服器都連線失敗")
+}
+
+// loginParams is CheckAvailable's TryTimes/Timeout with the defaults
+// (3 tries, 1 s) and the caps above applied.
+func loginParams(av api.Available) (tries int, timeout time.Duration) {
+	tries, timeout = 3, time.Second
+	if av.TryTimes > 0 {
+		tries = min(av.TryTimes, maxTryTimes)
+	}
+	if av.Timeout > 0 {
+		// clamp the milliseconds first: a huge Timeout multiplied into a
+		// Duration overflows to a negative wait that is already over
+		timeout = time.Duration(min(av.Timeout, int(maxLoginWait/time.Millisecond))) * time.Millisecond
+	}
+	return
+}
+
+// changeServerWait is how long a SHOULD_CHANGE_SERVER restart must wait
+// to keep changeServerMin between them (0 for the first, or after a
+// session that stayed up).
+func (c *Client) changeServerWait(now time.Time) time.Duration {
+	if c.lastChange.IsZero() {
+		return 0
+	}
+	return max(changeServerMin-now.Sub(c.lastChange), 0)
 }
 
 func portOf(c candidate) string {
@@ -700,14 +826,29 @@ func (c *Client) session(ctx context.Context, cand candidate, memberIP string, t
 	label := fmt.Sprintf("%s %s:%d", cand.protocol, cand.server.ServerIP, port)
 	log.Printf("[%s] connecting", label)
 
+	if ctx.Err() != nil {
+		res.err = ctx.Err()
+		return
+	}
 	conn, err := tunnel.Dial(cand.protocol, cand.server.ServerIP, port, dialTimeout)
 	if err != nil {
 		res.err = err
 		return
 	}
 	defer conn.Close()
+	// shutting down closes the connection at once, so a login wait (or
+	// the packet loop) does not sit out its timeout first
+	done := make(chan struct{})
+	defer close(done)
+	go func() {
+		select {
+		case <-ctx.Done():
+			conn.Close()
+		case <-done:
+		}
+	}()
 
-	li, err := c.login(conn, memberIP, tries, loginTimeout)
+	li, err := c.login(ctx, conn, memberIP, tries, loginTimeout)
 	if err != nil {
 		res.err = err
 		return
@@ -721,8 +862,7 @@ func (c *Client) session(ctx context.Context, cand candidate, memberIP string, t
 		res.err = fmt.Errorf("設定網路介面失敗：%w", err)
 		return
 	}
-	defer up.down()
-	defer c.setUp(nil)
+	defer c.downUp(up)
 	res.connected = true
 	c.wasUp, c.everUp = true, true
 
@@ -746,10 +886,13 @@ func (c *Client) session(ctx context.Context, cand candidate, memberIP string, t
 	return
 }
 
-func (c *Client) login(conn tunnel.Conn, memberIP string, tries int, timeout time.Duration) (proto.LoginInfo, error) {
+func (c *Client) login(ctx context.Context, conn tunnel.Conn, memberIP string, tries int, timeout time.Duration) (proto.LoginInfo, error) {
 	payload := proto.LoginPayload(uint32(c.cfg.Account), byte(c.cfg.ClientType), c.token, memberIP)
 	var lastErr error = errors.New("登入逾時")
 	for t := 0; t < tries; t++ {
+		if ctx.Err() != nil {
+			return proto.LoginInfo{}, ctx.Err()
+		}
 		if err := conn.SendCommand(proto.CmdLogin, payload); err != nil {
 			return proto.LoginInfo{}, err
 		}
@@ -757,6 +900,9 @@ func (c *Client) login(conn tunnel.Conn, memberIP string, tries int, timeout tim
 		for {
 			_, msg, err := conn.Receive(deadline)
 			if err != nil {
+				if ctx.Err() != nil {
+					return proto.LoginInfo{}, ctx.Err()
+				}
 				var ne net.Error
 				if errors.As(err, &ne) && ne.Timeout() {
 					break
@@ -844,9 +990,6 @@ func (c *Client) syncCounters() {
 // forward moves packets until the connection dies. It reports whether the
 // server asked us to change server.
 func (c *Client) forward(ctx context.Context, conn tunnel.Conn, tun *netcfg.Tun) (bool, error) {
-	done := make(chan struct{})
-	defer close(done)
-
 	upErr := make(chan error, 1)
 	go func() {
 		buf := make([]byte, 65535)
@@ -866,14 +1009,6 @@ func (c *Client) forward(ctx context.Context, conn tunnel.Conn, tun *netcfg.Tun)
 			c.tx.Add(uint64(n))
 		}
 	}()
-	go func() {
-		select {
-		case <-ctx.Done():
-			conn.Close() // unblock Receive
-		case <-done:
-		}
-	}()
-
 	probing := false
 	for {
 		select {
@@ -959,7 +1094,7 @@ func (c *Client) bringUp(serverIP net.IP, li proto.LoginInfo) (*upState, error) 
 	ok := false
 	defer func() {
 		if !ok {
-			u.down()
+			u.downLocked() // cnMu already held here
 		}
 	}()
 
@@ -972,6 +1107,7 @@ func (c *Client) bringUp(serverIP net.IP, li proto.LoginInfo) (*upState, error) 
 		return nil, err
 	}
 	defer rb.Close()
+	limitBatch(rb)
 
 	// keep the tunnel itself on the WAN
 	hr := netcfg.Route{Dst: hostNet(serverIP), Gateway: wan.Gateway, Dev: wan.Dev}
@@ -988,22 +1124,30 @@ func (c *Client) bringUp(serverIP net.IP, li proto.LoginInfo) (*upState, error) 
 	for _, n := range modeNets(c.cfg.Mode, c.cn, serverIP) {
 		add(n)
 	}
-	if dns := li.DNS.To4(); dns != nil && !dns.Equal(net.IPv4zero) {
-		add(hostNet(dns))
+	if r := dnsHostRoute(li.DNS, serverIP); r != nil {
+		add(r)
 	}
-	failed := 0
-	for _, r := range routes {
+	var failedNets []*net.IPNet
+	for i, r := range routes {
 		if err := rb.Add(r); err != nil {
-			failed++
-			if failed <= 3 {
+			if len(failedNets) < 3 {
 				log.Printf("route %s: %v", r, err)
+			}
+			failedNets = append(failedNets, r.Dst)
+			if errors.Is(err, netcfg.ErrBatchTimeout) {
+				// the batch is aborted: the rest count as failed
+				// without each waiting for its own ACK timeout
+				for _, r := range routes[i+1:] {
+					failedNets = append(failedNets, r.Dst)
+				}
+				break
 			}
 		}
 	}
-	if failed == len(routes) {
+	if len(failedNets) == len(routes) {
 		return nil, errors.New("無法加入任何路由")
 	}
-	log.Printf("%s up, %s mode, %d routes (%d failed), wan=%s", tun.Name, c.cfg.Mode, len(routes), failed, wan)
+	log.Printf("%s up, %s mode, %d routes (%d failed), wan=%s", tun.Name, c.cfg.Mode, len(routes), len(failedNets), wan)
 
 	// NTP rules, the hook and the DNS pointing are shared with a possible
 	// newer kmvpn: one flock section, and only while this one owns them
@@ -1039,6 +1183,14 @@ func (c *Client) bringUp(serverIP net.IP, li proto.LoginInfo) (*upState, error) 
 	u.pointDNSLocked()
 	ok = true
 	c.up = u
+	if len(failedNets) > 0 {
+		// part of the list is missing: pending + red text, fwWatch
+		// retries it like a failed list update instead of forgetting it
+		c.cnPending = &cnRoutePending{up: u, add: failedNets}
+		c.setCNRouteErr(fmt.Sprintf("路由加入失敗（%d 條），將自動重試", len(failedNets)))
+	} else {
+		c.clearCNRoutePendingLocked() // the full list is installed now
+	}
 	// connections that went direct before (and were taken over by the
 	// hardware) get routed again: into the tunnel now
 	c.flushAccel("tunnel up")
@@ -1092,11 +1244,36 @@ func (u *upState) pointDNSGuardLocked() {
 	u.c.reconcilePinLocked()
 }
 
-func (u *upState) down() {
+// downUp tears a tunnel down under cnMu, the same lock bringUp and
+// switchMode hold, so a mode switch or a list update cannot slip in
+// between unregistering c.up and clearing the DNS pin / forwarder and
+// then have this teardown undo its work (or the other way round).
+func (c *Client) downUp(u *upState) {
+	c.cnMu.Lock()
+	defer c.cnMu.Unlock()
+	if c.up == u {
+		c.up = nil
+	}
+	u.downLocked()
+}
+
+// down is downUp for a tunnel that was never registered (tests).
+func (u *upState) down() { u.c.downUp(u) }
+
+// downLocked is downUp with cnMu already held (bringUp's failure path).
+// Lock order cnMu -> guard flock -> guardMu, like bringUp/switchMode.
+// stopped does not skip the teardown: this is the session's own tunnel,
+// shutdownGuard runs only after runLoop returns and the background join,
+// and it removes the pin/guard itself; a superseded process (not the
+// owner) must not move the shared DNS/NTP state.
+func (u *upState) downLocked() {
+	if u.c.cnPending != nil && u.c.cnPending.up == u {
+		u.c.clearCNRoutePendingLocked() // its routes die with the tunnel
+	}
 	// DNS and NTP state are shared with a possible newer kmvpn: only the
 	// owner may move them, in one flock section
 	unlock, _ := u.c.lockGuard()
-	if u.c.isOwner() && !u.c.stopped.Load() {
+	if u.c.isOwner() {
 		if u.env != nil {
 			_ = u.c.runHook("down", u.env)
 		}
@@ -1126,6 +1303,7 @@ func (u *upState) down() {
 	}
 	if u.hostRoute != nil {
 		if rb, err := netcfg.NewRouteBatch(); err == nil {
+			limitBatch(rb)
 			_ = rb.Del(*u.hostRoute)
 			rb.Close()
 		}
@@ -1146,6 +1324,18 @@ func (c *Client) setDNS(server string, force bool) error {
 		env = append(env, "DNS_FORCE=1")
 	}
 	return c.runHook("dns", env)
+}
+
+// dnsHostRoute is the tunnel host route for the VPN's DNS, or nil when
+// there is none to add: no DNS, or the DNS is the server itself, whose
+// address must stay on the WAN (the host route in bringUp) — a tunnel
+// route for it would replace that and cut the tunnel's own traffic off,
+// and reconnecting would loop the same way.
+func dnsHostRoute(dns, serverIP net.IP) *net.IPNet {
+	if d := dns.To4(); d != nil && !d.Equal(net.IPv4zero) && !d.Equal(serverIP) {
+		return hostNet(d)
+	}
+	return nil
 }
 
 func hostNet(ip net.IP) *net.IPNet {
@@ -1169,6 +1359,9 @@ func (c *Client) armKillSwitch() {
 func (c *Client) armLocked() {
 	c.guardMu.Lock()
 	defer c.guardMu.Unlock()
+	if c.stopped.Load() {
+		return // shutting down: do not put the guard back
+	}
 	if !c.guardSet || (c.wantKS && !c.guard.KillSwitch) || c.guardPending != nil {
 		g := c.guard
 		if c.guardPending != nil {
@@ -1288,7 +1481,7 @@ func (c *Client) pauseKillSwitch() {
 	}
 	c.guardMu.Lock()
 	defer c.guardMu.Unlock()
-	if !c.wantKS {
+	if c.stopped.Load() || !c.wantKS {
 		return
 	}
 	if c.guardPending != nil {

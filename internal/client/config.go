@@ -180,7 +180,29 @@ func (c *Config) validate() error {
 	if err := httpx.CheckURL(c.CNUpdateURL); err != nil {
 		return fmt.Errorf("cn_update_url: %w", err)
 	}
+	// the split forwarder asks foreign_dns directly; a loopback or own
+	// address is dnsmasq, which forwards back to the forwarder
+	if ip := net.ParseIP(c.ForeignDNS); ip == nil || ip.To4() == nil || ip.IsLoopback() || ip.IsUnspecified() || isLocalAddr(ip) {
+		return fmt.Errorf("foreign_dns 必須是非本機的 IPv4 位址")
+	}
 	return nil
+}
+
+// isLocalAddr reports whether ip is one of this machine's own addresses
+// (the router's LAN address, say): asking it for DNS is asking dnsmasq,
+// the same recursion as loopback. A private address that is not ours
+// (a Pi-hole on the LAN) stays allowed.
+func isLocalAddr(ip net.IP) bool {
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return false
+	}
+	for _, a := range addrs {
+		if n, ok := a.(*net.IPNet); ok && n.IP.Equal(ip) {
+			return true
+		}
+	}
+	return false
 }
 
 // NTPBypass reports whether NTP should skip the tunnel (default on).

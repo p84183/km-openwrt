@@ -1,9 +1,14 @@
 package dnsproxy
 
 import (
+	"bytes"
+	"log"
 	"net"
+	"os"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"golang.org/x/net/dns/dnsmessage"
 
@@ -149,4 +154,118 @@ func TestNoAAAA(t *testing.T) {
 		}
 		p.SetVPNDNS("")
 	}
+}
+
+// Concurrent queries are capped: past the limit they are dropped (the
+// client retries) instead of spawning unbounded goroutines/sockets, and
+// a repeated failure is logged once, not per query.
+func TestInFlightCapAndLogDedup(t *testing.T) {
+	old := maxInFlight
+	defer func() { maxInFlight = old }()
+	maxInFlight = 2
+
+	// a silent upstream that counts what reaches it
+	up, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer up.Close()
+	var mu sync.Mutex
+	seen := 0
+	go func() {
+		buf := make([]byte, 2048)
+		for {
+			if _, _, err := up.ReadFromUDP(buf); err != nil {
+				return
+			}
+			mu.Lock()
+			seen++
+			mu.Unlock()
+		}
+	}()
+
+	p := &Proxy{Listen: "127.0.0.1:0", Foreign: up.LocalAddr().String()}
+	if err := p.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	conn, err := net.DialUDP("udp", nil, p.conn.LocalAddr().(*net.UDPAddr))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	for i := 0; i < 5; i++ {
+		if _, err := conn.Write(query("example.com.", dnsmessage.TypeA)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	time.Sleep(300 * time.Millisecond)
+	mu.Lock()
+	if seen != 2 {
+		t.Errorf("%d queries reached the upstream, want the cap 2 (rest dropped)", seen)
+	}
+	mu.Unlock()
+	if n := len(p.sem); n != 2 {
+		t.Errorf("semaphore holds %d, want 2", n)
+	}
+
+	var out bytes.Buffer
+	log.SetOutput(&out)
+	defer log.SetOutput(os.Stderr)
+	// dedup is by failure kind, not message: different names with the
+	// same failure must not each get a line
+	p.logf("vpn", "dns example.com.: vpn: timeout")
+	p.logf("vpn", "dns other.example.: vpn: timeout")
+	p.logf("vpn", "dns third.example.: vpn: timeout")
+	if n := strings.Count(out.String(), "timeout"); n != 1 {
+		t.Errorf("same failure kind logged %d times:\n%s", n, out.String())
+	}
+	p.logf("vpn+foreign", "dns other.example.: vpn: refused, foreign: refused")
+	if !strings.Contains(out.String(), "repeated 2 times") {
+		t.Errorf("suppressed count not reported:\n%s", out.String())
+	}
+}
+
+// The semaphore is released as queries finish, and the proxy can start
+// again after Close (a mode switch closing and reopening it).
+func TestSemReleaseAndRestart(t *testing.T) {
+	foreign := fakeDNS(t, map[string]string{"example.com.": "192.0.2.1"})
+	p := &Proxy{Listen: "127.0.0.1:0", Foreign: foreign}
+	if err := p.Start(); err != nil {
+		t.Fatal(err)
+	}
+	addr := p.conn.LocalAddr().String()
+	ask := func() {
+		t.Helper()
+		conn, err := net.Dial("udp", addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		if _, err := conn.Write(query("example.com.", dnsmessage.TypeA)); err != nil {
+			t.Fatal(err)
+		}
+		_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+		buf := make([]byte, 2048)
+		if _, err := conn.Read(buf); err != nil {
+			t.Fatalf("no answer: %v", err)
+		}
+	}
+	ask()
+	deadline := time.Now().Add(3 * time.Second)
+	for len(p.sem) != 0 {
+		if time.Now().After(deadline) {
+			t.Fatalf("semaphore still holds %d after the query finished", len(p.sem))
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err := p.Close(); err != nil {
+		t.Fatal(err)
+	}
+	p.Listen = addr
+	if err := p.Start(); err != nil {
+		t.Fatalf("restart: %v", err)
+	}
+	defer p.Close()
+	ask()
 }

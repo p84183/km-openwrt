@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"strings"
 	"testing"
 	"time"
 )
@@ -79,5 +80,21 @@ func TestRefusesHTTP(t *testing.T) {
 	c := New("http://example.com", false, 2, "zh_tw", "1.9")
 	if _, err := c.Login(context.Background(), 1, "x"); err == nil {
 		t.Fatal("http api_url accepted (password would go in clear text)")
+	}
+}
+
+// A hostile/broken ProtocolPriority cannot multiply candidates.
+func TestProtocolsDeduped(t *testing.T) {
+	for in, want := range map[string]string{
+		"udp,tcp":             "udp tcp",
+		"tcp,udp,tcp,udp,tcp": "tcp udp",
+		"udp,udp,udp,udp":     "udp",
+		"":                    "",
+		"bogus,UDP":           "udp",
+	} {
+		got := Server{ProtocolPriority: in}.Protocols()
+		if strings.Join(got, " ") != want {
+			t.Errorf("Protocols(%q) = %v, want %q", in, got, want)
+		}
 	}
 }

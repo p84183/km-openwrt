@@ -186,3 +186,80 @@ func TestChannelURL(t *testing.T) {
 		}
 	}
 }
+
+// An oversized package is refused from its Content-Length before any
+// byte is written; files.txt itself is count-capped.
+func TestSyncRejectsOversizedPackage(t *testing.T) {
+	old := maxFileBytes
+	defer func() { maxFileBytes = old }()
+	maxFileBytes = 8
+	files := map[string]string{
+		"apk/x/a.apk":     strings.Repeat("A", 100),
+		"apk/x/files.txt": sum(strings.Repeat("A", 100)) + "  a.apk\n",
+	}
+	srv := server(t, files)
+	c := &Client{URL: srv.URL + "/base/", Token: "secret", HTTP: srv.Client()}
+	dir := t.TempDir()
+	err := c.Sync(context.Background(), "apk/x", dir, func(string, ...any) {})
+	if err == nil || !strings.Contains(err.Error(), "太大") {
+		t.Fatalf("oversized package: %v", err)
+	}
+	for _, name := range []string{"a.apk", "a.apk.part"} {
+		if _, err := os.Stat(filepath.Join(dir, name)); !os.IsNotExist(err) {
+			t.Errorf("%s written for an oversized package", name)
+		}
+	}
+	// a truncated files.txt is an error, not a shorter list
+	files["apk/x/files.txt"] = strings.Repeat(sum("x")+"  x.apk\n", maxSyncFiles+1)
+	if _, err := parseList([]byte(files["apk/x/files.txt"])); err == nil {
+		t.Error("parseList accepted more than maxSyncFiles entries")
+	}
+	files["VERSION"] = strings.Repeat("1", maxVersionLen+1)
+	if _, err := c.Version(context.Background()); err == nil {
+		t.Error("oversized VERSION accepted")
+	}
+}
+
+// The sync total is checked before writing, counts files already in the
+// directory, and a failed sync still removes unlisted files so repeated
+// failures cannot accumulate packages on the flash.
+func TestSyncTotalCapAndFailureCleanup(t *testing.T) {
+	oldFile, oldSync := maxFileBytes, maxSyncBytes
+	defer func() { maxFileBytes, maxSyncBytes = oldFile, oldSync }()
+	maxFileBytes, maxSyncBytes = 100, 170 // files.txt itself is 144 bytes
+	a, b := strings.Repeat("A", 20), strings.Repeat("B", 20)
+	files := map[string]string{
+		"apk/x/a.apk":     a,
+		"apk/x/b.apk":     b,
+		"apk/x/files.txt": sum(a) + "  a.apk\n" + sum(b) + "  b.apk\n",
+	}
+	srv := server(t, files)
+	c := &Client{URL: srv.URL + "/base/", Token: "secret", HTTP: srv.Client()}
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "stale.apk"), []byte("x"), 0o644)
+	// a.apk (20) fits next to files.txt, b.apk would pass the total:
+	// refused from Content-Length before a byte is written
+	err := c.Sync(context.Background(), "apk/x", dir, func(string, ...any) {})
+	if err == nil || !strings.Contains(err.Error(), "總量") {
+		t.Fatalf("total cap: %v", err)
+	}
+	for _, name := range []string{"b.apk", "b.apk.part", "stale.apk"} {
+		if _, err := os.Stat(filepath.Join(dir, name)); !os.IsNotExist(err) {
+			t.Errorf("%s left after failed sync", name)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "a.apk")); err != nil {
+		t.Errorf("downloaded a.apk removed on failure: %v", err)
+	}
+	// the kept a.apk counts toward the total on the next sync too:
+	// raising the cap only enough for b.apk alone still refuses,
+	// because a.apk + files.txt are already there
+	maxSyncBytes = 180
+	if err := c.Sync(context.Background(), "apk/x", dir, func(string, ...any) {}); err == nil {
+		t.Fatal("existing files not counted toward the total")
+	}
+	maxSyncBytes = 200
+	if err := c.Sync(context.Background(), "apk/x", dir, func(string, ...any) {}); err != nil {
+		t.Fatalf("sync under the cap: %v", err)
+	}
+}

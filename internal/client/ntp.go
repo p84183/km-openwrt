@@ -90,6 +90,7 @@ func ntpRouteDown() {
 		return
 	}
 	defer rb.Close()
+	limitBatch(rb)
 	_ = rb.DelRule(ntpRule)
 	_ = rb.Del(netcfg.Route{Dst: &net.IPNet{IP: net.IPv4zero.To4(), Mask: net.CIDRMask(0, 32)}, Table: ntpTable})
 }

@@ -50,6 +50,9 @@ func (b *RouteBatch) DelRule(r Rule) error {
 }
 
 func (b *RouteBatch) rule(typ uint16, flags uint16, r Rule) error {
+	if err := b.check(); err != nil {
+		return err
+	}
 	h := fibRuleHdr{Family: unix.AF_INET, Table: unix.RT_TABLE_UNSPEC, Action: frActToTbl}
 	u32 := func(v uint32) []byte {
 		x := make([]byte, 4)

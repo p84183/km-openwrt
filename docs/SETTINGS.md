@@ -69,7 +69,7 @@ JSON，UTF-8，上限 64 KiB。範例（秘密是假值）：
 | `vpn.domain_fallback` | API 備援網域開關 |
 | `vpn.mtu` | 576–1500 |
 | `vpn.dns` | `auto`、`split`、`vpn`、`none` |
-| `vpn.foreign_dns` | IPv4 位址 |
+| `vpn.foreign_dns` | 非本機的 IPv4 位址（loopback 或路由器自己的位址會和 dnsmasq 遞迴查詢） |
 | `vpn.ntp_direct` | 防護：NTP 直連 |
 | `vpn.kill_switch` | 防護：kill switch |
 | `vpn.block_on_crash` | kmvpn 當掉期間繼續封鎖 |

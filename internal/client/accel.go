@@ -4,7 +4,6 @@ import (
 	"log"
 	"net"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 
@@ -58,14 +57,14 @@ func (c *Client) flushAccel(why string) {
 	}
 	// LAN -> WAN connections are masqueraded to the WAN address: replies
 	// come back to it. Tunnel connections answer to the tunnel IP and stay.
-	var out []byte
+	var out string
 	var cerr error
 	ips := wanIPs(c.cfg.Device)
 	for _, ip := range ips {
-		var o []byte
-		o, cerr = exec.Command("conntrack", "-D", "--src-nat", "--reply-dst", ip).CombinedOutput()
-		out = append(out, o...)
-		if cerr != nil && !strings.Contains(string(o), "flow entries have been deleted") {
+		var o string
+		o, cerr = runExternal("", "conntrack", "-D", "--src-nat", "--reply-dst", ip)
+		out += o
+		if cerr != nil && !strings.Contains(o, "flow entries have been deleted") {
 			break
 		}
 		cerr = nil
@@ -75,7 +74,7 @@ func (c *Client) flushAccel(why string) {
 		c.setAccelError("")
 		return
 	}
-	msg := err.Error() + "; conntrack: " + strings.TrimSpace(string(out))
+	msg := err.Error() + "; conntrack: " + excerpt(out)
 	switch {
 	case len(ips) == 0:
 		msg = err.Error() + "; WAN address not found"

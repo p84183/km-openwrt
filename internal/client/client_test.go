@@ -1,6 +1,7 @@
 package client
 
 import (
+	"context"
 	"encoding/binary"
 	"io"
 	"net"
@@ -83,7 +84,7 @@ func TestUDPLogin(t *testing.T) {
 	}
 	defer conn.Close()
 	c := testClient()
-	li, err := c.login(conn, "", 3, 200*time.Millisecond)
+	li, err := c.login(context.Background(), conn, "", 3, 200*time.Millisecond)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,7 +131,7 @@ func TestTCPLoginAndData(t *testing.T) {
 	}
 	defer conn.Close()
 	c := testClient()
-	if _, err := c.login(conn, "1.2.3.4", 1, time.Second); err != nil {
+	if _, err := c.login(context.Background(), conn, "1.2.3.4", 1, time.Second); err != nil {
 		t.Fatal(err)
 	}
 	conn.SendData([]byte{0x45, 1, 2, 3})
@@ -156,7 +157,7 @@ func TestLoginFatal(t *testing.T) {
 	}()
 	conn, _ := tunnel.Dial("udp", "127.0.0.1", srv.LocalAddr().(*net.UDPAddr).Port, time.Second)
 	defer conn.Close()
-	_, err := testClient().login(conn, "", 3, 300*time.Millisecond)
+	_, err := testClient().login(context.Background(), conn, "", 3, 300*time.Millisecond)
 	if _, ok := err.(*fatalError); !ok {
 		t.Fatalf("want fatal, got %v", err)
 	}

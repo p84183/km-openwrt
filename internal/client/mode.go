@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"net"
@@ -141,6 +142,9 @@ func modeNets(mode string, cn *cnip.List, serverIP net.IP) []*net.IPNet {
 func (c *Client) checkLine(l *api.Line) error {
 	c.cnMu.Lock()
 	defer c.cnMu.Unlock()
+	if c.stopped.Load() {
+		return fmt.Errorf("kmvpn 正在停止")
+	}
 	if l != nil {
 		c.line = l
 	}
@@ -170,7 +174,7 @@ func (c *Client) ReloadMode(ctx context.Context, path string) {
 		log.Printf("config not reloaded: %v", err)
 		return
 	}
-	for try := 1; ctx.Err() == nil; try++ {
+	for try := 1; ctx.Err() == nil && !c.stopped.Load(); try++ {
 		if err = c.chooseMode(cfg.ChosenMode, cfg.Mode); err == nil {
 			return
 		}
@@ -188,6 +192,9 @@ func (c *Client) ReloadMode(ctx context.Context, path string) {
 func (c *Client) chooseMode(chosen, saved string) error {
 	c.cnMu.Lock()
 	defer c.cnMu.Unlock()
+	if c.stopped.Load() {
+		return fmt.Errorf("kmvpn 正在停止")
+	}
 	mode := saved
 	if c.line != nil {
 		mode = modeFor(chosen, c.line)
@@ -259,13 +266,14 @@ func (c *Client) switchModeLocked(mode string) (err error) {
 	if c.up != nil {
 		add, del = modeNets(mode, c.cn, c.up.serverIP), modeNets(oldMode, oldCN, c.up.serverIP)
 		failed, err := changeRoutes(c.up.tun.Name, add, nil)
-		if err != nil {
-			return err
-		}
-		if failed > 0 {
-			// with a route missing, its traffic would leave through the WAN
-			// once the old routes are gone
+		if err != nil || failed > 0 {
+			// with a route missing (a batch timeout aborts partway),
+			// its traffic would leave through the WAN once the old
+			// routes are gone: roll back what was added, old mode stays
 			_, _ = changeRoutes(c.up.tun.Name, nil, add)
+			if err != nil {
+				return err
+			}
 			return fmt.Errorf("%d 條路由中有 %d 條加入失敗", len(add), failed)
 		}
 		log.Printf("%d routes added for %s mode", len(add), mode)
@@ -287,6 +295,8 @@ func (c *Client) switchModeLocked(mode string) (err error) {
 	c.guard = g
 	if c.guardPending != nil || c.guardErr != "" {
 		// what failed to load before is replaced by this mode's guard
+		// (a mainland-route failure, cnErr, is not: its retry is still
+		// outstanding and its red text stays)
 		c.guardPending, c.guardErr = nil, ""
 		c.publishGuardErrorLocked()
 	}
@@ -341,19 +351,31 @@ func (c *Client) switchModeLocked(mode string) (err error) {
 // changeRoutes adds and deletes routes through the tunnel and returns how
 // many could not be changed. A variable for the tests.
 var changeRoutes = func(dev string, add, del []*net.IPNet) (failed int, err error) {
+	if _, err := extTimeout(time.Second); err != nil {
+		return len(add) + len(del), err // shutdown budget gone: do not start
+	}
 	rb, err := netcfg.NewRouteBatch()
 	if err != nil {
 		return 0, err
 	}
 	defer rb.Close()
-	for _, n := range add {
-		if rb.Add(netcfg.Route{Dst: n, Dev: dev}) != nil {
+	limitBatch(rb)
+	// a batch timeout aborts the whole batch (netcfg): the routes not
+	// tried yet count as failed, the caller keeps them pending
+	for i, n := range add {
+		if err := rb.Add(netcfg.Route{Dst: n, Dev: dev}); err != nil {
 			failed++
+			if errors.Is(err, netcfg.ErrBatchTimeout) {
+				return failed + len(add) - i - 1 + len(del), err
+			}
 		}
 	}
-	for _, n := range del {
-		if rb.Del(netcfg.Route{Dst: n, Dev: dev}) != nil {
+	for i, n := range del {
+		if err := rb.Del(netcfg.Route{Dst: n, Dev: dev}); err != nil {
 			failed++
+			if errors.Is(err, netcfg.ErrBatchTimeout) {
+				return failed + len(del) - i - 1, err
+			}
 		}
 	}
 	return failed, nil

@@ -7,9 +7,13 @@ import (
 	"net"
 	"os"
 	"syscall"
+	"time"
 )
 
 var errUnsupported = errors.New("netcfg: only supported on linux")
+
+// ErrBatchTimeout mirrors the linux batch deadline (netcfg_linux.go).
+var ErrBatchTimeout = errors.New("netcfg route batch timed out")
 
 type Tun struct {
 	*os.File
@@ -21,6 +25,7 @@ func ConfigureLink(name string, ip net.IP, prefix int, mtu int) error { return e
 func DefaultRoute(exclude string) (Route, error)                      { return Route{}, errUnsupported }
 func NewRouteBatch() (*RouteBatch, error)                             { return nil, errUnsupported }
 func (b *RouteBatch) Close() error                                    { return nil }
+func (b *RouteBatch) Limit(time.Time)                                 {}
 func (b *RouteBatch) Add(r Route) error                               { return errUnsupported }
 func (b *RouteBatch) Del(r Route) error                               { return errUnsupported }
 

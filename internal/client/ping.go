@@ -2,6 +2,7 @@ package client
 
 import (
 	"encoding/json"
+	"log"
 	"os"
 	"strconv"
 	"sync"
@@ -23,6 +24,14 @@ var (
 type control = func(network, address string, c syscall.RawConn) error
 
 const pingAtOnce = 32 // servers measured at the same time
+
+// Total bounds as well as concurrency: a huge line list must not keep
+// the lines command measuring for minutes. Servers past the cap or the
+// budget stay -1 (not measured).
+var (
+	pingMaxTotal = 1024
+	pingBudget   = 30 * time.Second
+)
 
 const defaultLinesFile = "/usr/share/kmvpn/lines.json"
 
@@ -67,13 +76,23 @@ func pingLines(bind control, lines []api.Line) map[string]int {
 		}
 	}
 	slots := make(chan struct{}, pingAtOnce)
+	deadline := time.Now().Add(pingBudget)
+	measured := 0
+feed:
 	for _, l := range lines {
 		id := strconv.Itoa(l.LineID)
 		for _, s := range l.Servers {
+			if measured >= pingMaxTotal || time.Now().After(deadline) {
+				log.Printf("ping: stopping at %d servers (cap %d, budget %s), the rest stay unmeasured", measured, pingMaxTotal, pingBudget)
+				break feed
+			}
+			measured++
+			// the slot first, then the goroutine: a huge server list
+			// must not spawn a goroutine per server just to wait
+			slots <- struct{}{}
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				slots <- struct{}{}
 				defer func() { <-slots }()
 				ms := pingServer(bind, s)
 				mu.Lock()
