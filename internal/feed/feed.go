@@ -105,6 +105,12 @@ func (c *Client) Version(ctx context.Context) (string, error) {
 	return v, nil
 }
 
+// File downloads one small file from the feed root (the public keys,
+// for the PC installer placing them on a fresh router).
+func (c *Client) File(ctx context.Context, name string, max int64) ([]byte, error) {
+	return c.get(ctx, name, max)
+}
+
 func truncate(s string, n int) string {
 	if r := []rune(s); len(r) > n {
 		return string(r[:n]) + "…"
