@@ -15,7 +15,7 @@
    - 12-18（每 5 分鐘擋 30 秒）：59 次全部自己連回，香港 0–8 秒，深圳 8–18 秒（中位數 9 秒）。記錄程式 14:48 停止，原因不明。
 3. [ ] **伺服器要求換線**：用真實帳號觸發 `SHOULD_CHANGE_SERVER`，確認會換到別台。
 4. [ ] **指定線路實測**：LuCI 選一台指定線路，確認只連那台、訊號格正確；國家線路行為不變。依國家分組的選單（12-22）要在 Bootstrap 和實際用的主題各看一次：展開時線路縮排、收起時顯示「國家 線路名」。
-5. [ ] **OpenWrt 19.07 實測**（MBE70，D4g、D4h）：nft 規則在這台核心載不進去，0.3.8 起自動改用 iptables（0.3.7 以前防護都沒生效）。在 MBE70 上依序確認（結果貼回來）：
+5. [ ] **OpenWrt 19.07 實測**（MBE70，D4g、D4h）：nft 規則在這台核心載不進去，0.3.8 起自動改用 iptables（0.3.7 以前防護都沒生效）。12-23 已確認（唯讀）：0.3.8 後端是 iptables，kill switch、NTP 直連規則載入成功，`kmvpn_cn` 8795 筆。還沒確認：實際斷線擋住、強制區網 DNS 與擋 IPv6（這台目前沒開／不是全域模式）、fw3 reload、NTP 計數、硬體加速。在 MBE70 上依序確認（結果貼回來）：
    - 後端：`logread | grep -e firewall: -e guard -e "hardware acceleration"`，要看到 `firewall: iptables (nftables probe failed ...)`、`guard (iptables): kill switch on ...`；LuCI 狀態表有「防火牆後端：iptables + ipset」、沒有紅字。
    - 規則：`iptables -S FORWARD | head -3`（第一條是 `-i br-lan -j kmvpn_guard`）、`iptables -t nat -S | grep kmvpn`、`ip6tables -S FORWARD | head -2`、`iptables -t mangle -S | grep kmvpn`；`ipset list kmvpn_cn | head -8`（智能模式，Number of entries 約 8800）。
    - 斷線擋住：連線中把 VPN 伺服器擋掉（或 `kill -STOP $(pidof kmvpn)`，記得 `kill -CONT`），區網電腦開國外網站要立刻失敗，不會改走原本的網路。
@@ -24,11 +24,13 @@
    - ipset 載入時間：智能模式下 `logread` 看 `guard (iptables)` 和前一行的時間差；`kmvpn cnip update` 後看更新時有沒有斷線。
    - mark 有沒有撞：`iptables-save -t mangle | grep -i mark; ip rule`，除了 kmvpn 的 0x10000000/0x10000000 以外，不要有別的規則用到 0x10000000 這個 bit。
    - 硬體加速：`logread | grep "hardware acceleration"` 要看到 flushed。先停 kmvpn，在區網電腦開一個大檔下載（國外網站），再用全域模式啟動 kmvpn：下載應該斷掉或卡住後從 VPN 重新開始；如果繼續全速跑完，就是加速的連線漏出去了，請貼 `cat /sys/kernel/debug/ecm/ecm_db/connection_count_simple` 和 log。
-6. [ ] **MIPS 實測**：`mips`／`mipsel` 只有編譯過，沒在真機上跑（記憶體、效能）。
-7. [ ] **自訂分流規則**：LuCI 指定網域／IP 一定走 VPN 或一定直連。
-8. [ ] 確定目標機型；有低階機（≤16MB flash / ≤64MB RAM）需求時評估改 C 或 UPX 壓縮。
-9. [ ] OpenWrt SDK 用的 `Makefile`（golang-package.mk），進正式 feed、對應精確 Architecture（優先度低）。
-10. [ ] **路由衝突**：加路由用 replace，會蓋掉其他 VPN 的同網段路由（如 `0.0.0.0/1`），且不會還原。要與其他 VPN 並存時再處理。
+6. [ ] **斷線原因寫進 log**：MBE70 0.3.7 在 12-22 17:18 到 12-23 09:50 重連 41 次（19:00–23:00 最密，每次約 1 秒恢復），log 只有 `down`，查不出原因（逾時、伺服器關閉、讀寫錯誤）。
+7. [ ] **nft 檢查失敗不要洗 log**：iptables 機器（MBE70）每次啟動先跑 nft 檢查，log 留一串 nft 錯誤才改用 iptables，功能正常但看起來像故障。改成一行摘要。
+8. [ ] **MIPS 實測**：`mips`／`mipsel` 只有編譯過，沒在真機上跑（記憶體、效能）。
+9. [ ] **自訂分流規則**：LuCI 指定網域／IP 一定走 VPN 或一定直連。
+10. [ ] 確定目標機型；有低階機（≤16MB flash / ≤64MB RAM）需求時評估改 C 或 UPX 壓縮。
+11. [ ] OpenWrt SDK 用的 `Makefile`（golang-package.mk），進正式 feed、對應精確 Architecture（優先度低）。
+12. [ ] **路由衝突**：加路由用 replace，會蓋掉其他 VPN 的同網段路由（如 `0.0.0.0/1`），且不會還原。要與其他 VPN 並存時再處理。
 
 ## 不做
 
