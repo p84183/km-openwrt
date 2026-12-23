@@ -102,6 +102,11 @@ assert.strictEqual(setupOutcome({ state: 'installing' }), 'wait');
 assert.strictEqual(setupOutcome({}), 'wait');
 assert(src.includes('pollState(readUpgrade, upgradeOutcome'), 'waitUpgrade uses pollState');
 assert(src.includes('setupOutcome, function(outcome, st)'), 'waitSetup uses pollState');
+// busy while reloading/waiting, in both waitUpgrade and waitSetup
+assert((src.match(/outcome == 'reload' \|\| outcome == 'wait'/g) || []).length == 2,
+	'busy is set for reload and wait outcomes');
+assert(src.includes('pendingWrite = d.write;'),
+	'tokenDecision write is kept for after the download');
 
 // a thenable that settles synchronously, so the promise code below
 // can be tested without making the whole file async
@@ -171,9 +176,10 @@ assert.strictEqual(err.message, 'oops\ndetail');
 execResult = { code: 3, stderr: '', stdout: '' };
 execChecked('x', []).catch(e => { err = e; });
 assert.strictEqual(err.message, 'exit 3');
-execResult = null;
-execChecked('x', []).then(r => { got = r; });
-assert.strictEqual(got, null);
+// a null result throws, like the old direct res.code reads did
+execResult = null; err = null;
+execChecked('x', []).catch(e => { err = e; });
+assert(err instanceof TypeError);
 
 // --- infoTable: label/value rows at the given label width ---
 const E = (tag, attrs, children) => ({ tag, attrs, children });
@@ -220,12 +226,15 @@ assert.deepStrictEqual(tokenDecision('', '', 'https://old', 'saved'),
 assert.deepStrictEqual(tokenDecision('', 'https://a', 'https://a', ''),
 	{ token: '', write: null, builtin: false });
 
-// install page text sets its own line-height instead of trusting
-// the theme (a small theme line-height overlaps wrapped lines)
+// paragraphs set their own line-height instead of trusting the
+// theme (a small theme line-height overlaps wrapped lines)
 assert(src.includes("var para = 'line-height:1.6;margin:0 0 .8em'"),
-	'install paragraphs set line-height explicitly');
-assert((src.match(/\{ 'style': para \}/g) || []).length >= 3,
-	'install paragraphs and note use it');
+	'paragraphs set line-height explicitly');
+assert((src.match(/\{ 'style': para \}/g) || []).length >= 15,
+	'all paragraphs use it');
+assert(!src.includes("E('p', {},") && !src.includes("E('p', {})") &&
+	!src.includes("E('p', _") && !src.includes("E('p', c &&"),
+	'no bare paragraph without the shared style');
 assert((src.match(/line-height:1\.5/g) || []).length >= 2,
 	'install field descriptions set line-height explicitly');
 

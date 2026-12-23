@@ -16,6 +16,11 @@
 var LINES_CACHE = '/etc/kmvpn/lines.json',          // last list from the API (survives reboots)
     LINES_DEFAULT = '/usr/share/kmvpn/lines.json';  // built-in: the API's GetLines answer at build time
 
+// Paragraph line-height and spacing are set here, not left to the
+// theme: a theme line-height below the font size makes the wrapped
+// lines of a paragraph overlap each other
+var para = 'line-height:1.6;margin:0 0 .8em';
+
 var stateText = {
 	starting: _('Starting'),
 	connecting: _('Connecting'),
@@ -435,7 +440,7 @@ function canUpgrade(u) {
 // carrying the command's output, so callers can use .catch
 function execChecked(cmd, args) {
 	return fs.exec(cmd, args).then(function(res) {
-		if (res && res.code)
+		if (res.code)
 			throw new Error(((res.stderr || '') + (res.stdout || '')).trim() || ('exit ' + res.code));
 		return res;
 	});
@@ -495,7 +500,7 @@ function renderUpgrade(node, u, note, busy) {
 	dom.content(node, [
 		infoTable(rows, '33%'),
 		E('div', { 'class': 'right' }, [ refreshBtn, ' ', upgradeBtn ]),
-		note ? E('p', {}, E('em', {}, [ note ])) : ''
+		note ? E('p', { 'style': para }, E('em', {}, [ note ])) : ''
 	]);
 }
 
@@ -516,8 +521,8 @@ function checkUpgrade(node) {
 
 function confirmUpgrade(node, u) {
 	ui.showModal(_('Update KM VPN'), [
-		E('p', {}, [ _('Install version %s (now KM VPN %s, LuCI %s)?').format(u.latest, u.current || '-', u.ui_current || '-') ]),
-		E('p', {}, E('strong', {}, _('The VPN disconnects for a few seconds while the new version is installed (with the kill switch on, LAN devices have no internet during that time).'))),
+		E('p', { 'style': para }, [ _('Install version %s (now KM VPN %s, LuCI %s)?').format(u.latest, u.current || '-', u.ui_current || '-') ]),
+		E('p', { 'style': para }, E('strong', {}, _('The VPN disconnects for a few seconds while the new version is installed (with the kill switch on, LAN devices have no internet during that time).'))),
 		E('div', { 'class': 'right' }, [
 			E('button', { 'class': 'cbi-button cbi-button-neutral', 'click': ui.hideModal }, _('Cancel')),
 			' ',
@@ -620,8 +625,8 @@ function downloadSettings(includeSecrets, note) {
 
 function confirmExportSecrets(note) {
 	ui.showModal(_('Export settings with secrets?'), [
-		E('p', {}, E('strong', {}, _('The file will contain your account password/token and the update source token. Anyone who gets it can use your account, like a key.'))),
-		E('p', {}, _('Only export with secrets if you will store the file somewhere safe.')),
+		E('p', { 'style': para }, E('strong', {}, _('The file will contain your account password/token and the update source token. Anyone who gets it can use your account, like a key.'))),
+		E('p', { 'style': para }, _('Only export with secrets if you will store the file somewhere safe.')),
 		E('div', { 'class': 'right' }, [
 			E('button', { 'class': 'cbi-button cbi-button-neutral', 'click': ui.hideModal }, _('Cancel')),
 			' ',
@@ -660,8 +665,8 @@ function importSettings(file, note) {
 
 function confirmImport(file, note) {
 	ui.showModal(_('Import settings?'), [
-		E('p', {}, [ _('Import %s (%s)?').format(file.name, fmtBytes(file.size)) ]),
-		E('p', {}, _('The settings in the file replace the current ones (fields the file does not contain, and secrets it does not carry, stay as they are; changing the update source URL without a token clears the saved update token). The current settings are backed up on the router first, and the VPN service is restarted to match the imported on/off state. Save or discard any unsaved changes on this page first: importing reloads the page and unsaved changes are lost.')),
+		E('p', { 'style': para }, [ _('Import %s (%s)?').format(file.name, fmtBytes(file.size)) ]),
+		E('p', { 'style': para }, _('The settings in the file replace the current ones (fields the file does not contain, and secrets it does not carry, stay as they are; changing the update source URL without a token clears the saved update token). The current settings are backed up on the router first, and the VPN service is restarted to match the imported on/off state. Save or discard any unsaved changes on this page first: importing reloads the page and unsaved changes are lost.')),
 		E('div', { 'class': 'right' }, [
 			E('button', { 'class': 'cbi-button cbi-button-neutral', 'click': ui.hideModal }, _('Cancel')),
 			' ',
@@ -675,7 +680,7 @@ function confirmImport(file, note) {
 
 function renderBackup(node) {
 	var state = { secrets: false, file: null },
-	    noteNode = E('p', {});
+	    noteNode = E('p', { 'style': para });
 	var note = function(msg, isError) {
 		dom.content(noteNode, E('span',
 			{ 'style': isError ? 'color:red' : '' }, [ msg ]));
@@ -705,7 +710,7 @@ function renderBackup(node) {
 				confirmImport(state.file, note);
 		} }, _('Import settings'));
 	dom.content(node, [
-		E('p', {}, _('Export the KM VPN settings (account, line, mode, protections, on/off and update settings) to a file, or import them from one — for example when moving to another router. The same file format is used by the computer-side installer.')),
+		E('p', { 'style': para }, _('Export the KM VPN settings (account, line, mode, protections, on/off and update settings) to a file, or import them from one — for example when moving to another router. The same file format is used by the computer-side installer.')),
 		E('div', { 'style': 'display:flex;flex-wrap:wrap;align-items:center;gap:.5em' }, [
 			exportBtn,
 			E('label', { 'for': 'kmvpn-export-secrets' }, [ secretsBox, ' ',
@@ -825,10 +830,6 @@ function renderSetup(node, info, note, busy) {
 		[ _('URL'), E([], [ urlInput, E('div', { 'class': 'cbi-value-description', 'style': 'line-height:1.5;margin-top:.3em' }, _('Empty = the default private source (GitHub p84183/km-openwrt-feed).')) ]) ]
 	];
 
-	// line-height and paragraph spacing are set here, not left to
-	// the theme: a theme line-height below the font size makes the
-	// wrapped lines of these paragraphs overlap each other
-	var para = 'line-height:1.6;margin:0 0 .8em';
 	dom.content(node, [
 		E('p', { 'style': para }, _('KM VPN itself is not installed yet. This page downloads the version for this router and installs it; the VPN can be set up after that. Downloading uses this computer\'s internet connection.')),
 		E('p', { 'style': para }, _('On a new install, automatic updates are on by default: every day at 04:00 (the router\'s time zone) a new version is installed if there is one. The VPN disconnects for a few seconds while updating; with the kill switch on, LAN devices have no internet during that time instead of bypassing the VPN. You can change or turn this off afterwards in the KM VPN updates tab.')),
@@ -1159,7 +1160,7 @@ return view.extend({
 
 		lineOpt.onreload = function() {
 			return refresh().catch(function(e) {
-				ui.addNotification(null, E('p', _('Loading lines failed: %s').format(e.message || e)), 'danger');
+				ui.addNotification(null, E('p', { 'style': para }, _('Loading lines failed: %s').format(e.message || e)), 'danger');
 			});
 		};
 
@@ -1183,14 +1184,14 @@ return view.extend({
 				if (r.code != 0)
 					throw new Error((r.stderr || r.stdout || '').trim());
 				return readCnip().then(function(c) {
-					ui.addNotification(null, E('p', c && c.changed
+					ui.addNotification(null, E('p', { 'style': para }, c && c.changed
 						? _('Mainland China IP list updated: %s').format(cnipText(c))
 						: _('Mainland China IP list unchanged: %s').format(cnipText(c))), 'info');
 					var el = document.querySelector('[data-name="cn_update"] .cbi-value-description');
 					if (el) el.innerHTML = cnipDesc(c);
 				});
 			}).catch(function(e) {
-				ui.addNotification(null, E('p', _('Updating the mainland China IP list failed: %s').format(e.message || e)), 'danger');
+				ui.addNotification(null, E('p', { 'style': para }, _('Updating the mainland China IP list failed: %s').format(e.message || e)), 'danger');
 			});
 		};
 
