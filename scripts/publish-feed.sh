@@ -10,14 +10,18 @@ cd "$(dirname "$0")/.."
 repo=${FEED_REPO:-p84183/km-openwrt-feed}
 feed=dist/feed
 
+# the release job checks all four secrets before building; this is
+# the backstop so a missing deploy key can never look like success
 if [ -z "$FEED_DEPLOY_KEY" ]; then
-	echo "::warning::secret FEED_DEPLOY_KEY is not set: the package feed was not published (see docs/FEED.md)"
-	exit 0
+	echo "::error::secret FEED_DEPLOY_KEY is not set: refusing to publish (see docs/FEED.md)"
+	exit 1
 fi
 # routers refuse unsigned indexes, so never publish one
 ls "$feed"/ipk/*/Packages.sig >/dev/null 2>&1 || { echo "::error::opkg index is unsigned (secret OPKG_SIGN_KEY missing)"; exit 1; }
 ls "$feed"/apk/*/packages.adb >/dev/null 2>&1 || { echo "::error::no apk feed was built"; exit 1; }
-[ -f "$feed/km-openwrt.pem" ] || { echo "::error::apk packages are unsigned (secret APK_SIGN_KEY missing)"; exit 1; }
+# apk signing is gated by the CI release job, which refuses to build
+# without APK_SIGN_KEY; the pinned public key is always in the feed,
+# so its presence here proves nothing about the signatures
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT

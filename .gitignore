@@ -1,9 +1,9 @@
 dist/
 .DS_Store
 
-# secrets must not be committed (CI: scripts/check-secrets.sh).
-# key/km-openwrt.key is the one existing exception, kept in this
-# private repo by the owner's decision; it stays tracked.
+# New secret files stay out of git by default. The existing keys in
+# key/ are tracked in this private repo by the owner's decision;
+# ignore rules do not untrack them.
 *.key
 !key/km-openwrt.key
 kmvpn-installer.json

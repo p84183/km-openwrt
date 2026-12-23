@@ -34,20 +34,34 @@ go build -o dist/mkipk ./tools/mkipk
 go build -o dist/opkgfeed ./tools/opkgfeed
 echo "$VERSION" > dist/VERSION   # = "kmvpn version"; scripts/mkfeed.sh publishes it
 
-# public half of the signing key: published next to the packages and shipped
-# inside the kmvpn .apk (/etc/apk/keys/), so after the first install routers
-# trust later upgrades, e.g. uploaded through LuCI
-if [ -n "$APK" ] && [ -n "$APK_SIGN_KEY" ]; then
-	openssl ec -in "$APK_SIGN_KEY" -pubout -out dist/km-openwrt.pem 2>/dev/null
+# The pinned public keys live in the repo (key/km-openwrt.pem and
+# key/km-openwrt.usign.pub; updating them: docs/FEED.md). Every build
+# ships them -- in the kmvpn package as /usr/share/kmvpn/km-openwrt-pin.*
+# for kmvpn-upgrade to verify against, in luci-app-kmvpn for the first
+# install, and next to the packages -- signed or not, so an unsigned
+# PR build packages the same files a release does. When a signing key
+# is present its public half must be the pinned one: a secret that
+# does not match the repo keys fails the build instead of silently
+# shipping packages routers will refuse.
+cp key/km-openwrt.pem dist/km-openwrt.pem
+cp key/km-openwrt.usign.pub dist/km-openwrt.usign.pub
+fp=$(awk '/public key/ { print $NF }' key/km-openwrt.usign.pub)
+case "$fp" in
+*[!0-9a-f]* | "") echo "key/km-openwrt.usign.pub: no fingerprint in the public key comment" >&2; exit 1 ;;
+esac
+[ "${#fp}" = 16 ] || { echo "key/km-openwrt.usign.pub: fingerprint '$fp' is not 16 hex digits" >&2; exit 1; }
+opkg_key="dist/km-openwrt.usign.pub:/etc/opkg/keys/$fp"
+if [ -n "$APK_SIGN_KEY" ]; then
+	openssl ec -in "$APK_SIGN_KEY" -pubout 2>/dev/null | cmp -s - key/km-openwrt.pem ||
+		{ echo "APK_SIGN_KEY does not match key/km-openwrt.pem" >&2; exit 1; }
 fi
-
-# same for opkg (OpenWrt 24.10 and older): the usign key that signs the
-# feed's Packages index, installed as /etc/opkg/keys/<fingerprint>
-opkg_key= fp=
 if [ -n "$OPKG_SIGN_KEY" ]; then
-	fp=$(dist/opkgfeed pubkey -key "$OPKG_SIGN_KEY" -out dist/km-openwrt.usign.pub)
-	opkg_key="dist/km-openwrt.usign.pub:/etc/opkg/keys/$fp"
+	dist/opkgfeed pubkey -key "$OPKG_SIGN_KEY" -out dist/.usign.pub >/dev/null
+	cmp -s dist/.usign.pub key/km-openwrt.usign.pub ||
+		{ echo "OPKG_SIGN_KEY does not match key/km-openwrt.usign.pub" >&2; exit 1; }
+	rm -f dist/.usign.pub
 fi
+pin_keys="key/km-openwrt.pem:/usr/share/kmvpn/km-openwrt-pin.pem key/km-openwrt.usign.pub:/usr/share/kmvpn/km-openwrt-pin.usign.pub"
 
 echo "$TARGETS" | while read -r label goarch extra fits; do
 	[ -n "$label" ] || continue
@@ -66,7 +80,7 @@ echo "$TARGETS" | while read -r label goarch extra fits; do
 		-preinst openwrt/kmvpn/control/preinst \
 		-postinst openwrt/kmvpn/control/postinst -prerm openwrt/kmvpn/control/prerm \
 		-out "dist/kmvpn_${VERSION}_${label}.ipk" \
-		"$bin:/usr/bin/kmvpn" "dist/bin/pkgarch-$label:/usr/share/kmvpn/pkgarch" openwrt/kmvpn/files:/ $opkg_key
+		"$bin:/usr/bin/kmvpn" "dist/bin/pkgarch-$label:/usr/share/kmvpn/pkgarch" openwrt/kmvpn/files:/ $opkg_key $pin_keys
 done
 
 # LuCI translations: po/<lang>/kmvpn.po -> /usr/lib/lua/luci/i18n/kmvpn.<lc>.lmo
@@ -87,8 +101,8 @@ done
 # That makes the LuCI package itself a secret; CI only embeds it on tag
 # builds (secret FEED_TOKEN, see docs/FEED.md).
 rm -rf dist/luci-keys && mkdir -p dist/luci-keys/usr/share/kmvpn-setup/keys
-[ ! -f dist/km-openwrt.pem ] || cp dist/km-openwrt.pem dist/luci-keys/usr/share/kmvpn-setup/keys/km-openwrt.pem
-[ -z "$fp" ] || cp dist/km-openwrt.usign.pub "dist/luci-keys/usr/share/kmvpn-setup/keys/$fp"
+cp dist/km-openwrt.pem dist/luci-keys/usr/share/kmvpn-setup/keys/km-openwrt.pem
+cp dist/km-openwrt.usign.pub "dist/luci-keys/usr/share/kmvpn-setup/keys/$fp"
 if [ -n "$FEED_TOKEN_FILE" ]; then
 	[ -s "$FEED_TOKEN_FILE" ] || { echo "FEED_TOKEN_FILE=$FEED_TOKEN_FILE is empty or missing" >&2; exit 1; }
 	cp "$FEED_TOKEN_FILE" dist/luci-keys/usr/share/kmvpn-setup/feed-token

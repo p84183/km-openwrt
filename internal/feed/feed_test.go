@@ -63,6 +63,10 @@ func TestSync(t *testing.T) {
 	if b, _ := os.ReadFile(filepath.Join(dir, "a.apk")); string(b) != "AAA" {
 		t.Errorf("a.apk = %q", b)
 	}
+	// files.txt is kept in dir for the router-side re-check
+	if b, _ := os.ReadFile(filepath.Join(dir, "files.txt")); string(b) != files["apk/x/files.txt"] {
+		t.Errorf("files.txt = %q", b)
+	}
 	if _, err := os.Stat(filepath.Join(dir, "stale.apk")); err == nil {
 		t.Error("stale.apk not removed")
 	}

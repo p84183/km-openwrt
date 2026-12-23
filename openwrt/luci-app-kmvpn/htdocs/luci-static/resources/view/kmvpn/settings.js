@@ -763,7 +763,8 @@ function setupFiles(pm, list) {
 		return want.some(function(re) { return re.test(e.name); });
 	});
 	var main = files.filter(function(e) { return /^kmvpn[-_]/.test(e.name); });
-	if (main.length != 1)
+	var ui = files.filter(function(e) { return /^luci-app-kmvpn[-_]/.test(e.name); });
+	if (main.length != 1 || ui.length > 1)
 		throw new Error(_('The update source has no kmvpn package for this router.'));
 	return files;
 }
@@ -848,6 +849,7 @@ function runSetup(node, info, token, url) {
 	    dir = (info.pm == 'apk' ? 'apk/' : 'ipk/') + info.arch;
 	var say = function(msg) { renderSetup(node, info, msg, true); };
 	var pendingWrite = null; // config change, applied after the download
+	var files = null; // download list, built across the promise chain below
 
 	// the token goes in a header: never over plain HTTP (and the
 	// packages are only signature-checked after download, so a
@@ -899,9 +901,15 @@ function runSetup(node, info, token, url) {
 		return feedGet(base, token, dir + '/files.txt');
 	}).then(function(blob) {
 		return blob.text().then(function(text) {
-			var files = setupFiles(info.pm, parseFileList(text));
-			// files.txt too: kmvpn-setup checks every file against it
+			files = setupFiles(info.pm, parseFileList(text));
+			// files.txt too: kmvpn-setup checks every file against it;
+			// VERSION (feed root) too: the packages' internal name and
+			// version must match it, so an old signed package cannot
+			// be served under a new version
 			files.unshift({ name: 'files.txt', blob: blob });
+			return feedGet(base, token, 'VERSION');
+		}).then(function(vblob) {
+			files.unshift({ name: 'VERSION', blob: vblob });
 			return files.reduce(function(p, f, i) {
 				return p.then(function() {
 					say(_('Downloading %s (%d/%d)…').format(f.name, i + 1, files.length));

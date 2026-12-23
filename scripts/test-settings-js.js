@@ -17,6 +17,7 @@ function extract(name) {
 const _ = s => s;
 const httpsUrlValidate = eval(extract('httpsUrlValidate') + ';httpsUrlValidate');
 const parseFileList = eval(extract('parseFileList') + ';parseFileList');
+const setupFiles = eval(extract('setupFiles') + ';setupFiles');
 
 for (const u of ['', 'https://example.com', 'https://example.com/feed/',
 	'https://example.com:8443/x', 'https://[::1]:8443/x',
@@ -31,4 +32,9 @@ for (const u of ['http://example.com', 'https://api.github.com@evil.example/x',
 const sum = 'AB'.repeat(32);
 assert.deepStrictEqual(parseFileList(sum + '  x.apk\n' + sum + '  ../evil\n'),
 	[{ sum: sum.toLowerCase(), name: 'x.apk' }]);
+const entry = name => ({ sum: sum.toLowerCase(), name });
+assert.strictEqual(setupFiles('apk', [entry('kmvpn-1-r0-a.apk'), entry('luci-app-kmvpn-1-r0.apk')]).length, 2);
+assert.throws(() => setupFiles('apk', [entry('kmvpn-1-r0-a.apk'), entry('kmvpn-1-r0-b.apk')]));
+assert.throws(() => setupFiles('opkg', [entry('kmvpn_1_a.ipk'), entry('luci-app-kmvpn_1_all.ipk'), entry('luci-app-kmvpn_1_all2.ipk')]));
+assert(src.includes("feedGet(base, token, 'VERSION')"), 'setup must upload the feed VERSION');
 console.log('test-settings-js: ok');

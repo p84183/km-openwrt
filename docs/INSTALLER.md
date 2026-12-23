@@ -73,11 +73,16 @@
 2. 用 feed token 從私有 feed 下載對應架構的 `kmvpn` +
    `luci-app-kmvpn` 最新版（`files.txt` 校驗，見 [FEED.md](FEED.md)）。
    已是最新版就跳過下載安裝，只套用設定（重跑冪等）。
-3. 上傳到路由器暫存目錄，路由器端再驗一次：`files.txt` SHA256，
-   apk 用簽章公鑰驗（`/etc/apk/keys/km-openwrt.pem` 不存在才放
-   feed 上的那份，不覆寫既有的），opkg 一律用上傳的 usign 公鑰驗
-   簽章過的 `Packages` 索引再比對每個 `.ipk`（全新路由器的
-   `/etc/opkg/keys/` 只有 OpenWrt 官方公鑰，不能拿來驗我們的索引）。
+3. 上傳到路由器暫存目錄（連 `files.txt` 一起），路由器端再驗一次：
+   `files.txt` SHA256（大小寫不拘），apk 用內嵌在安裝器執行檔裡的
+   pin 公鑰逐一 `apk --keys-dir … verify`（只認這把鑰；verify 通過後
+   把 pin 公鑰寫到 `/etc/apk/keys/km-openwrt-kmvpn.pem`，換鑰後
+   `apk add` 才不會被舊鑰擋下，手放的 `km-openwrt.pem` 不覆寫；
+   尚未在 25.12 真機驗證），opkg 用內嵌的 usign 公鑰驗簽章過的
+   `Packages` 索引再比對每個 `.ipk`（全新路由器的 `/etc/opkg/keys/`
+   只有 OpenWrt 官方公鑰，不能拿來驗我們的索引）。兩條路都查每個
+   套件內部的名稱與版號跟 feed `VERSION` 一致、且各恰好一份，
+   舊的已簽套件不能冒充新版。公鑰不從 feed 下載：feed 不是信任根。
    安裝失敗時服務回到安裝前的啟停狀態，原本關閉的 VPN 不會被打開；
    路由器版本比 feed 新時會警告並降版重裝。
    缺 `kmod-tun`／`ca-bundle` 時先更新套件清單，路由器要能上網。
@@ -103,6 +108,9 @@
 
 - 只支援 root 密碼登入（OpenWrt 預設），不支援 SSH 金鑰登入。
 - 路由器要能 SSH（Dropbear 即可，不需要 sftp）。
-- feed 上的公鑰經 HTTPS + token 從私有 feed 取得；apk 路由器已有
-  公鑰時以既有的為準、不覆寫，所以換金鑰後要先手動更新路由器
-  上的公鑰（同 FEED.md）。opkg 每次用上傳的公鑰驗索引。
+- 公鑰內嵌在安裝器執行檔裡（正本是 repo 的 `key/`，換鑰流程見
+  FEED.md）；驗證一律用內嵌的 pin 公鑰，verify 通過後把 pin 公鑰
+  寫到 `/etc/apk/keys/km-openwrt-kmvpn.pem`（手放的
+  `km-openwrt.pem` 不覆寫），所以換鑰後用新版安裝器即可，不必先
+  手動更新路由器上的公鑰（尚未在 25.12 真機驗證）。opkg 每次用
+  內嵌公鑰驗索引。
