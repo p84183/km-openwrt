@@ -1,7 +1,24 @@
 #!/bin/sh
 [ -n "${IPKG_INSTROOT}" ] && exit 0
-/etc/init.d/kmvpn stop >/dev/null 2>&1
-/etc/init.d/kmvpn disable
-/etc/init.d/kmvpn-feed stop >/dev/null 2>&1
-/etc/init.d/kmvpn-feed disable
+# Removing the package (not upgrading it) turns the VPN off in the
+# config that stays behind, so a later reinstall does not reconnect
+# by itself; every other setting is kept. This script is both the
+# ipk prerm (opkg passes "remove", or "upgrade <new-version>" on
+# upgrade) and the apk pre-deinstall (apk passes "<old-version>" and
+# does not run it on upgrade at all -- that is pre-upgrade, our
+# preinst). Set it before stopping the services, so a reload the
+# commit triggers already sees enabled=0 and cannot start kmvpn
+# again. A uci failure must not block the removal: opkg and apk
+# abort it when this script exits non-zero.
+case ${1:-} in
+remove | [0-9]*)
+	uci -q set kmvpn.main.enabled=0 && uci -q commit kmvpn ||
+		echo "kmvpn prerm: could not set kmvpn.main.enabled=0; set it by hand before reinstalling" >&2
+	;;
+esac
+initd=${KMVPN_INIT_DIR:-/etc/init.d}
+"$initd/kmvpn" stop >/dev/null 2>&1
+"$initd/kmvpn" disable
+"$initd/kmvpn-feed" stop >/dev/null 2>&1
+"$initd/kmvpn-feed" disable
 exit 0
