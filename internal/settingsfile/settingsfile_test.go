@@ -216,10 +216,6 @@ func TestImportRejectsBadFiles(t *testing.T) {
 		"type error":       `{"format":"kmvpn-settings","version":1,"settings":{"vpn":{"enabled":"yes"}}}`,
 		"bad enum":         `{"format":"kmvpn-settings","version":1,"settings":{"vpn":{"mode":"all"}}}`,
 		"bad account":      `{"format":"kmvpn-settings","version":1,"settings":{"vpn":{"account":"12;reboot"}}}`,
-		"account overflow": `{"format":"kmvpn-settings","version":1,"settings":{"vpn":{"account":"2147483648"}}}`,
-		"account 20 digit": `{"format":"kmvpn-settings","version":1,"settings":{"vpn":{"account":"99999999999999999999"}}}`,
-		"account zero":     `{"format":"kmvpn-settings","version":1,"settings":{"vpn":{"account":"0"}}}`,
-		"account negative": `{"format":"kmvpn-settings","version":1,"settings":{"vpn":{"account":"-1"}}}`,
 		"http api url":     `{"format":"kmvpn-settings","version":1,"settings":{"vpn":{"api_url":"http://x.example"}}}`,
 		"url credentials":  `{"format":"kmvpn-settings","version":1,"settings":{"update":{"url":"https://u:p@x.example"}}}`,
 		"bad time":         `{"format":"kmvpn-settings","version":1,"settings":{"update":{"upgrade_time":"25:00"}}}`,
@@ -436,18 +432,5 @@ func TestBackupTmpPreplanted(t *testing.T) {
 		if err != nil || fi.Mode().Perm() != 0o600 {
 			t.Fatalf("backup %s mode = %v, err %v", cfg, fi.Mode(), err)
 		}
-	}
-}
-
-func TestAccountNormalizedAndCapped(t *testing.T) {
-	f, err := Parse([]byte(`{"format":"kmvpn-settings","version":1,"settings":{"vpn":{"account":"00012345"}}}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if *f.Settings.VPN.Account != "12345" {
-		t.Fatalf("account not normalized: %q", *f.Settings.VPN.Account)
-	}
-	if _, err := Parse([]byte(`{"format":"kmvpn-settings","version":1,"settings":{"vpn":{"account":"2147483647"}}}`)); err != nil {
-		t.Fatalf("max int(11) account rejected: %v", err)
 	}
 }

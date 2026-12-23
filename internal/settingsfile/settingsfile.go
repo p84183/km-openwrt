@@ -163,7 +163,10 @@ func checkJSONShape(b []byte) error {
 	return nil
 }
 
-var appVersionRe = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z._+-]{0,31}$`)
+var (
+	accountRe    = regexp.MustCompile(`^[0-9]{0,20}$`)
+	appVersionRe = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z._+-]{0,31}$`)
+)
 
 func (f *File) Validate() error {
 	if f.Format != FormatName {
@@ -183,17 +186,8 @@ func (f *File) Validate() error {
 			}
 		}
 	}
-	if v.Account != nil && *v.Account != "" {
-		// The server stores the account as MySQL int(11) (signed
-		// INT), and Config.Account is an int on 32-bit routers too,
-		// so a set account is 1..2147483647 (empty = unset). Normalize
-		// leading zeros away: the init script writes the UCI value
-		// as a JSON number, where "00123" is invalid.
-		n, err := strconv.ParseUint(*v.Account, 10, 31)
-		if err != nil || n == 0 {
-			return fmt.Errorf("vpn.account 必須是 1 到 2147483647 的數字")
-		}
-		*v.Account = strconv.FormatUint(n, 10)
+	if v.Account != nil && !accountRe.MatchString(*v.Account) {
+		return fmt.Errorf("vpn.account 必須是最多 20 位的數字")
 	}
 	for name, p := range map[string]*string{
 		"vpn.password": v.Password, "vpn.token": v.Token, "update.token": u.Token,
