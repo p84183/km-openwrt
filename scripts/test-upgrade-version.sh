@@ -322,8 +322,16 @@ echo "ok   usign failure: no install"
 # -f reinstalls the same version on both paths
 current=0.3.5 latest=0.3.5 ui_current=0.3.5 force=1 opkg_rc=0
 upgrade_opkg "$url" armv7
-grep -q 'install --force-reinstall' "$work/opkg-install.args" ||
+grep -q 'install --force-downgrade --force-reinstall' "$work/opkg-install.args" ||
 	{ echo "FAIL opkg -f args: $(cat "$work/opkg-install.args")"; fail=1; }
+# -f to another version: no --force-reinstall (it removes kmvpn before
+# preinst, so a refusing preinst would leave none, DECISIONS D6f)
+current=0.3.6 latest=0.3.5 ui_current=0.3.6
+upgrade_opkg "$url" armv7
+grep -q 'install --force-downgrade ' "$work/opkg-install.args" &&
+	! grep -q 'force-reinstall' "$work/opkg-install.args" ||
+	{ echo "FAIL opkg -f downgrade args: $(cat "$work/opkg-install.args")"; fail=1; }
+current=0.3.5 latest=0.3.5 ui_current=0.3.5
 : > "$work/apk.args"
 upgrade_apk "$url" armv7
 grep -q 'apk add --upgrade --force-reinstall' "$work/apk.args" ||

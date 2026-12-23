@@ -599,7 +599,7 @@ func TestInstallScriptOnRouter(t *testing.T) {
 				t.Errorf("hand-placed key overwritten: %s", old)
 			}
 		} else if !strings.Contains(got, "usign -V -q -m Packages -x Packages.sig -p km-openwrt.usign.pub") ||
-			!strings.Contains(got, "opkg install --force-reinstall") {
+			!strings.Contains(got, "opkg install --force-downgrade") {
 			t.Errorf("opkg log:\n%s", got)
 		}
 	}
@@ -726,7 +726,7 @@ func TestInstallScriptRealFeed(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: install script failed: %v\n%s", pm, err, got)
 		}
-		want := "opkg install --force-reinstall"
+		want := "opkg install --force-downgrade"
 		if pm == "apk" {
 			want = "apk add --force-reinstall"
 		}

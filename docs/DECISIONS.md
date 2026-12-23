@@ -191,6 +191,7 @@
 - 選項不存在時的 fallback 仍是關閉／03:00：舊版 LuCI 安裝流程建立的 config 沒有這兩個選項，改 fallback 等於替他們打開。
 - opkg 升級中止時 preinst 會重新啟用兩個服務，可能打開使用者刻意停用的服務；取捨是升級失敗後 VPN 停著更糟。
 - 驗證：`scripts/test-auto-update-default.sh`（CI）用 stub uci 跑真的 preinst／postinst。24.10 容器模擬（2026-12-23）：升級保留設定與 token、cron 自動更新、沒動過的 0／03:00 維持、全新安裝 1／04:00、只裝 LuCI 的流程。未實測：25.12、24.10 真機。
+- 實測（2026-12-23，雲端 25.12 apk／24.10 opkg 容器，真的套件管理器）：preinst 記錄不了時，apk 照樣升級並強制關自動更新，opkg 中止升級；postinst commit 失敗時記錄改成 retrying、kmvpn-feed 停用，模擬重開機後手動啟用也不排程，修好後重裝會還原原值。發現：opkg 的 `--force-reinstall` 會先移除舊套件才跑 preinst，preinst 一拒絕路由器上就沒有 kmvpn。安裝器改用 `--force-downgrade`，`kmvpn-upgrade -f` 只在同版本才加 `--force-reinstall`；`scripts/test-opkg-abort.sh` 在 CI 用真的 opkg 確認中止後舊版還在。
 
 ### D6g. CI 拆分與簽章信任 pin 公鑰（2026-12-23）
 

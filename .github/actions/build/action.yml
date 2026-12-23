@@ -131,6 +131,9 @@ runs:
         echo "OPKG_SIGN_KEY=$RUNNER_TEMP/opkg-sign.key" >> "$GITHUB_ENV"
     - shell: bash
       run: ./build.sh
+    - name: An aborted opkg upgrade keeps the installed kmvpn (real opkg, OpenWrt 24.10)
+      shell: bash
+      run: sh scripts/test-opkg-abort.sh
     - name: Build the PC installer (Windows/macOS/Linux)
       shell: bash
       run: |
