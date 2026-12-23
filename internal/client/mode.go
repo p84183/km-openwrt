@@ -209,7 +209,7 @@ func (c *Client) chooseMode(chosen, saved string) error {
 // both modes can get out: routes of the new mode first, then the kill switch
 // table (replaced in one transaction; a paused one stays paused), then DNS,
 // and the old routes last.
-func (c *Client) switchMode(mode string) (err error) {
+func (c *Client) switchMode(mode string) error {
 	if mode == c.cfg.Mode {
 		return nil
 	}
@@ -218,6 +218,17 @@ func (c *Client) switchMode(mode string) (err error) {
 	if !c.isOwner() || c.stopped.Load() {
 		return errSuperseded
 	}
+	if err := c.switchModeLocked(mode); err != nil {
+		return err
+	}
+	c.retryOtherFirewall() // the guard just loaded: leftovers can go now
+	return nil
+}
+
+// switchModeLocked is switchMode with the guard flock held; it holds
+// guardMu throughout, so retryOtherFirewall (which takes guardMu
+// itself) runs in the wrapper once it returns.
+func (c *Client) switchModeLocked(mode string) (err error) {
 	c.guardMu.Lock()
 	defer c.guardMu.Unlock()
 	oldMode, oldCN, oldDNS := c.cfg.Mode, c.cn, c.dns.Load()

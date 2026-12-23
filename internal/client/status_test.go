@@ -110,3 +110,51 @@ func TestStatusWriterAllowRecheck(t *testing.T) {
 		t.Fatalf("tmp files left behind: %v", tmp)
 	}
 }
+
+// A failed status write must not pollute the in-memory status: when
+// the red text returns to the guardErrShown value, the publish dedups
+// and writes nothing, so an unrelated later update would otherwise
+// publish the failed write's text -- clearing red text that is back
+// (disappear), or reviving red text that is gone, deduped forever.
+func TestGuardErrorWriteFailureDoesNotPollute(t *testing.T) {
+	dir := t.TempDir()
+	c := &Client{status: newStatusWriter(dir)}
+	blocker := filepath.Join(dir, "status.json.tmp."+strconv.Itoa(os.Getpid()))
+	setErr := func(msg string) {
+		c.guardMu.Lock()
+		c.ensureErr = msg
+		c.guardMu.Unlock()
+		c.publishGuardError()
+	}
+	unrelated := func() { // a counters/cycle update that lands
+		if !c.status.update(func(s *Status) { s.RxBytes++ }) {
+			t.Fatal("unrelated status update not written")
+		}
+	}
+
+	// revive: publishing A fails, A clears (deduped, nothing written),
+	// an unrelated update must not bring A back
+	_ = os.Mkdir(blocker, 0o755)
+	setErr("ensure failed for test")
+	setErr("")
+	_ = os.Remove(blocker)
+	unrelated()
+	if st := statusOf(t, dir); st.GuardError != "" {
+		t.Fatalf("cleared red text revived by an unrelated update: %+v", st)
+	}
+
+	// disappear: A is published, clearing it fails to write, A comes
+	// back (deduped), an unrelated update must not clear it
+	setErr("ensure failed for test")
+	if st := statusOf(t, dir); st.GuardError != "ensure failed for test" {
+		t.Fatalf("red text not published: %+v", st)
+	}
+	_ = os.Mkdir(blocker, 0o755)
+	setErr("")
+	setErr("ensure failed for test")
+	_ = os.Remove(blocker)
+	unrelated()
+	if st := statusOf(t, dir); st.GuardError != "ensure failed for test" {
+		t.Fatalf("red text cleared by an unrelated update after a failed clear: %+v", st)
+	}
+}

@@ -297,6 +297,7 @@ func TestCleanupSkipsRunningOwner(t *testing.T) {
 	_ = cmd.Process.Kill()
 	_ = cmd.Wait()
 	waitFor(t, "owner process gone", func() bool { return !procIsKmvpn(cmd.Process.Pid) })
+	_ = os.WriteFile(filepath.Join(dir, "status.json"), []byte(`{"accel_error":"stale","updated":1}`), 0o644)
 	if err := Cleanup(c.cfg); err != nil {
 		t.Fatal(err)
 	}
@@ -306,7 +307,7 @@ func TestCleanupSkipsRunningOwner(t *testing.T) {
 	if h := readFile(t, hookLog); !strings.Contains(h, "hook dns \n") {
 		t.Fatalf("cleanup did not restore DNS:\n%s", h)
 	}
-	if st := statusOf(t, dir); st.State != StateStopped || st.GuardError != "" || st.DNSError != "" {
+	if st := statusOf(t, dir); st.State != StateStopped || st.GuardError != "" || st.DNSError != "" || st.AccelError != "" {
 		t.Fatalf("cleanup did not leave a clean stopped status: %+v", st)
 	}
 }
@@ -1176,6 +1177,11 @@ func TestOtherBackendLeftoverWaitsForGuard(t *testing.T) {
 	hook, _ := hookScript(t, dir)
 	c := testClient()
 	c.cfg.StateDir, c.cfg.Hook = dir, hook
+	c.cfg.Mode, c.cfg.ChosenMode = "smart", "smart" // switched to global below
+	cn := filepath.Join(dir, "cn.txt")
+	_ = os.WriteFile(cn, []byte("1.0.1.0/24\n"), 0o644)
+	c.cfg.CNRouteFile, c.cfg.CNUpdateFile = cn, cn+".none"
+	c.cfg.DNSListen = "127.0.0.1:0"
 	c.status = newStatusWriter(dir)
 	c.dns.Store(&dnsproxy.Proxy{})
 	_ = os.WriteFile(filepath.Join(dir, "fail"), nil, 0o644) // chosen guard cannot load
@@ -1186,9 +1192,13 @@ func TestOtherBackendLeftoverWaitsForGuard(t *testing.T) {
 	if strings.Contains(strings.Join(f.calls, "\n"), "-D FORWARD") {
 		t.Fatal("other guard removed before the chosen guard was loaded")
 	}
+	calls := len(f.calls)
 	c.fwTick("check", false) // guard still not loaded: not cleared, not removed
 	if c.otherErr == "" || strings.Contains(strings.Join(f.calls, "\n"), "-D FORWARD") {
 		t.Fatalf("otherErr cleared while the guard is not loaded: %q", c.otherErr)
+	}
+	if len(f.calls) != calls {
+		t.Fatalf("other backend commands rerun while the guard is not loaded: %v", f.calls[calls:])
 	}
 	c.pauseKillSwitch() // paused, but the stale guard may still block: say so
 	if st := statusOf(t, dir); !st.KillSwitchPaused || !strings.Contains(st.GuardError, "other firewall backend") {
@@ -1197,7 +1207,9 @@ func TestOtherBackendLeftoverWaitsForGuard(t *testing.T) {
 
 	_ = os.Remove(filepath.Join(dir, "fail"))
 	f.calls = nil
-	c.fwTick("check", true) // guard loads (paused), then the leftover goes
+	if err := c.chooseMode("global", "global"); err != nil { // guard loads (paused) in the switch
+		t.Fatal(err)
+	}
 	if !strings.Contains(strings.Join(f.calls, "\n"), "-D FORWARD -i br-lan -j kmvpn_guard") {
 		t.Fatalf("other guard not removed once the chosen guard loaded:\n%s", strings.Join(f.calls, "\n"))
 	}
@@ -1358,13 +1370,14 @@ func TestCleanupFailureRedStopped(t *testing.T) {
 	dir2, _ := statefulNft(t)
 	_ = os.WriteFile(filepath.Join(dir2, "fail"), nil, 0o644)     // NTP removal fails
 	_ = os.WriteFile(filepath.Join(dir2, "shutdown"), nil, 0o644) // shutting down
+	_ = os.WriteFile(filepath.Join(dir2, "status.json"), []byte(`{"dns_error":"stale","accel_error":"stale","updated":1}`), 0o644)
 	cfg2 := testClient().cfg
 	cfg2.StateDir, cfg2.Hook = dir2, ""
 	if err := Cleanup(cfg2); err == nil || !strings.Contains(err.Error(), "NTP bypass not removed") {
 		t.Fatalf("cleanup NTP failure while shutting down: %v", err)
 	}
 	if st := statusOf(t, dir2); st.State != StateStopped ||
-		!strings.Contains(st.GuardError, "NTP bypass not removed") || st.NTPError != "" || st.DNSError != "" {
+		!strings.Contains(st.GuardError, "NTP bypass not removed") || st.NTPError != "" || st.DNSError != "" || st.AccelError != "" {
 		t.Fatalf("cleanup NTP failure not red (once) in the stopped status: %+v", st)
 	}
 }

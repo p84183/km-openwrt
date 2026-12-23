@@ -137,7 +137,10 @@ type Client struct {
 	claimErr atomic.Value // string
 	// prevOwner is the pid in the owner file when takeOver started: a
 	// claim retry may overwrite that (previous) kmvpn, but never a
-	// newer one that claimed after this one's claim failed.
+	// newer one that claimed after this one's claim failed. Only the
+	// pid is compared: if the previous owner died and a newer kmvpn
+	// reused its pid meanwhile, the two cannot be told apart (the
+	// window is one claim failure plus a pid wrap, accepted).
 	prevOwner atomic.Int64
 	// stopped: shutdownGuard has run (or is running); background
 	// goroutines that were queued on the flock must not arm the guard
@@ -318,7 +321,7 @@ func (c *Client) init(ctx context.Context) error {
 				msg := "startup not finished: " + claim
 				log.Printf("%s (retry in %s)", msg, initRetry)
 				c.setInitError("startup not finished") // claimErr carries the reason; don't show it twice
-				c.status.update(func(s *Status) { s.State, s.Message = StateError, msg })
+				c.status.update(func(s *Status) { s.State, s.Message = StateError, "startup not finished" })
 				if sleep(ctx, initRetry); ctx.Err() != nil {
 					return nil
 				}

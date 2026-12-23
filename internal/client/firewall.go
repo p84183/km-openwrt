@@ -198,16 +198,20 @@ func (c *Client) removeOtherFirewall(guard bool) error {
 
 // retryOtherFirewall retries the other backend's leftover removal when
 // otherErr says it is still outstanding, and clears the red text only
-// when it really succeeds. The caller holds the guard flock, not
-// guardMu (the removal runs firewall commands). Called by fwWatch and
-// whenever the chosen guard has just loaded (retryGuard, arm), so a
-// leftover left waiting for the guard does not outlive it.
+// when it really succeeds. While the chosen guard is not in place the
+// leftover stays on purpose and otherErr stays red, so there is
+// nothing to retry yet (takeOver already removed the other NTP
+// bypass once); fwWatch retries once the guard loads. The caller
+// holds the guard flock, not guardMu (the removal runs firewall
+// commands). Called by fwWatch and whenever the chosen guard has
+// just loaded (retryGuard, arm, switchMode), so a leftover left
+// waiting for the guard does not outlive it.
 func (c *Client) retryOtherFirewall() {
 	c.guardMu.Lock()
 	retry := c.otherErr != ""
 	guardOK := c.guardErr == "" && c.guardPending == nil && c.ensureErr == ""
 	c.guardMu.Unlock()
-	if !retry {
+	if !retry || !guardOK {
 		return
 	}
 	err := c.removeOtherFirewall(guardOK)

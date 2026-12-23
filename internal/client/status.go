@@ -96,6 +96,10 @@ func newStatusWriter(dir string) *statusWriter {
 // caller that dedups on "already shown" (guardErrShown) must not mark
 // text as published when the write failed or a newer kmvpn owns the
 // file, or the red text would never come back once the disk recovers.
+// The change is applied to a copy and committed to w.s only once it
+// landed, so a failed write cannot leave w.s holding text the dedup
+// believes was never shown (or the reverse), for an unrelated later
+// update to publish.
 func (w *statusWriter) update(f func(*Status)) bool {
 	if w == nil {
 		return false
@@ -105,11 +109,12 @@ func (w *statusWriter) update(f func(*Status)) bool {
 	if w.allow != nil && !w.allow() {
 		return false // a newer kmvpn writes the status now
 	}
-	f(&w.s)
-	w.s.Updated = time.Now().Unix()
-	w.s.Goroutines = runtime.NumGoroutine()
-	w.s.HeapKB = heapKB()
-	b, _ := json.MarshalIndent(w.s, "", "  ")
+	s := w.s
+	f(&s)
+	s.Updated = time.Now().Unix()
+	s.Goroutines = runtime.NumGoroutine()
+	s.HeapKB = heapKB()
+	b, _ := json.MarshalIndent(s, "", "  ")
 	// the tmp name carries the pid: the old and new kmvpn of a restart
 	// must not write the same tmp file, and allow is checked again
 	// right before the rename, so a claim that lands while this update
@@ -131,6 +136,7 @@ func (w *statusWriter) update(f func(*Status)) bool {
 		}
 		return false
 	}
+	w.s = s
 	w.lastErr = ""
 	return true
 }

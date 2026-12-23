@@ -393,7 +393,8 @@ func Cleanup(cfg *Config) error {
 		// not show ntp_error while stopped, so it rides GuardError)
 		if ntpErr != nil {
 			c.status.update(func(s *Status) {
-				s.State, s.GuardError, s.NTPError = StateStopped, ntpErr.Error(), ""
+				s.State, s.GuardError = StateStopped, ntpErr.Error()
+				s.DNSError, s.NTPError, s.AccelError = "", "", ""
 			})
 		}
 		return ntpErr
@@ -428,7 +429,7 @@ func Cleanup(cfg *Config) error {
 		if guardErr == nil {
 			s.KillSwitch, s.DNSRedirect, s.BlockIPv6 = false, false, false
 		}
-		s.GuardError, s.DNSError, s.NTPError = guardText, "", ""
+		s.GuardError, s.DNSError, s.NTPError, s.AccelError = guardText, "", "", ""
 		if dnsErr != nil {
 			s.DNSError = dnsErr.Error()
 		}
