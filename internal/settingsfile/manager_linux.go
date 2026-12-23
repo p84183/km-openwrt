@@ -2,6 +2,7 @@ package settingsfile
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"net/url"
@@ -12,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/p84183/km-openwrt/internal/api"
 	"github.com/p84183/km-openwrt/internal/feed"
@@ -28,14 +30,82 @@ type Runner interface {
 
 type execRunner struct{}
 
+// External commands get a timeout and an output cap, so a wedged uci or
+// init script cannot hold the settings lock forever: uci is a quick
+// config read/write, an init restart may have to wait out the old
+// kmvpn's procd term_timeout (90 s; its shutdown budget is 80 s,
+// DECISIONS D11) plus the new one's start, hence 150 s — by the time it
+// fires, procd has long since SIGKILLed the old kmvpn itself, so killing
+// the init script's process group cannot cut a stop short.
+var (
+	uciTimeout  = 10 * time.Second
+	initTimeout = 150 * time.Second
+)
+
+const maxCmdOut = 1 << 20
+
+// cappedBuffer keeps at most max bytes and discards the rest; over
+// records the discard, and the command is then an error — uci output is
+// parsed as the truth, so a truncated half must not pass as all of it.
+// (a named field, not embedded: bytes.Buffer.ReadFrom would bypass Write)
+type cappedBuffer struct {
+	buf  bytes.Buffer
+	max  int
+	over bool
+}
+
+func (b *cappedBuffer) Write(p []byte) (int, error) {
+	room := b.max - b.buf.Len()
+	if len(p) > room {
+		b.over = true
+	}
+	if room > 0 {
+		b.buf.Write(p[:min(len(p), room)])
+	}
+	return len(p), nil
+}
+
+func (b *cappedBuffer) String() string { return b.buf.String() }
+
+// excerpt shortens stderr for an error message (the cap is 1 MiB).
+func excerpt(s string) string {
+	s = strings.TrimSpace(s)
+	if r := []rune(s); len(r) > 512 {
+		return string(r[:512]) + "…"
+	}
+	return s
+}
+
 func (execRunner) run(name, stdin string, args ...string) (string, string, int, error) {
-	cmd := exec.Command(name, args...)
+	timeout := uciTimeout
+	if name != "uci" {
+		timeout = initTimeout
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.WaitDelay = 2 * time.Second
+	// the timeout ends the whole process group (an init script's
+	// children must not outlive it holding the settings lock's work)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM) }
 	if stdin != "" {
 		cmd.Stdin = strings.NewReader(stdin)
 	}
-	var out, errb bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &out, &errb
+	out, errb := &cappedBuffer{max: maxCmdOut}, &cappedBuffer{max: maxCmdOut}
+	cmd.Stdout, cmd.Stderr = out, errb
 	err := cmd.Run()
+	if ctx.Err() != nil && err != nil {
+		// SIGTERM to the group was not enough (a child ignoring it):
+		// SIGKILL what is left, like the client's runExternal
+		if cmd.Process != nil {
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		}
+		return out.String(), errb.String(), -1, fmt.Errorf("%s: not finished after %s", name, timeout)
+	}
+	if out.over || errb.over {
+		return out.String(), errb.String(), -1, fmt.Errorf("%s: output over %d bytes, not used", name, maxCmdOut)
+	}
 	code := 0
 	if err != nil {
 		if ee, ok := err.(*exec.ExitError); ok {
@@ -260,7 +330,7 @@ func (m *Manager) uciGet(key string) (string, bool, error) {
 		if strings.Contains(stderr, "Entry not found") || stderr == "" {
 			return "", false, nil
 		}
-		return "", false, fmt.Errorf("讀取 %s 失敗: %s", key, strings.TrimSpace(stderr))
+		return "", false, fmt.Errorf("讀取 %s 失敗: %s", key, excerpt(stderr))
 	}
 	return strings.TrimSuffix(out, "\n"), true, nil
 }
@@ -605,7 +675,7 @@ func (m *Manager) apply(s *Settings, clear map[string]bool) error {
 		}
 		if _, stderr, code, err := m.Runner.RunInput("uci", strings.Join(lines, "\n")+"\n", "-q", "batch"); err != nil || code != 0 {
 			m.Runner.Output("uci", "-q", "revert", cfg.name)
-			return fmt.Errorf("寫入 %s 失敗: %s", cfg.name, strings.TrimSpace(stderr))
+			return fmt.Errorf("寫入 %s 失敗: %s", cfg.name, excerpt(stderr))
 		}
 		// uci batch exits 0 even when a command failed: verify staged
 		for _, w := range wants {
@@ -623,7 +693,7 @@ func (m *Manager) apply(s *Settings, clear map[string]bool) error {
 		}
 		if _, stderr, code, err := m.Runner.Output("uci", "-q", "commit", cfg.name); err != nil || code != 0 {
 			m.Runner.Output("uci", "-q", "revert", cfg.name)
-			return fmt.Errorf("儲存 %s 失敗: %s", cfg.name, strings.TrimSpace(stderr))
+			return fmt.Errorf("儲存 %s 失敗: %s", cfg.name, excerpt(stderr))
 		}
 	}
 	// both configs hold secrets; uci commit may rewrite them with a
@@ -645,7 +715,7 @@ func (m *Manager) restartServices(svcs []string) error {
 		}
 		_, stderr, code, err := m.Runner.Output(script, "restart")
 		if err != nil || code != 0 {
-			return fmt.Errorf("重新啟動 %s 失敗: %s", svc, strings.TrimSpace(stderr))
+			return fmt.Errorf("重新啟動 %s 失敗: %s", svc, excerpt(stderr))
 		}
 	}
 	return nil

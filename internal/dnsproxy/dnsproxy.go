@@ -7,6 +7,7 @@ package dnsproxy
 
 import (
 	"errors"
+	"fmt"
 	"log"
 	"net"
 	"strings"
@@ -21,7 +22,17 @@ import (
 const (
 	upstreamTimeout = 2 * time.Second
 	verdictTTL      = 5 * time.Minute
+	// a failure kind is logged at most once per logEvery, with the
+	// suppressed count, so a dead upstream cannot fill the log however
+	// many different names are asked for
+	logEvery = time.Minute
 )
+
+// maxInFlight bounds concurrent queries (each holds goroutines and
+// upstream sockets for up to upstreamTimeout): past it queries are
+// dropped, which UDP clients retry, instead of piling up unbounded
+// behind a slow upstream or a query flood.
+var maxInFlight = 128
 
 type Proxy struct {
 	Listen  string     // e.g. 127.0.0.1:53535
@@ -38,6 +49,46 @@ type Proxy struct {
 	vpn     string // the VPN's DNS, e.g. 223.5.5.5:53; empty while disconnected
 	verdict map[string]verdict
 	conn    *net.UDPConn
+	sem     chan struct{} // maxInFlight tokens, made in Start
+
+	logMu sync.Mutex
+	logs  map[string]*logState // per failure kind, see logf
+}
+
+type logState struct {
+	msg  string
+	at   time.Time
+	skip int
+}
+
+// logf is log.Printf with repeats of the same failure kind suppressed
+// for logEvery (the count is reported with the next one of that kind
+// that gets through). Per kind, not per message and not just the last
+// kind: the message carries the queried name, so per-message dedup
+// would let a stream of different names flood the log, and A/AAAA
+// queries failing in alternation (vpn+foreign / vpn) would each look
+// like a new kind to a single last-kind slot.
+func (p *Proxy) logf(kind, format string, a ...any) {
+	msg := fmt.Sprintf(format, a...)
+	p.logMu.Lock()
+	defer p.logMu.Unlock()
+	if p.logs == nil {
+		p.logs = map[string]*logState{}
+	}
+	s := p.logs[kind]
+	if s == nil {
+		s = &logState{}
+		p.logs[kind] = s
+	}
+	if time.Since(s.at) < logEvery {
+		s.skip++
+		return
+	}
+	if s.skip > 0 {
+		log.Printf("%s (repeated %d times)", s.msg, s.skip)
+	}
+	s.msg, s.at, s.skip = msg, time.Now(), 0
+	log.Print(msg)
 }
 
 type verdict struct {
@@ -104,6 +155,10 @@ func (p *Proxy) Start() error {
 		return err
 	}
 	p.conn = c
+	// local, not p.sem, in the serve loop: a restart replaces p.sem
+	// while an old handler's deferred release may still run
+	sem := make(chan struct{}, maxInFlight)
+	p.sem = sem
 	if p.verdict == nil {
 		p.verdict = map[string]verdict{}
 	}
@@ -117,8 +172,14 @@ func (p *Proxy) Start() error {
 				}
 				continue
 			}
+			select {
+			case sem <- struct{}{}:
+			default:
+				continue // full: drop, the client retries
+			}
 			q := append([]byte(nil), buf[:n]...)
 			go func() {
+				defer func() { <-sem }()
 				if resp := p.Resolve(q); resp != nil {
 					_, _ = c.WriteToUDP(resp, from)
 				}
@@ -159,7 +220,7 @@ func (p *Proxy) Resolve(query []byte) []byte {
 	if vpnOnly {
 		resp, err := exchange(vpn, query)
 		if err != nil {
-			log.Printf("dns %s: vpn: %v", q.Name, err)
+			p.logf("vpn", "dns %s: vpn: %v", q.Name, err)
 		}
 		return resp
 	}
@@ -206,7 +267,7 @@ func (p *Proxy) resolveA(query []byte, q dnsmessage.Question, vpn string) []byte
 	if verr == nil {
 		return vresp
 	}
-	log.Printf("dns %s: vpn: %v, foreign: %v", q.Name, verr, f.err)
+	p.logf("vpn+foreign", "dns %s: vpn: %v, foreign: %v", q.Name, verr, f.err)
 	return nil
 }
 

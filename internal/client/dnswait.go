@@ -16,6 +16,10 @@ var dnsmasqAddr = "127.0.0.1:53"
 // API call in that gap fails ("connection refused"), which at start looks
 // like a VPN that cannot connect and would pause the kill switch.
 func waitDNS(max time.Duration) bool {
+	max, err := extTimeout(max) // shutdown budget (exec.go)
+	if err != nil {
+		return false
+	}
 	if max <= 0 {
 		return true
 	}

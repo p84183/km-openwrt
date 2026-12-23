@@ -55,7 +55,7 @@
 - 做法：nft 表 `ip kmvpn_guard`（priority filter - 1），啟動時建立、結束時刪除，重連不動防火牆，fw4 reload 不影響。區網裝置用 `fw4 -q zone lan`，退回 `network.lan.device`、`br-lan`。iptables 後端見 D4h。
 - DNS：開 kill switch 時 dnsmasq 全程轉給內建轉發器（127.0.0.1:53535），斷線期間改問境外 DNS（`foreign_dns`，預設 8.8.8.8），不回到 ISP 的 DNS。不能直接讓 DNS 失敗，因為路由器自己查 API 網域也靠它。
 - 強制區網 DNS：UCI `dns_redirect`（預設 0），把區網往外部 53 埠的查詢轉到路由器。預設關，因為會改變裝置行為；DoH/DoT 攔不到。
-- 清理：`service_stopped` 執行 `kmvpn cleanup`。`/var/run/kmvpn/owner.pid` 避免舊程序刪掉新程序的規則。停止時先還原 DNS，最後才解除封鎖；procd `term_timeout` 40 秒；hook 最多 30 秒（逾時殺整個 process group）。
+- 清理：`service_stopped` 執行 `kmvpn cleanup`。`/var/run/kmvpn/owner.pid` 避免舊程序刪掉新程序的規則。停止時先還原 DNS，最後才解除封鎖；procd `term_timeout` 90 秒（D11 關機預算）；hook 最多 30 秒（逾時殺整個 process group）。
 - 開機：啟動順序 21（防火牆 19、網路 20 之後）。hook 重啟 dnsmasq 後等它有回應（最多 10 秒）再登入。關機時 `shutdown()` 留下標記，kmvpn 登出但不解除封鎖。
 - token 被拒（LOGIN result 2）：用密碼重新取一次 token，再被拒才算帳號錯誤。App 會直接停止；路由器旁沒人，所以多試一次。只填 token 時直接停止。
 - 與 App 對照（依原始碼）：
@@ -253,3 +253,12 @@
 - 正式支援：Linksys MBE70（廠商 OpenWrt 19.07，armv7，iptables 後端）、UZ801（OpenWrt 25.12，aarch64，apk）。有新機器再加。其他架構照樣建置，但沒實機驗證。語言維持 Go（D1），不評估改 C。
 - 自訂分流規則（指定網域／IP 一定走 VPN 或直連）：先不做，有需要再說。
 - 與其他 VPN 的路由衝突（kmvpn 用 replace 加 `0.0.0.0/1` 等路由，會蓋掉別的 VPN 同網段路由且不還原）：不處理，除非真的同時跑別的 VPN。
+
+### D11. 正確性與上限（2026-12-23，全面 review Must 7/8）
+
+- 外部命令一律有逾時與輸出上限，不再無限等：nft／iptables-save／-restore／ipset／conntrack／ubus 每個 10 秒、輸出 4MiB（iptables-restore 自己等 xtables lock 上限 5 秒，所以給 10 秒；正常每個遠低於 1 秒；全部逾時的最壞情況一次 iptables guard 載入約 10 個命令串行、rollback 再約 8 個，逾時方向是維持封鎖，不是漏）；hook 維持 30 秒；設定匯入的 uci 10 秒、init restart 150 秒（要等舊 kmvpn 的 procd term_timeout 90 秒加新程序啟動，150 秒到時 procd 早已自己 SIGKILL 舊程序，殺 init script 的 process group 不會切斷停止流程）、輸出各 1MiB。輸出超過上限是錯誤、不當真相解析（iptables-save／uci 截斷的半份狀態不採用），錯誤訊息只帶一小段輸出。
+- netlink 路由整批有上界：單條 send／ACK 的 socket 逾時 5 秒、整批 15 秒（每輪 EINTR／錯 seq 都重查 deadline，逾時值夾最小 1ms 不會變成無逾時）；ACK 逾時是系統性失敗，整批中止、剩下算失敗，不逐條各等 5 秒（8800 條持 cnMu 數小時）。中止後走 pending＋紅字＋每分鐘重試（清單更新、bringUp 部分失敗都一樣）。
+- 關機預算（接在 D4i 的 flock 之上：`stopped` 只留一份、SIGTERM 當下就設；join 不持 flock 等 fwWatch 的 flock 段結束，之後 `shutdownGuard` 才進 flock 還原 DNS pin＋移除 guard；`retryCNRoutes` 在 fwTick 的 flock 段之外跑，鎖序 cnMu→guardMu 不與 applyCN 的 cnMu→flock→guardMu 相反）：SIGTERM 起算，session 拆除＋背景 goroutine join 35 秒、之後移除到總共 80 秒；期間每個外部命令／hook／路由批次的逾時都收緊到該階段剩餘時間，預算用完就不再啟動新命令，join 另有 deadline 保底。所以關機最壞約 80 秒＋命令 WaitDelay，procd `term_timeout` 90 秒（D4i 同值），kmvpn 自己收尾完、不被 SIGKILL 在移除中途；正常停止只要幾秒。預算耗盡時 guard 可能留著（維持封鎖），`service_stopped` 的 cleanup 再清。
+- 輸入上限：大陸清單下載 32MiB、最多 30000 筆，含私有／保留／全覆蓋網段整份拒絕（舊清單保留）；feed 單檔 32MiB、一次同步總量 128MiB／64 檔，總量含目錄既有檔案、下載前用 Content-Length 對剩餘額度先驗（未知長度靠串流上限），同步失敗也清掉未列出的舊檔；DNS 轉發同時 128 個查詢、每一種失敗 log 每分鐘至多一行（per-kind 去重，不以網域名去重，A/AAAA 交替失敗也不洪水）；ping 同時 32 台、總共最多 1024 台／30 秒，且不先 spawn 再等。
+- 伺服器參數上限：TryTimes 最多 10、登入等待最多 5 秒（先夾毫秒再轉 Duration，天文數字不溢位）、候選伺服器最多 64 個；SHOULD_CHANGE_SERVER 重啟至少間隔 10 秒。`foreign_dns` 拒 loopback 與路由器自己的位址（會和 dnsmasq 遞迴；LAN 上別台的 Pi-hole 不拒）。
+- 大陸清單路由先加後刪，失敗保留舊路由、紅字、每分鐘重試；全域模式不動多餘的大陸路由（清單只餵分流 DNS），有 smart 時期的 pending 才 merge 處理。關機以 `stopped` 旗標（SIGTERM 當下就設）加鎖序加背景 join 擋裝回，pending 綁 tunnel 的 upState 指標本身，不用 generation 計數器。

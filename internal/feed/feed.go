@@ -64,7 +64,23 @@ type Client struct {
 	HTTP  *http.Client
 }
 
-func (c *Client) open(ctx context.Context, name string) (io.ReadCloser, error) {
+// Download caps: one feed directory holds a handful of packages of a few
+// MB each. A broken or hostile feed must not fill the router's flash/RAM
+// before the checksum gets a chance to reject it, so sizes are checked
+// from Content-Length before anything is written and capped while
+// streaming when the length is not known up front.
+const (
+	maxSyncFiles  = 64
+	maxListBytes  = 64 << 10
+	maxVersionLen = 256
+)
+
+var (
+	maxFileBytes int64 = 32 << 20
+	maxSyncBytes int64 = 128 << 20
+)
+
+func (c *Client) open(ctx context.Context, name string) (*http.Response, error) {
 	// the token must never go out in clear text (httpx also keeps
 	// redirects on https and drops the token cross-host)
 	if err := httpx.CheckURL(c.URL); err != nil {
@@ -106,16 +122,25 @@ func (c *Client) open(ctx context.Context, name string) (io.ReadCloser, error) {
 		}
 		return nil, fmt.Errorf("%s: HTTP %d%s", name, resp.StatusCode, hint)
 	}
-	return resp.Body, nil
+	return resp, nil
 }
 
 func (c *Client) get(ctx context.Context, name string, max int64) ([]byte, error) {
-	r, err := c.open(ctx, name)
+	resp, err := c.open(ctx, name)
 	if err != nil {
 		return nil, err
 	}
-	defer r.Close()
-	return io.ReadAll(io.LimitReader(r, max))
+	defer resp.Body.Close()
+	if resp.ContentLength > max {
+		return nil, fmt.Errorf("%s: 太大（%d bytes，上限 %d）", name, resp.ContentLength, max)
+	}
+	// one byte over the cap is an error, not a silent truncation: a cut
+	// files.txt could otherwise parse as a shorter, valid-looking list
+	b, err := io.ReadAll(io.LimitReader(resp.Body, max+1))
+	if err == nil && int64(len(b)) > max {
+		err = fmt.Errorf("%s: 超過 %d bytes", name, max)
+	}
+	return b, err
 }
 
 // versionRe is what VERSION may hold: build.sh versions such as 0.4.0,
@@ -124,7 +149,7 @@ var versionRe = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z.+~_-]{0,63}$`)
 
 // Version returns the version of the packages in the feed.
 func (c *Client) Version(ctx context.Context) (string, error) {
-	b, err := c.get(ctx, "VERSION", 256)
+	b, err := c.get(ctx, "VERSION", maxVersionLen)
 	if err != nil {
 		return "", err
 	}
@@ -165,6 +190,9 @@ func parseList(b []byte) ([]entry, error) {
 			return nil, fmt.Errorf("files.txt: bad line %q", sc.Text())
 		}
 		list = append(list, entry{strings.ToLower(f[0]), f[1]}) // fileSum is lowercase
+		if len(list) > maxSyncFiles {
+			return nil, fmt.Errorf("files.txt: 超過 %d 個檔案", maxSyncFiles)
+		}
 	}
 	if len(list) == 0 {
 		return nil, fmt.Errorf("files.txt is empty")
@@ -187,9 +215,13 @@ func fileSum(name string) string {
 
 // Sync makes dir an exact copy of the feed directory sub (e.g. "apk/aarch64"):
 // files already there with the right checksum are kept, the rest are
-// downloaded and checked, files no longer listed are removed.
+// downloaded and checked, files no longer listed are removed — also when
+// the sync fails, so repeated failures cannot accumulate old and new
+// packages on the flash. The total cap counts what is already in dir
+// plus each download, checked from Content-Length before writing (the
+// stream is capped at the remaining budget when the length is unknown).
 func (c *Client) Sync(ctx context.Context, sub, dir string, logf func(string, ...any)) error {
-	b, err := c.get(ctx, sub+"/files.txt", 64<<10)
+	b, err := c.get(ctx, sub+"/files.txt", maxListBytes)
 	if err != nil {
 		return err
 	}
@@ -205,55 +237,95 @@ func (c *Client) Sync(ctx context.Context, sub, dir string, logf func(string, ..
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
+	keep := map[string]bool{"files.txt": true}
+	for _, e := range list {
+		keep[e.name] = true
+	}
+	// unlisted files go first, even if the sync then fails (listed
+	// ones stay for the retry): counting a stale package toward the
+	// total would fail this sync and only succeed on the next one
+	if old, err := os.ReadDir(dir); err == nil {
+		for _, f := range old {
+			if !keep[f.Name()] {
+				os.RemoveAll(filepath.Join(dir, f.Name()))
+			}
+		}
+	}
 	// files.txt itself lands in dir too: the PC installer uploads the
 	// whole directory and the router-side script re-checks every file
 	// against it there (it was missing, so that check could never pass)
 	if err := os.WriteFile(filepath.Join(dir, "files.txt"), b, 0o644); err != nil {
 		return err
 	}
-	keep := map[string]bool{"files.txt": true}
+	var total int64
+	if old, err := os.ReadDir(dir); err == nil {
+		for _, f := range old {
+			if fi, err := f.Info(); err == nil && fi.Mode().IsRegular() {
+				total += fi.Size()
+			}
+		}
+	}
+	if total > maxSyncBytes {
+		return fmt.Errorf("feed 目錄已有 %d bytes，超過總量上限 %d", total, maxSyncBytes)
+	}
 	for _, e := range list {
-		keep[e.name] = true
 		dst := filepath.Join(dir, e.name)
 		if fileSum(dst) == e.sum {
 			continue
 		}
+		var oldSize int64
+		if fi, err := os.Stat(dst); err == nil {
+			oldSize = fi.Size()
+		}
 		logf("下載 %s", e.name)
-		if err := c.download(ctx, sub+"/"+e.name, dst, e.sum); err != nil {
+		// the old file is still on disk while its replacement downloads,
+		// so the budget is what is left next to everything present
+		n, err := c.download(ctx, sub+"/"+e.name, dst, e.sum, maxSyncBytes-total)
+		if err != nil {
 			return err
 		}
-	}
-	old, _ := os.ReadDir(dir)
-	for _, f := range old {
-		if !keep[f.Name()] {
-			os.RemoveAll(filepath.Join(dir, f.Name()))
-		}
+		total += n - oldSize
 	}
 	return nil
 }
 
-func (c *Client) download(ctx context.Context, name, dst, sum string) error {
-	r, err := c.open(ctx, name)
+// download writes one feed file, at most maxFileBytes and at most budget
+// (the sync total left), both checked before writing when the length is
+// known and capped while streaming when it is not.
+func (c *Client) download(ctx context.Context, name, dst, sum string, budget int64) (int64, error) {
+	resp, err := c.open(ctx, name)
 	if err != nil {
-		return err
+		return 0, err
 	}
-	defer r.Close()
+	defer resp.Body.Close()
+	// size first, before the file exists: an oversized package is
+	// refused without writing a byte of it
+	if resp.ContentLength > maxFileBytes {
+		return 0, fmt.Errorf("%s: 太大（%d bytes，上限 %d），不下載", name, resp.ContentLength, maxFileBytes)
+	}
+	if resp.ContentLength > budget {
+		return 0, fmt.Errorf("%s: %d bytes 會超過 feed 下載總量上限 %d，不下載", name, resp.ContentLength, maxSyncBytes)
+	}
+	limit := min(maxFileBytes, budget)
 	tmp := dst + ".part"
 	f, err := os.Create(tmp)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	h := sha256.New()
-	_, err = io.Copy(io.MultiWriter(f, h), r)
+	n, err := io.Copy(io.MultiWriter(f, h), io.LimitReader(resp.Body, limit+1))
 	if cerr := f.Close(); err == nil {
 		err = cerr
+	}
+	if err == nil && n > limit {
+		err = fmt.Errorf("%s: 超過 %d bytes，不採用", name, limit)
 	}
 	if err == nil && hex.EncodeToString(h.Sum(nil)) != sum {
 		err = fmt.Errorf("%s: checksum mismatch", name)
 	}
 	if err != nil {
 		os.Remove(tmp)
-		return err
+		return 0, err
 	}
-	return os.Rename(tmp, dst)
+	return n, os.Rename(tmp, dst)
 }

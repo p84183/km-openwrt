@@ -180,6 +180,11 @@ func (c *Config) validate() error {
 	if err := httpx.CheckURL(c.CNUpdateURL); err != nil {
 		return fmt.Errorf("cn_update_url: %w", err)
 	}
+	// the split forwarder asks foreign_dns directly; a loopback or own
+	// address is dnsmasq, which forwards back to the forwarder
+	if ip := net.ParseIP(c.ForeignDNS); ip == nil || ip.To4() == nil || ip.IsLoopback() || ip.IsUnspecified() || netcfg.IsLocalAddr(ip) {
+		return fmt.Errorf("foreign_dns 必須是非本機的 IPv4 位址")
+	}
 	return nil
 }
 

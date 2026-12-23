@@ -41,7 +41,11 @@ func cnipCmd(sub string, cfg *client.Config) {
 		}
 		fmt.Printf("已更新：%d 筆，APNIC 日期 %s\n", st.Count, st.Date)
 		// tell the running daemon (procd delivers the signal; harmless if stopped)
-		_ = exec.Command("ubus", "call", "service", "signal", `{"name":"kmvpn","signal":1}`).Run()
+		uctx, ucancel := context.WithTimeout(context.Background(), 10*time.Second)
+		cmd := exec.CommandContext(uctx, "ubus", "call", "service", "signal", `{"name":"kmvpn","signal":1}`)
+		cmd.WaitDelay = 2 * time.Second
+		_ = cmd.Run()
+		ucancel()
 	case "status":
 		l, file, err := cfg.CNList()
 		st := cnipStatus{File: file, Downloaded: file == cfg.CNUpdateFile, AutoUpdate: cfg.CNAutoUpdate()}

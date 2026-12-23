@@ -52,7 +52,9 @@ func ParseAPNIC(r io.Reader, cc string) (*List, error) {
 			return nil, fmt.Errorf("bad apnic record %q", line)
 		}
 		for _, n := range splitRange(start, count) {
-			l.add(n)
+			if err := l.add(n); err != nil {
+				return nil, err
+			}
 		}
 	}
 	if err := sc.Err(); err != nil {

@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // stubRunner is a tiny in-memory uci: state is key -> value, batch parses
@@ -223,6 +224,8 @@ func TestImportRejectsBadFiles(t *testing.T) {
 		"url credentials":  `{"format":"kmvpn-settings","version":1,"settings":{"update":{"url":"https://u:p@x.example"}}}`,
 		"bad time":         `{"format":"kmvpn-settings","version":1,"settings":{"update":{"upgrade_time":"25:00"}}}`,
 		"bad mtu":          `{"format":"kmvpn-settings","version":1,"settings":{"vpn":{"mtu":9000}}}`,
+		"loopback dns":     `{"format":"kmvpn-settings","version":1,"settings":{"vpn":{"foreign_dns":"127.0.0.1"}}}`,
+		"unspecified dns":  `{"format":"kmvpn-settings","version":1,"settings":{"vpn":{"foreign_dns":"0.0.0.0"}}}`,
 		"secret w/o flag":  `{"format":"kmvpn-settings","version":1,"secrets_included":false,"settings":{"vpn":{"password":"x"}}}`,
 		"control char":     "{\"format\":\"kmvpn-settings\",\"version\":1,\"secrets_included\":true,\"settings\":{\"vpn\":{\"password\":\"a\\u0001b\"}}}",
 		"path-like field":  `{"format":"kmvpn-settings","version":1,"settings":{"vpn":{"../../etc/passwd":1}}}`,
@@ -745,5 +748,37 @@ func TestChannelSettings(t *testing.T) {
 		if _, err := Parse([]byte(body)); err == nil {
 			t.Errorf("%s channel accepted", name)
 		}
+	}
+}
+
+// uci/init commands time out and their output is capped, so a wedged
+// one cannot hold the settings lock forever.
+func TestExecRunnerTimeoutAndCap(t *testing.T) {
+	oldUci, oldInit := uciTimeout, initTimeout
+	defer func() { uciTimeout, initTimeout = oldUci, oldInit }()
+	uciTimeout, initTimeout = 200*time.Millisecond, 200*time.Millisecond
+	r := execRunner{}
+	start := time.Now()
+	if _, _, _, err := r.Output("sh", "-c", "sleep 5"); err == nil {
+		t.Fatal("sleeping init command not timed out")
+	}
+	if time.Since(start) > 3*time.Second {
+		t.Fatal("timeout did not bound the command")
+	}
+	// over the cap is an error, not a truncated half-truth to parse
+	out, _, _, err := r.Output("sh", "-c", "yes kmvpn | head -c 3000000")
+	if err == nil || !strings.Contains(err.Error(), "output over") || len(out) > maxCmdOut {
+		t.Fatalf("output cap: %d bytes err %v", len(out), err)
+	}
+	// a child ignoring SIGTERM is SIGKILLed with its process group
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "alive")
+	script := "trap '' TERM; (trap '' TERM; sleep 3; touch " + marker + ") & sleep 5"
+	if _, _, _, err := r.Output("sh", "-c", script); err == nil {
+		t.Fatal("sleeping command not timed out")
+	}
+	time.Sleep(1500 * time.Millisecond)
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("child ignoring SIGTERM survived the timeout")
 	}
 }

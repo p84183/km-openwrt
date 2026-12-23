@@ -251,6 +251,9 @@ func (c *Client) updateGuardCN(l *cnip.List) {
 	}
 	c.guardMu.Lock()
 	defer c.guardMu.Unlock()
+	if c.stopped.Load() {
+		return // shutting down: the guard is being removed, not updated
+	}
 	if c.cfg.Mode != "smart" {
 		return
 	}

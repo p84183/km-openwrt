@@ -8,11 +8,13 @@ import (
 	"bufio"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net"
 	"os"
 	"strings"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/unix"
@@ -161,9 +163,26 @@ func procHexIP(s string) net.IP {
 
 // RouteBatch adds/deletes many routes over one netlink socket.
 type RouteBatch struct {
-	fd  int
-	seq uint32
+	fd       int
+	seq      uint32
+	deadline time.Time
+	err      error // sticky: the batch was aborted, later calls fail at once
 }
+
+// ackTimeout bounds waiting for one netlink ACK (SO_RCVTIMEO) and
+// batchTimeout the whole batch: a wedged kernel path must not hang route
+// changes (and the locks they hold) for 5 s times 8800 routes. One ACK
+// normally arrives at once and a whole mainland list takes well under a
+// second of ACKs, so both limits only fire when something is stuck; an
+// ACK timeout is systemic, so it aborts the batch instead of retrying
+// every remaining route. Callers count the rest as failed and retry the
+// change later (applyCN pending, DECISIONS D11).
+const ackTimeout = 5 * time.Second
+
+var batchTimeout = 15 * time.Second
+
+// ErrBatchTimeout: the batch deadline passed or an ACK timed out.
+var ErrBatchTimeout = errors.New("netlink route batch timed out")
 
 func NewRouteBatch() (*RouteBatch, error) {
 	fd, err := unix.Socket(unix.AF_NETLINK, unix.SOCK_RAW|unix.SOCK_CLOEXEC, unix.NETLINK_ROUTE)
@@ -174,17 +193,78 @@ func NewRouteBatch() (*RouteBatch, error) {
 		unix.Close(fd)
 		return nil, err
 	}
-	return &RouteBatch{fd: fd}, nil
+	return &RouteBatch{fd: fd, deadline: time.Now().Add(batchTimeout)}, nil
+}
+
+// setSockTimeout sets SO_RCVTIMEO/SO_SNDTIMEO, clamped to at least
+// 1 ms: a sub-microsecond duration would become timeval {0,0}, which
+// the kernel reads as no timeout at all.
+func setSockTimeout(fd, opt int, d time.Duration) error {
+	tv := unix.NsecToTimeval(max(d, time.Millisecond).Nanoseconds())
+	return unix.SetsockoptTimeval(fd, unix.SOL_SOCKET, opt, &tv)
+}
+
+// timeout is how long the next send/recv may block: one ACK's limit,
+// tightened to what is left of the batch. Past the deadline it aborts
+// the batch (sticky, like check).
+func (b *RouteBatch) timeout() (time.Duration, error) {
+	if err := b.check(); err != nil {
+		return 0, err
+	}
+	if b.deadline.IsZero() {
+		return ackTimeout, nil
+	}
+	if left := time.Until(b.deadline); left > 0 {
+		return min(ackTimeout, left), nil
+	}
+	b.err = ErrBatchTimeout
+	return 0, b.err
+}
+
+// bound sets opt to timeout(), aborting the batch if that fails: with
+// the old (or no) socket timeout left in place, one ACK could block
+// far past the batch deadline, per remaining route.
+func (b *RouteBatch) bound(opt int) error {
+	d, err := b.timeout()
+	if err == nil {
+		err = setSockTimeout(b.fd, opt, d)
+	}
+	if err != nil && b.err == nil {
+		b.err = err
+	}
+	return err
+}
+
+// Limit shortens the batch deadline (shutdown: the batch must end inside
+// the shutdown budget, client exec.go).
+func (b *RouteBatch) Limit(t time.Time) {
+	if t.Before(b.deadline) {
+		b.deadline = t
+	}
+}
+
+// check reports the sticky abort, or aborts when the deadline passed.
+func (b *RouteBatch) check() error {
+	if b.err == nil && !b.deadline.IsZero() && time.Now().After(b.deadline) {
+		b.err = ErrBatchTimeout
+	}
+	return b.err
 }
 
 func (b *RouteBatch) Close() error { return unix.Close(b.fd) }
 
 func (b *RouteBatch) Add(r Route) error {
+	if err := b.check(); err != nil {
+		return err
+	}
 	err := b.do(unix.RTM_NEWROUTE, unix.NLM_F_CREATE|unix.NLM_F_REPLACE, r)
 	return err
 }
 
 func (b *RouteBatch) Del(r Route) error {
+	if err := b.check(); err != nil {
+		return err
+	}
 	err := b.do(unix.RTM_DELROUTE, 0, r)
 	if err == unix.ESRCH || err == unix.ENOENT {
 		return nil
@@ -250,6 +330,9 @@ func (b *RouteBatch) do(typ uint16, flags uint16, r Route) error {
 
 // send sends one netlink request and waits for its ACK.
 func (b *RouteBatch) send(typ uint16, flags uint16, body, attrs []byte) error {
+	if err := b.bound(unix.SO_SNDTIMEO); err != nil {
+		return err
+	}
 	b.seq++
 	msgLen := unix.SizeofNlMsghdr + len(body) + len(attrs)
 	msg := make([]byte, msgLen)
@@ -261,8 +344,22 @@ func (b *RouteBatch) send(typ uint16, flags uint16, body, attrs []byte) error {
 	copy(msg[unix.SizeofNlMsghdr:], body)
 	copy(msg[unix.SizeofNlMsghdr+len(body):], attrs)
 
-	if err := unix.Sendto(b.fd, msg, 0, &unix.SockaddrNetlink{Family: unix.AF_NETLINK}); err != nil {
-		return err
+	for {
+		err := unix.Sendto(b.fd, msg, 0, &unix.SockaddrNetlink{Family: unix.AF_NETLINK})
+		if err == unix.EINTR {
+			if err := b.bound(unix.SO_SNDTIMEO); err != nil {
+				return err
+			}
+			continue
+		}
+		if err == unix.EAGAIN || err == unix.EWOULDBLOCK {
+			b.err = fmt.Errorf("%w: send blocked", ErrBatchTimeout)
+			return b.err
+		}
+		if err != nil {
+			return err
+		}
+		break
 	}
 	return b.ack()
 }
@@ -270,10 +367,20 @@ func (b *RouteBatch) send(typ uint16, flags uint16, body, attrs []byte) error {
 func (b *RouteBatch) ack() error {
 	buf := make([]byte, 4096)
 	for {
+		// every round, not just the first: EINTR and stray messages
+		// (wrong seq) must not each get a fresh full timeout past
+		// the batch deadline
+		if err := b.bound(unix.SO_RCVTIMEO); err != nil {
+			return err
+		}
 		n, _, err := unix.Recvfrom(b.fd, buf, 0)
 		if err != nil {
 			if err == unix.EINTR {
 				continue
+			}
+			if err == unix.EAGAIN || err == unix.EWOULDBLOCK {
+				b.err = fmt.Errorf("%w: no ACK", ErrBatchTimeout)
+				return b.err
 			}
 			return err
 		}
@@ -282,7 +389,7 @@ func (b *RouteBatch) ack() error {
 			return err
 		}
 		for _, m := range msgs {
-			if m.Header.Seq != b.seq || m.Header.Type != unix.NLMSG_ERROR {
+			if m.Header.Seq != b.seq || m.Header.Type != unix.NLMSG_ERROR || len(m.Data) < 4 {
 				continue
 			}
 			code := int32(binary.NativeEndian.Uint32(m.Data[0:4]))

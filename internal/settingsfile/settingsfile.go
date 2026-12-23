@@ -15,6 +15,7 @@ import (
 	"unicode"
 
 	"github.com/p84183/km-openwrt/internal/httpx"
+	"github.com/p84183/km-openwrt/internal/netcfg"
 )
 
 const (
@@ -253,6 +254,12 @@ func (f *File) Validate() error {
 		ip := net.ParseIP(*v.ForeignDNS)
 		if ip == nil || ip.To4() == nil {
 			return fmt.Errorf("vpn.foreign_dns 必須是 IPv4 位址")
+		}
+		// loopback or the router's own address would ask dnsmasq,
+		// which asks kmvpn's forwarder, which asks dnsmasq again: a
+		// recursion, not a resolver
+		if ip.IsLoopback() || ip.IsUnspecified() || netcfg.IsLocalAddr(ip) {
+			return fmt.Errorf("vpn.foreign_dns 不能是本機位址（會和 dnsmasq 互相遞迴查詢）")
 		}
 	}
 	if err := checkEnum("vpn.fw_backend", v.FWBackend, "auto", "nft", "iptables"); err != nil {

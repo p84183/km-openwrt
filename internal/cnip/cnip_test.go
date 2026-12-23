@@ -211,3 +211,59 @@ func TestPick(t *testing.T) {
 		t.Errorf("tiny download: picked %s", p)
 	}
 }
+
+// Private/reserved/full-cover networks reject the whole list, and the
+// count is capped: a broken download must not capture the LAN or turn
+// into unbounded routes.
+func TestListRejectsNonPublicAndTooMany(t *testing.T) {
+	for _, s := range []string{
+		"0.0.0.0/0\n", "0.0.0.0/1\n", "10.0.0.0/8\n", "192.168.1.0/24\n",
+		"127.0.0.0/8\n", "100.64.0.0/10\n", "169.254.0.0/16\n",
+		"172.16.0.0/12\n", "224.0.0.0/4\n", "1.0.1.0/24\n10.1.0.0/16\n",
+		"8.0.0.0/5\n", // overlaps 10/8
+	} {
+		if _, err := Parse(strings.NewReader(s)); err == nil {
+			t.Errorf("Parse accepted %q", s)
+		}
+	}
+	// the same through APNIC records, incl. the whole IPv4 space
+	for _, rec := range []string{
+		"apnic|CN|ipv4|0.0.0.0|4294967296|20110414|allocated\n",
+		"apnic|CN|ipv4|192.168.0.0|65536|20110414|allocated\n",
+		"apnic|CN|ipv4|10.0.0.0|16777216|20110414|allocated\n",
+	} {
+		if _, err := ParseAPNIC(strings.NewReader(rec), "CN"); err == nil {
+			t.Errorf("ParseAPNIC accepted %q", rec)
+		}
+	}
+	if _, err := ParseAPNIC(strings.NewReader(bigSample("20261201", MaxNets+1)), "CN"); err == nil {
+		t.Error("ParseAPNIC accepted more than MaxNets")
+	}
+	var b strings.Builder
+	for i := 0; i <= MaxNets; i++ {
+		fmt.Fprintf(&b, "%d.%d.%d.0/24\n", 1+i/65536, i/256%256, i%256)
+	}
+	if _, err := Parse(strings.NewReader(b.String())); err == nil {
+		t.Error("Parse accepted more than MaxNets")
+	}
+}
+
+// An oversized download is refused by size, before parsing.
+func TestUpdaterRejectsOversizedDownload(t *testing.T) {
+	old := maxDownload
+	defer func() { maxDownload = old }()
+	maxDownload = 1024
+	f := &fakeAPNIC{}
+	f.data.Store(bigSample("20261201", MinNets+10))
+	srv := httptest.NewTLSServer(f)
+	defer srv.Close()
+	dir := t.TempDir()
+	u := &Updater{URL: srv.URL + "/delegated-apnic-latest", Client: srv.Client(),
+		Dest: filepath.Join(dir, "cn_ip.txt"), StateFile: filepath.Join(dir, "cnip.json")}
+	if _, _, err := u.Update(context.Background()); err == nil || !strings.Contains(err.Error(), "太大") && !strings.Contains(err.Error(), "超過") {
+		t.Fatalf("oversized download: %v", err)
+	}
+	if _, err := os.Stat(u.Dest); !os.IsNotExist(err) {
+		t.Error("oversized download was written")
+	}
+}

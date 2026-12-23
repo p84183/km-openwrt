@@ -13,6 +13,7 @@ import (
 	"math/rand"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -85,7 +86,9 @@ func (s Server) Protocols() []string {
 	var out []string
 	for _, p := range strings.Split(s.ProtocolPriority, ",") {
 		p = strings.ToLower(strings.TrimSpace(p))
-		if p == "udp" || p == "tcp" {
+		// only udp/tcp exist, each at most once: a hostile or broken
+		// priority string must not multiply the candidates
+		if (p == "udp" || p == "tcp") && !slices.Contains(out, p) {
 			out = append(out, p)
 		}
 	}

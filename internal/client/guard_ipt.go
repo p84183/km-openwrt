@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log"
 	"net"
-	"os/exec"
 	"slices"
 	"sort"
 	"strings"
@@ -295,23 +294,29 @@ func parseIptSave(out string, v6 bool) iptLoaded {
 // in from (table t), each once, and at the top of from: fw3 may have put
 // its own rules before them.
 func jumpsOK(p iptPlan, l iptLoaded, v6 bool, t, from string, owned func(string) bool) bool {
-	want := map[string]bool{}
+	// counted per key: eth0 twice with eth1 missing is the right total
+	// but the wrong jumps, and eth1's traffic would not be guarded
+	want := map[string]int{}
 	for _, j := range p.jumps {
 		if j.v6 == v6 && j.table == t && j.from == from && owned(j.to) {
-			want[j.key()] = true
+			want[j.key()]++
 		}
 	}
-	n := 0
 	for _, j := range l.jumps {
 		if j.table != t || j.from != from || !owned(j.to) {
 			continue
 		}
-		n++
-		if !j.top || !want[j.key()] {
+		if !j.top || want[j.key()] == 0 {
+			return false
+		}
+		want[j.key()]--
+	}
+	for _, n := range want {
+		if n != 0 {
 			return false
 		}
 	}
-	return n == len(want)
+	return true
 }
 
 // builtins lists the built-in chains of table t that p or l has jumps in.
@@ -486,17 +491,7 @@ func iptScript(p iptPlan, l iptLoaded, v6 bool, owned func(string) bool) string 
 
 // iptRun runs a command with stdin; a variable for the tests (which run the
 // commands in a network namespace).
-var iptRun = func(stdin, name string, args ...string) (string, error) {
-	cmd := exec.Command(name, args...)
-	if stdin != "" {
-		cmd.Stdin = strings.NewReader(stdin)
-	}
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		return string(out), fmt.Errorf("%s: %v %s", name, err, strings.TrimSpace(string(out)))
-	}
-	return string(out), nil
-}
+var iptRun = runExternal
 
 func iptTools(v6 bool) (save, restore string) {
 	if v6 {
@@ -675,7 +670,10 @@ func (f *iptFirewall) ensure() (bool, error) {
 	if len(p.chains) == 0 {
 		return false, nil
 	}
-	missing := f.missing(p, !f.loose)
+	missing, err := f.missing(p, !f.loose)
+	if err != nil {
+		return false, err
+	}
 	if p.useCN {
 		if _, err := iptRun("", "ipset", "list", "-n", iptCNSet); err != nil {
 			f.cnSum, missing = "", true
@@ -687,33 +685,57 @@ func (f *iptFirewall) ensure() (bool, error) {
 	if err := f.sync(allOwned); err != nil {
 		return true, err
 	}
-	if !f.loose && f.missing(p, true) && !f.missing(p, false) {
-		// loaded, but this iptables prints a rule differently from how
-		// kmvpn writes it: without this, every check would reload
-		f.loose = true
-		log.Printf("iptables: iptables-save shows kmvpn's rules in other words; checking rule counts only")
+	if !f.loose {
+		strictMissing, err := f.missing(p, true)
+		if err != nil {
+			return true, err
+		}
+		looseMissing, err := f.missing(p, false)
+		if err != nil {
+			return true, err
+		}
+		if strictMissing && !looseMissing {
+			// loaded, but this iptables prints a rule differently from
+			// how kmvpn writes it: without this, every check reloads
+			f.loose = true
+			log.Printf("iptables: iptables-save shows kmvpn's rules in other words; checking rule counts only")
+		}
 	}
 	return true, nil
 }
 
-func (f *iptFirewall) missing(p iptPlan, strict bool) bool {
+// missing reports whether the plan's rules are not all in the kernel. A
+// save that fails (or is over the output cap) is an error, not "nothing
+// missing": half a state must not be read as the truth. Families the
+// plan has no chains for are not checked.
+func (f *iptFirewall) missing(p iptPlan, strict bool) (bool, error) {
 	for _, v6 := range []bool{false, true} {
+		needed := false
+		for _, ch := range p.chains {
+			needed = needed || ch.v6 == v6
+		}
+		if !needed {
+			continue
+		}
 		save, _ := iptTools(v6)
 		out, err := iptRun("", save)
 		if err != nil {
-			continue
+			return false, err
 		}
 		if iptMissing(p, parseIptSave(out, v6), v6, strict) {
-			return true
+			return true, nil
 		}
 	}
-	return false
+	return false, nil
 }
 
 // ---- kmvpn's side -------------------------------------------------------------------
 
 // RestoreFirewall is SIGUSR1 (kmvpn fw-restore, from the fw3 include).
 func (c *Client) RestoreFirewall() {
+	if c.stopped.Load() {
+		return
+	}
 	select {
 	case c.fwKick <- struct{}{}:
 	default:
@@ -726,19 +748,30 @@ func (c *Client) RestoreFirewall() {
 func (c *Client) fwWatch(ctx context.Context) {
 	t := time.NewTicker(fwWatchEvery)
 	defer t.Stop()
-	for tick := 1; ; tick++ {
-		why := "check"
+	tick := 0
+	for {
+		why, minute := "check", false
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
+			tick++ // kicks do not advance the minute retry alignment
+			minute = tick%guardRetryTicks == 0
 		case <-c.fwKick:
 			why = "firewall reloaded"
 		}
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || c.stopped.Load() {
 			return
 		}
-		c.fwTick(why, tick%guardRetryTicks == 0 || why != "check")
+		c.fwTick(why, minute || why != "check")
+		if minute {
+			// a pending mainland-route change retries on its minute
+			// tick, outside fwTick's flock section: it takes cnMu ->
+			// guardMu (setCNRouteErr) and installs no guard/DNS, so
+			// holding the flock here would invert the lock order
+			// against applyCN (cnMu -> flock) and could deadlock
+			c.retryCNRoutes()
+		}
 	}
 }
 
