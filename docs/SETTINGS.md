@@ -1,9 +1,6 @@
 # KM VPN 設定檔格式
 
-LuCI「備份」tab 的匯入／匯出，與之後的電腦端安裝器共用這個格式。
-路由器端由 `kmvpn settings export|import` 產生與套用
-（`internal/settingsfile`），安裝器應直接使用同一份格式定義與驗證規則，
-不要另創欄位。
+LuCI「備份」tab 的匯入／匯出與[電腦端安裝器](INSTALLER.md)共用這個格式。路由器端由 `kmvpn settings export|import`（`internal/settingsfile`）產生與套用，安裝器不另創欄位。
 
 ## 檔案
 
@@ -54,11 +51,7 @@ JSON，UTF-8，上限 64 KiB。範例（秘密是假值）：
 
 ## 欄位
 
-`settings.vpn` 對應 UCI `/etc/config/kmvpn` 的 `main` section，
-`settings.update` 對應 `/etc/config/kmvpn_feed` 的 `feed` section，
-欄位名與 UCI option 名相同。型別嚴格：開關是 JSON boolean、
-`line_id`／`server_id`／`client_type`／`mtu` 是整數、其餘是字串，
-不接受字串形式的 `"1"` 之類的混寫。
+`settings.vpn` 對應 `/etc/config/kmvpn` 的 `main`，`settings.update` 對應 `/etc/config/kmvpn_feed` 的 `feed`，欄位名與 UCI option 相同。型別嚴格：開關是 JSON boolean，`line_id`／`server_id`／`client_type`／`mtu` 是整數，其餘是字串（不接受 `"1"` 這種混寫）。
 
 | 欄位 | 值 |
 |---|---|
@@ -91,58 +84,26 @@ JSON，UTF-8，上限 64 KiB。範例（秘密是假值）：
 
 ## 秘密
 
-- `secrets_included: false` 時，`vpn.password`、`vpn.token`、
-  `update.token` 三個欄位必須完全不存在；出現就是格式錯誤。
-  LuCI 匯出預設不含秘密。
-- 含秘密的檔案等同鑰匙：拿到的人能用帳號登入、也能下載私有 feed。
-  匯出時 LuCI 會先警告；檔案要放在安全的地方。
-- 匯入時，秘密欄位不存在或為空字串 = 不動路由器上現有的秘密。
-  匯入只能設定秘密，不能清除秘密（要清除請在 LuCI 欄位手動清空）。
-  這讓「不含秘密的檔案匯入已設定好的路由器」不會把秘密洗掉。
-- 例外：改網址但檔案沒有帶對應的非空秘密時，匯入會清除已存的
-  秘密——`update.url` 改了清 feed token（與 LuCI 安裝流程改 URL
-  不沿用舊 token 一致），`vpn.api_url` 改了清 VPN 密碼與 token
-  （各自判斷：檔案有帶的那個視為新伺服器的，沒帶的清除）。
-  為某個伺服器存的秘密不能送到另一個伺服器；只改 `api_url`
-  指向別台伺服器、不帶秘密的檔案，不得把現有密碼送過去。
-  清除後若 `vpn.enabled` 為 true 且密碼／token 都沒了，依下一節
-  拒絕匯入（現有設定原封不動）。
+- `vpn.password`、`vpn.token`、`update.token` 是秘密。`secrets_included: false` 時這三個欄位不能出現，出現就是格式錯誤。LuCI 匯出預設不含秘密。
+- 含秘密的檔案等同鑰匙：拿到的人能登入帳號、下載私有 feed。匯出前 LuCI 會警告。
+- 匯入時秘密欄位不存在或為空 = 不動現有秘密，所以不含秘密的檔案不會洗掉路由器上的秘密。匯入不能清除秘密（要清請在 LuCI 手動清空）。
+- 例外：網址改了、檔案又沒帶對應的秘密時，匯入會清掉舊秘密，不把它送到另一台伺服器。`update.url` 改了清 feed token；`vpn.api_url` 改了清 VPN 密碼與 token（檔案有帶的那個留下）。清完若 `vpn.enabled` 為 true 卻沒有密碼／token，拒絕匯入。
 
 ## 匯入語意
 
-- 欄位不存在 = 不動現有值，所以檔案可以只帶一部分設定
-  （安裝器之後產生部分設定檔也適用）。匯出則一律寫出全部欄位
-  （不含秘密時除外），值是目前的生效值（option 不存在時用預設值）。
-- 未知欄位、重複的 JSON key、型別錯誤、超出範圍的值一律拒絕，
-  不會部分套用。字串不得含控制字元，網址不得含帳號密碼。
-- 匯入後若 `vpn.enabled` 為 true，帳號與密碼／token 必須齊全
-  （含路由器上保留的秘密），否則拒絕匯入。
-- 套用前先把 `/etc/config/kmvpn` 與 `/etc/config/kmvpn_feed`
-  備份到 `/etc/kmvpn/settings-backup/`（目錄 0700、檔案 0600，
-  只留最新一份）。寫入、儲存或啟停服務任一步失敗，
-  都還原備份並重新啟停服務到原本狀態。
-- 套用後重新啟動 `kmvpn`（init script 依 `vpn.enabled` 決定跑不跑，
-  關閉時一併清防護規則）與 `kmvpn-feed`（重生自動更新排程）。
-- `kmvpn` 或 `kmvpn_feed` 有未 commit 的 UCI 變更時拒絕匯入，
-  先 commit 或 revert。LuCI 頁面上還沒儲存的變更偵測不到：
-  匯入前先儲存或捨棄，匯入完成重新整理頁面後未儲存變更會消失。自動更新設定在待還原狀態
-  （`/etc/kmvpn-feed-prev` 記錄存在，見 DECISIONS D6f）時也拒絕，
-  先完成更新或重裝套件。
+- 欄位不存在 = 不動現有值，可以只帶部分設定。匯出一律寫出全部欄位（秘密除外），值是目前生效的值。
+- 未知欄位、重複 key、型別錯誤、超出範圍、字串含控制字元、網址含帳密，一律拒絕，不部分套用。
+- `vpn.enabled` 為 true 時，帳號與密碼／token（含路由器上保留的）必須齊全。
+- 套用前把兩個 config 備份到 `/etc/kmvpn/settings-backup/`（0700／0600，只留最新一份）；寫入、commit 或啟停服務任一步失敗，就還原備份並回到原本的服務狀態。
+- 套用後重新啟動 `kmvpn`（依 `vpn.enabled` 決定跑不跑，關閉時清掉防護規則）與 `kmvpn-feed`（重排自動更新）。
+- 拒絕匯入：`kmvpn`／`kmvpn_feed` 有未 commit 的 UCI 變更；自動更新設定待還原（`/etc/kmvpn-feed-prev` 存在，見 DECISIONS D6f）。LuCI 頁面上沒儲存的變更偵測不到，匯入前先儲存或捨棄。
 
 ## 版本相容
 
-- `version` 目前是 1。讀取端只接受自己支援的版本，
-  未來版本一律拒絕並說明，不猜測欄位意思。
-- 新增欄位或放寬驗證都要升 `version`，因為舊讀取端會拒絕未知欄位；
-  這是刻意的：寧可明確失敗，也不要默默漏套設定。
-- 安裝器若要在設定檔外加自己的資料（路由器位址、root 密碼等），
-  放在檔案的另一層，不要塞進 `settings`；`settings` 的內容
-  必須能原樣交給 `kmvpn settings import`。
+- `version` 目前是 1，讀取端拒絕不支援的版本。
+- 新增欄位或放寬驗證都要升 `version`：舊讀取端會拒絕未知欄位，寧可明確失敗也不要默默漏套。
+- 安裝器自己的資料（路由器位址、root 密碼等）放在外層，不塞進 `settings`；`settings` 必須能原樣交給 `kmvpn settings import`。
 
 ## LuCI 上傳路徑
 
-LuCI 匯入先呼叫 `kmvpn settings prepare-import` 建立 root 擁有、
-0700 的 `/tmp/kmvpn-settings-import/`（預置的 symlink、檔案或
-他人擁有的目錄會被移除重建），再上傳到其中的 `settings.json`。
-讀取端不跟隨 symlink、只接受一般檔案、最多讀 64 KiB + 1 byte，
-讀完即刪，不留秘密在 /tmp。
+LuCI 先呼叫 `kmvpn settings prepare-import` 建立 root 擁有、0700 的 `/tmp/kmvpn-settings-import/`（預置的 symlink、檔案或別人的目錄會重建），再上傳到其中的 `settings.json`。讀取端不跟隨 symlink、只收一般檔案、最多讀 64 KiB + 1 byte，讀完即刪。

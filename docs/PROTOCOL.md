@@ -70,8 +70,7 @@ LOGIN 的 result：1 成功、2 帳號/token 錯、3 IP 連線數上限、4 無�
 
 ### 保活
 
-Android 在 socket 10 秒收不到東西時送 TEST_SPEED，測速逾時就斷線重連；iOS 在 10 秒沒有封包時送 TEST_SPEED。
-路由器版本：10 秒沒收到任何封包就送 TEST_SPEED，再等 3 秒沒回應就重連。
+10 秒沒收到封包就送 TEST_SPEED，沒回應就重連：Android 等 2 秒，路由器等 3 秒（iOS 同樣 10 秒送測速）。
 
 ## 4. 路由模式
 
