@@ -68,6 +68,9 @@ runs:
     - name: kmvpn-upgrade / kmvpn-setup version and package checks
       shell: bash
       run: sh scripts/test-upgrade-version.sh && sh scripts/test-setup.sh
+    - name: Removing kmvpn turns the VPN off in the kept config
+      shell: bash
+      run: sh scripts/test-prerm-remove.sh
     - name: Automatic update default for new installs only
       shell: bash
       run: sh scripts/test-auto-update-default.sh

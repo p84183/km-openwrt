@@ -73,6 +73,8 @@ opkg install /tmp/kmvpn_*.ipk /tmp/luci-app-kmvpn_*.ipk
 
 之後在 LuCI「更新」tab 更新，或開自動更新，見 [FEED.md](docs/FEED.md)。
 
+移除 `kmvpn` 套件（`opkg remove kmvpn`／`apk del kmvpn`）會把 `kmvpn.main.enabled` 設為 `0`，其他設定保留：之後重裝不會自己連上，要在 LuCI 或用 `uci` 重新啟用。升級與重裝不動 `enabled`；只移除 `luci-app-kmvpn` 不影響 kmvpn。寫入失敗時移除照常進行，警告會印出來。
+
 ## 設定
 
 LuCI **服務 → KM VPN**：填帳號、密碼、選線路，儲存並套用。

@@ -1,7 +1,37 @@
 #!/bin/sh
 [ -n "${IPKG_INSTROOT}" ] && exit 0
-/etc/init.d/kmvpn stop >/dev/null 2>&1
-/etc/init.d/kmvpn disable
-/etc/init.d/kmvpn-feed stop >/dev/null 2>&1
-/etc/init.d/kmvpn-feed disable
+# Removing the package (not upgrading it) turns the VPN off in the
+# config that stays behind, so a later reinstall does not reconnect
+# by itself; every other setting is kept. This script is both the
+# ipk prerm (opkg passes "remove", or "upgrade <new-version>" on
+# upgrade) and the apk pre-deinstall (apk passes "<old-version>" and
+# does not run it on upgrade at all -- that is pre-upgrade, our
+# preinst). Set it before stopping the services, so a reload the
+# commit triggers already sees enabled=0 and cannot start kmvpn
+# again. Skip the set when enabled is already 0 or absent (no
+# config or section: a reinstall gets the shipped 0), so an
+# untouched conffile is not rewritten, but still commit: get
+# reads a staged delta over the disk, and an uncommitted staged
+# 0/delete would let a disk 1 revive after a reboot. A commit
+# with no delta does not rewrite the conffile. A uci failure must
+# not block the removal: opkg and apk abort it when this script
+# exits non-zero. The kept config holds the password/token and a
+# commit may have loosened its mode, so tighten it like postinst.
+case "${1:-}" in
+remove | [0-9]*)
+	enabled=$(uci -q get kmvpn.main.enabled)
+	if [ -n "$enabled" ] && [ "$enabled" != 0 ]; then
+		uci -q set kmvpn.main.enabled=0 && uci -q commit kmvpn ||
+			echo "kmvpn prerm: could not set kmvpn.main.enabled=0; run 'uci set kmvpn.main.enabled=0 && uci commit kmvpn' by hand before reinstalling" >&2
+	else
+		uci -q commit kmvpn
+	fi
+	chmod 600 "${KMVPN_CONFIG:-/etc/config/kmvpn}" 2>/dev/null
+	;;
+esac
+initd=${KMVPN_INIT_DIR:-/etc/init.d}
+"$initd/kmvpn" stop >/dev/null 2>&1
+"$initd/kmvpn" disable
+"$initd/kmvpn-feed" stop >/dev/null 2>&1
+"$initd/kmvpn-feed" disable
 exit 0
