@@ -509,15 +509,21 @@ func (m *Manager) apply(s *Settings, clearFeedToken bool) error {
 		}
 		type want struct{ key, val string }
 		var wants []want
+		var deletes []string
 		for _, fd := range fields() {
 			if fd.config != cfg.name {
+				continue
+			}
+			key := cfg.name + "." + cfg.section + "." + fd.option
+			if fd.jsonName == "update.token" && clearFeedToken {
+				lines = append(lines, "delete "+key)
+				deletes = append(deletes, key)
 				continue
 			}
 			p := fd.get(s)
 			if p == nil || (fd.secret && *p == "") {
 				continue
 			}
-			key := cfg.name + "." + cfg.section + "." + fd.option
 			lines = append(lines, fmt.Sprintf("set %s='%s'", key, strings.ReplaceAll(*p, "'", `'\''`)))
 			wants = append(wants, want{key, *p})
 		}
