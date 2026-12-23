@@ -675,3 +675,91 @@ msgstr "停用硬體加速"
 
 msgid "Only for routers with Qualcomm hardware acceleration (ECM / NSS, e.g. Linksys MBE70). Connections already taken over by the hardware skip the routes and the kill switch. kmvpn clears them whenever the VPN starts, connects, changes mode or updates the mainland list, which is normally enough. Ticked: hardware acceleration is off as long as the VPN service runs (no gap at all, but direct traffic is slower); it comes back when the service stops."
 msgstr "只對有高通硬體加速（ECM／NSS，例如 Linksys MBE70）的路由器有用。已經交給硬體處理的連線會繞過路由和 kill switch。kmvpn 在 VPN 啟動、連上、切換模式、更新大陸清單時都會把它們清掉，一般這樣就夠了。勾選：VPN 服務執行期間完全停用硬體加速（沒有任何空窗，但直連會變慢），停止服務時恢復。"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Backup"
+msgstr "備份"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Settings file"
+msgstr "設定檔"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Export the KM VPN settings (account, line, mode, protections, on/off and update settings) to a file, or import them from one — for example when moving to another router. The same file format is used by the computer-side installer."
+msgstr "把 KM VPN 設定（帳號、線路、模式、防護、on/off 與更新設定）匯出成檔案，或從檔案匯入——例如換路由器時。電腦端安裝器也使用同一個檔案格式。"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Export settings"
+msgstr "匯出設定"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Include secrets (account password/token and update source token)"
+msgstr "包含秘密（帳號密碼/token 與更新來源 token）"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Export settings with secrets?"
+msgstr "匯出含秘密的設定？"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "The file will contain your account password/token and the update source token. Anyone who gets it can use your account, like a key."
+msgstr "檔案會包含你的帳號密碼/token 與更新來源 token。任何人拿到它都能使用你的帳號，就像鑰匙一樣。"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Only export with secrets if you will store the file somewhere safe."
+msgstr "只有在你會把檔案放在安全的地方時，才匯出含秘密的設定。"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Export with secrets"
+msgstr "匯出含秘密的設定"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Exported with secrets. Anyone with this file can use your account and update source: keep it like a key."
+msgstr "已匯出含秘密的設定。任何人拿到這個檔案都能使用你的帳號與更新來源：請像鑰匙一樣保管。"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Exported without secrets. Passwords and tokens are not in the file."
+msgstr "已匯出不含秘密的設定。密碼與 token 不在檔案裡。"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Exporting settings failed: %s"
+msgstr "匯出設定失敗：%s"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Import settings"
+msgstr "匯入設定"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Import settings?"
+msgstr "匯入設定？"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Import %s (%s)?"
+msgstr "匯入 %s（%s）？"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "The settings in the file replace the current ones (fields the file does not contain, and secrets it does not carry, stay as they are; changing the update source URL without a token clears the saved update token). The current settings are backed up on the router first, and the VPN service is restarted to match the imported on/off state. Save or discard any unsaved changes on this page first: importing reloads the page and unsaved changes are lost."
+msgstr "檔案裡的設定會取代目前的設定（檔案沒有的欄位、以及它沒帶的秘密，維持原樣；改更新來源網址但沒帶 token 時，會清除已存的更新 token）。目前的設定會先備份在路由器上，VPN 服務會依匯入的 on/off 狀態重新啟停。請先儲存或捨棄本頁還沒儲存的變更：匯入會重新整理頁面，未儲存的變更會消失。"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Import"
+msgstr "匯入"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Importing…"
+msgstr "匯入中…"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "The settings file is too large (limit %d KB)."
+msgstr "設定檔太大（上限 %d KB）。"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Settings imported. The page reloads now."
+msgstr "設定已匯入，頁面即將重新整理。"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Settings imported: nothing changed. The page reloads now."
+msgstr "設定已匯入：沒有任何變更，頁面即將重新整理。"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Importing settings failed: %s"
+msgstr "匯入設定失敗：%s"

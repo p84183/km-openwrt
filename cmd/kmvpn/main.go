@@ -15,6 +15,7 @@ import (
 	"github.com/p84183/km-openwrt/internal/client"
 	"github.com/p84183/km-openwrt/internal/cnip"
 	"github.com/p84183/km-openwrt/internal/feed"
+	"github.com/p84183/km-openwrt/internal/settingsfile"
 )
 
 var version = "dev"
@@ -49,6 +50,11 @@ func usage() {
                                   顯示大陸 IP 清單的來源、日期、筆數、上次檢查（JSON）
   kmvpn cnip convert < delegated-apnic-latest > cn_ip.txt
                                   把 APNIC 原始檔轉成 cn_ip.txt（scripts/gen-cn-ip.sh 使用）
+  kmvpn settings export [-secrets]
+                                  匯出設定（JSON，格式見 docs/SETTINGS.md）；-secrets 才含密碼/token
+  kmvpn settings import -file FILE [-delete-input]
+                                  匯入設定檔：驗證、備份、套用並依 on/off 啟停服務，失敗還原
+  kmvpn settings prepare-import   準備 LuCI 上傳設定檔的安全目錄（由頁面呼叫）
   kmvpn version
 `, version)
 }
@@ -63,6 +69,9 @@ func main() {
 	if cmd == "feed" {
 		feedCmd(args)
 		return
+	}
+	if cmd == "settings" {
+		os.Exit(settingsCmd(args))
 	}
 	sub := ""
 	if (cmd == "cnip" || cmd == "guard") && len(args) > 0 {
@@ -249,4 +258,64 @@ func feedCmd(args []string) {
 		fmt.Fprintf(os.Stderr, "更新來源: %v\n", err)
 		os.Exit(1)
 	}
+}
+
+func settingsCmd(args []string) int {
+	if len(args) < 1 {
+		usage()
+		return 2
+	}
+	m := &settingsfile.Manager{}
+	switch args[0] {
+	case "export":
+		fs := flag.NewFlagSet("settings export", flag.ExitOnError)
+		secrets := fs.Bool("secrets", false, "include password/token and feed token")
+		_ = fs.Parse(args[1:])
+		if fs.NArg() != 0 {
+			usage()
+			return 2
+		}
+		b, err := m.Export(*secrets)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "匯出設定失敗: %v\n", err)
+			return 1
+		}
+		fmt.Print(string(b))
+	case "import":
+		fs := flag.NewFlagSet("settings import", flag.ExitOnError)
+		file := fs.String("file", "", "settings file to import")
+		deleteInput := fs.Bool("delete-input", false, "delete the input file after reading it (LuCI upload)")
+		_ = fs.Parse(args[1:])
+		if *file == "" || fs.NArg() != 0 {
+			usage()
+			return 2
+		}
+		// bounded, no symlink following; the upload may contain
+		// secrets, so -delete-input removes it before parsing
+		b, err := settingsfile.ReadImportFile(*file, *deleteInput)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "讀取設定檔失敗: %v\n", err)
+			return 1
+		}
+		res, err := m.Import(b)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "%v\n", err)
+			return 1
+		}
+		out, _ := json.Marshal(res)
+		fmt.Println(string(out))
+	case "prepare-import":
+		if len(args) != 1 {
+			usage()
+			return 2
+		}
+		if _, err := settingsfile.PrepareImportDir(settingsfile.ImportDir); err != nil {
+			fmt.Fprintf(os.Stderr, "準備匯入目錄失敗: %v\n", err)
+			return 1
+		}
+	default:
+		usage()
+		return 2
+	}
+	return 0
 }
