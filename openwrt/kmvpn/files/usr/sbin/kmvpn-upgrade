@@ -441,7 +441,18 @@ upgrade_opkg() {
 		hold_kill_switch
 		: > "$LOG.ran"
 	fi
-	opkg install ${force:+--force-reinstall} "$@"
+	# -f: --force-downgrade, not --force-reinstall, whenever the
+	# version differs. --force-reinstall removes the installed package
+	# before the new preinst runs, so a preinst that refuses (D6f: the
+	# update-settings record cannot be written) leaves no kmvpn at all;
+	# a plain upgrade/downgrade that aborts keeps the old one (checked
+	# with the real opkg of 24.10). Only the same version needs it.
+	local opts=
+	if [ -n "$force" ]; then
+		opts=--force-downgrade
+		[ "$current" = "$latest" ] && opts="$opts --force-reinstall"
+	fi
+	opkg install $opts "$@"
 }
 
 # opkg runs the old package's prerm (stop + disable) before unpacking and

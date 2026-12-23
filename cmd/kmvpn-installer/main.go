@@ -569,7 +569,12 @@ else
        || ! opkg status ca-bundle 2>/dev/null | grep -q '^Status:.* installed'; then
       opkg update >/dev/null 2>&1
     fi
-    opkg install --force-reinstall ./kmvpn_*.ipk ./luci-app-kmvpn_*.ipk || rc=1
+    # --force-downgrade, not --force-reinstall: --force-reinstall
+    # removes kmvpn before its preinst runs, so a preinst that refuses
+    # (DECISIONS D6f) leaves no kmvpn at all; an aborted upgrade or
+    # downgrade keeps the old one. The same version is never
+    # reinstalled here (only the settings are applied).
+    opkg install --force-downgrade ./kmvpn_*.ipk ./luci-app-kmvpn_*.ipk || rc=1
   fi
 fi
 [ $rc != 0 ] && restore_services "$3" "$4" "$5" "$6"
