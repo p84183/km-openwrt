@@ -1,27 +1,29 @@
 name: build packages
 description: >-
-  Test and build the kmvpn packages. mode plain (PR and branch push)
-  loads no secret and builds unsigned packages without the embedded
-  feed token; mode verify (workflow_dispatch) loads the signing keys
-  and feed token and checks them but publishes nothing; mode release
-  (v* tag push only) signs, releases and publishes the feed. The
-  caller job decides the mode and passes secrets only for verify and
-  release, so PR code never runs with a secret in reach.
+  Test and build the kmvpn packages. mode plain (PR) loads no secret
+  and builds unsigned packages without the embedded feed token; mode
+  verify (workflow_dispatch) loads the signing keys and feed token
+  and checks them but publishes nothing; mode test (main push, or
+  dispatch publish=test on main) signs like a release and publishes the feed
+  test channel; mode release (v* tag push only) signs, releases and
+  publishes the stable channel. The caller job decides the mode and
+  passes secrets only where listed, so PR code never runs with a
+  signing key or the feed token in reach.
 inputs:
   mode:
-    description: plain, verify or release
+    description: plain, verify, test or release
     required: true
   apk_sign_key:
-    description: APK_SIGN_KEY secret (verify/release only)
+    description: APK_SIGN_KEY secret (verify/test/release only)
     default: ''
   opkg_sign_key:
-    description: OPKG_SIGN_KEY secret (verify/release only)
+    description: OPKG_SIGN_KEY secret (verify/test/release only)
     default: ''
   feed_token:
-    description: FEED_TOKEN secret (verify/release only)
+    description: FEED_TOKEN secret (verify/test/release only)
     default: ''
   feed_deploy_key:
-    description: FEED_DEPLOY_KEY secret (release only)
+    description: FEED_DEPLOY_KEY secret (test/release only)
     default: ''
   feed_repo:
     description: feed repository (vars context is not available in composite actions)
@@ -44,14 +46,14 @@ runs:
         # exists but before the feed is published
         case "$MODE" in
         plain) exit 0 ;;
-        verify | release) ;;
-        *) echo "::error::unknown mode '$MODE' (want plain, verify or release)"; exit 1 ;;
+        verify | test | release) ;;
+        *) echo "::error::unknown mode '$MODE' (want plain, verify, test or release)"; exit 1 ;;
         esac
         missing=
         [ -n "$APK_SIGN_KEY_PEM" ] || missing="$missing APK_SIGN_KEY"
         [ -n "$OPKG_SIGN_KEY_USIGN" ] || missing="$missing OPKG_SIGN_KEY"
         [ -n "$FEED_TOKEN_VALUE" ] || missing="$missing FEED_TOKEN"
-        if [ "$MODE" = release ]; then
+        if [ "$MODE" != verify ]; then
           [ -n "$FEED_DEPLOY_KEY_VALUE" ] || missing="$missing FEED_DEPLOY_KEY"
         fi
         [ -z "$missing" ] || { echo "::error::mode $MODE is missing secret(s):$missing"; exit 1; }
@@ -72,6 +74,9 @@ runs:
     - name: Settings export -> import with the real uci (OpenWrt 25.12 and 24.10)
       shell: bash
       run: sh scripts/test-settings-uci.sh
+    - name: Publishing one feed channel keeps the other
+      shell: bash
+      run: sh scripts/test-publish-feed.sh
     - name: Kill switch rules in a real kernel (network namespaces)
       shell: bash
       run: |
@@ -119,7 +124,7 @@ runs:
         umask 077
         printf '%s\n' "$OPKG_SIGN_KEY_USIGN" > "$RUNNER_TEMP/opkg-sign.key"
         echo "OPKG_SIGN_KEY=$RUNNER_TEMP/opkg-sign.key" >> "$GITHUB_ENV"
-    - name: Load the embedded feed token (release and manual verify builds)
+    - name: Load the embedded feed token (test, release and manual verify builds)
       if: inputs.mode != 'plain'
       env:
         FEED_TOKEN_VALUE: ${{ inputs.feed_token }}
@@ -338,7 +343,9 @@ runs:
     - if: always()
       shell: bash
       run: rm -f "$RUNNER_TEMP/apk-sign.key" "$RUNNER_TEMP/opkg-sign.key" "$RUNNER_TEMP/feed-token"
-    - if: inputs.mode != 'verify'
+    # no artifact for test: its packages carry the embedded feed token
+    # and the feed is their distribution channel
+    - if: inputs.mode == 'plain' || inputs.mode == 'release'
       uses: actions/upload-artifact@v7
       with:
         name: packages
@@ -358,11 +365,12 @@ runs:
           dist/km-openwrt.pem
           dist/km-openwrt.usign.pub
           dist/kmvpn-installer-*
-    - name: Publish the package feed
-      if: inputs.mode == 'release'
+    - name: Publish the package feed channel
+      if: inputs.mode == 'release' || inputs.mode == 'test'
       env:
         FEED_DEPLOY_KEY: ${{ inputs.feed_deploy_key }}
         FEED_REPO: ${{ inputs.feed_repo }}
+        CHANNEL: ${{ inputs.mode == 'test' && 'test' || 'stable' }}
       shell: bash
       run: scripts/publish-feed.sh
 

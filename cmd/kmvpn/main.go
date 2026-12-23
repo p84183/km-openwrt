@@ -40,8 +40,9 @@ func usage() {
   kmvpn fw-restore [-c config.json]
                                   請執行中的 kmvpn 補回防火牆規則（fw3 重建防火牆後由 include 呼叫）
   kmvpn cleanup [-c config.json]  清除 kmvpn 留下的防火牆規則與 DNS 設定（停止服務時自動執行）
-  kmvpn feed version [-url URL]   顯示更新來源（feed）上的版本
-  kmvpn feed sync -path apk/<arch> -dir DIR [-url URL]
+  kmvpn feed version [-url URL] [-channel stable|test]
+                                  顯示更新來源（feed）上的版本
+  kmvpn feed sync -path apk/<arch> -dir DIR [-url URL] [-channel stable|test]
                                   把 feed 的一個目錄下載到 DIR（由 kmvpn-upgrade 呼叫）
                                   token 由環境變數 KMVPN_FEED_TOKEN 傳入
   kmvpn cnip update [-c config.json]
@@ -242,16 +243,18 @@ func feedCmd(args []string) {
 	}
 	fs := flag.NewFlagSet("feed "+args[0], flag.ExitOnError)
 	url := fs.String("url", feed.DefaultURL, "feed base URL")
+	channel := fs.String("channel", feed.ChannelStable, "update channel: stable or test")
 	sub := fs.String("path", "", "feed directory, e.g. apk/aarch64")
 	dir := fs.String("dir", "", "local directory")
 	_ = fs.Parse(args[1:])
-	if *url == "" {
-		*url = feed.DefaultURL
+	base, err := feed.ChannelURL(*url, *channel)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "更新來源: %v\n", err)
+		os.Exit(1)
 	}
-	c := &feed.Client{URL: *url, Token: os.Getenv("KMVPN_FEED_TOKEN")}
+	c := &feed.Client{URL: base, Token: os.Getenv("KMVPN_FEED_TOKEN")}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
-	var err error
 	switch args[0] {
 	case "version":
 		var v string

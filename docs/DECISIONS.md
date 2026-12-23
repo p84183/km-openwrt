@@ -210,6 +210,15 @@
 - 驗證：`scripts/test-apk-replace.sh`（CI，SDK 的 apk 在暫存 root 跑真的 postinst 片段）：改過→升級→換回、備份、使用者設定不動、replaced.json、下一次升級正常覆蓋、沒改過時不動作。未實測：真路由器（UZ801 已手動換回，要找台故意改過的再升一次）。
 - 同時修正更新時間說明（D6f）：錯誤提示的範例改成 04:00，說明補「之前裝的維持原本的設定和時間」。讀不到設定時的備用值維持 03:00（kmvpn-upgrade 與 LuCI 欄位的預設值、placeholder 一致，避免頁面和實際排程不同）。
 
+### D6i. 更新 channel：stable／test（2026-12-23，使用者決定）
+
+- feed 分兩個 channel：stable 在 feed repo 根目錄（tag push 發佈，舊版路由器照常讀這裡），test 在 `test/` 子目錄（main push、或在 main ref dispatch 選 `publish=test` 發佈；未合併分支拿不到 deploy key、不能發佈，dispatch 選 test 會落回 verify，仍拿到簽章鑰與 feed token 只做檢查）。不用分支或第二個 repo：同一個唯讀 token、同一個 deploy key、同樣的 pin 公鑰簽章，路由器只是多讀一層路徑（`kmvpn feed -channel`，`internal/feed.ChannelURL` 是唯一拼法）。發佈只覆蓋自己的 channel、保留另一個，仍是單一 orphan commit；stable／test 同時發佈用 `--force-with-lease` 擋，輸的從贏家的新 head 重做，不會蓋掉對方的 channel；test 另有 concurrency（只保留最新 pending，latest-wins）；release 不排隊（GitHub concurrency 只留一個 pending，連打三個 tag 中間版會被取消、沒有 Release），靠發佈前版號單調檢查與 lease 保證 feed 不倒退，舊 build／舊 run 重跑不覆寫新版。
+- CI：PR = plain（無 secret、不發佈，D6g 拆分不變）；main push 與 dispatch test = test job（全部 secret，簽章與內嵌 token 比照 release，但不上傳 artifact、沒有 GitHub Release）；dispatch verify = 只檢查；tag push = release（stable）。stable 只能由 tag push 發佈。代價：main push 現在帶 secret 建置，信任等級等同 tag——main 是合併過的程式碼，使用者接受。
+- 路由器：`kmvpn_feed.feed.channel`（預設 stable）。LuCI 更新 tab 切換即儲存並重新檢查該 channel；自動更新跟著所選 channel。驗證不放寬：pin 公鑰、白名單、套件內部名稱／版號檢查與 stable 完全相同。test 版號是 `git describe` 的 `X.Y.Z-N-g<hash>`（apk `_pN`），跨 channel 直接可比；切回 stable 且目前較新時提示、不靜默降版，`-f` 才強制（D6g 降版防護原樣）。同 N 不同 hash 視為相等，不互相更新。
+- 設定檔升 version 2 加 `update.channel`（D8 的升版規則）：匯出寫 2 並帶 channel；version 1 檔案匯入視同 stable（切回 stable，降版防護仍在），帶 channel 的 version 1 與未知 channel 值一律拒絕。安裝器讀 `settings.update.channel` 從該 channel 下載，同一份 settings 把 channel 存進路由器。LuCI 首次安裝（D6b）維持只裝 stable，裝完再切 channel 更新。
+- 升級不蓋 channel：`kmvpn_feed` 是 conffile，改過 channel 的檔案升級時保留；沒改過的換上新預設 stable，正是原意，所以不進 D6f 的還原記錄。
+- 驗證：Go 測試（ChannelURL、settings 相容、安裝器 channel）、shell 測試（跨 channel 版號、降版防護、channel 傳到下載、publish 保留另一 channel）、headless Chromium 點更新 tab 切換。未實測：真路由器、真的 publish 到 feed repo。
+
 ### D7. IPv6：全域模式擋住（2026-12-15）
 
 - App 對 IPv6（2026-12-23 讀原始碼，未用手機實測）：Android 只設 IPv4、沒呼叫 `allowFamily`，依官方文件系統會擋掉 IPv6，智能、全域都擋；iOS 只設 `ipv4Settings`、沒開 `includeAllNetworks`，推論 IPv6 走原本網路、不擋。路由器：全域擋、智能不擋。

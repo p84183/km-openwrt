@@ -6,7 +6,8 @@
 #   kmvpn-upgrade start    在背景安裝新版（LuCI 的「更新」按鈕用）
 #   kmvpn-upgrade auto     自動更新：有開啟才執行（cron 依設定的時間呼叫）
 #   kmvpn-upgrade cron     依設定加入或移除自動更新的 cron 排程
-# 設定在 /etc/config/kmvpn_feed，或 LuCI：服務 → KM VPN → 進階設定 → 更新來源。
+# 設定在 /etc/config/kmvpn_feed，或 LuCI：服務 → KM VPN → 更新。channel 是 stable（預設，
+# tag 版）或 test（main 版，feed 的 test/ 子目錄）；自動更新跟著所選 channel。
 # 安裝新版時 VPN 會重新啟動（中斷幾秒）。安裝失敗時會把 VPN 重新啟用並啟動。
 # 結果記在 /var/run/kmvpn/upgrade-check.json（上次檢查）與 upgrade.json（上次安裝），LuCI 顯示用。
 
@@ -32,7 +33,7 @@ now() { date +%s; }
 
 # ---- state files ------------------------------------------------------------
 # Two files, so a check never overwrites an install result:
-#   $CHECK  checked/current/ui_current/latest/error/newer   every check
+#   $CHECK  checked/current/ui_current/latest/channel/error/newer   every check
 #   $STATE  state(idle|upgrading|done|failed)/message/started/finished
 #           written only while holding the lock (and by "start" right before
 #           it launches the background install)
@@ -177,6 +178,7 @@ feed_config() {
 			;;
 		esac
 	fi
+	config_get channel feed channel stable
 	config_get_bool auto feed auto_upgrade 0
 	config_get time feed upgrade_time 03:00
 	# a pending-restore record means an install could not commit the
@@ -231,6 +233,13 @@ older_than() {
 	local a b
 	a=$(ver_key "$latest") && b=$(ver_key "$1") || return 1
 	[ "$a" != "$b" ] && [ "$(printf '%s\n%s\n' "$a" "$b" | sort | tail -n 1)" = "$b" ]
+}
+
+# same version by ver_key: the same N with another commit hash is
+# equal, not older, and must not be reported as a downgrade
+same_ver() { # a b
+	local a b
+	a=$(ver_key "$1") && b=$(ver_key "$2") && [ "$a" = "$b" ]
 }
 
 # may this package be installed over installed version $1? Never a
@@ -305,7 +314,7 @@ do_check() {
 	local out
 	current=$(/usr/bin/kmvpn version)
 	ui_current=$(ui_version)
-	if out=$(/usr/bin/kmvpn feed version -url "$url" 2>&1); then
+	if out=$(/usr/bin/kmvpn feed version -url "$url" -channel "$channel" 2>&1); then
 		latest=$out error=
 	else
 		latest= error=$(echo "$out" | tail -n 1)
@@ -315,6 +324,7 @@ do_check() {
 	json_add_string current "$current"
 	json_add_string ui_current "$ui_current"
 	json_add_string latest "$latest"
+	json_add_string channel "$channel"
 	json_add_string error "$error"
 	json_add_boolean newer "$(is_newer && echo 1 || echo 0)"
 	write_json "$CHECK"
@@ -325,7 +335,7 @@ do_check() {
 
 upgrade_apk() {
 	local d="$DIR/apk" f installs_kmvpn="" n_kmvpn=0 n_luci=0
-	/usr/bin/kmvpn feed sync -url "$1" -path "apk/$2" -dir "$d" || return 1
+	/usr/bin/kmvpn feed sync -url "$1" -channel "$channel" -path "apk/$2" -dir "$d" || return 1
 	# install list: only our two packages, whatever else the feed holds,
 	# and at most one of each -- apk packages are noarch, so a second
 	# kmvpn-*.apk (another CPU's) cannot be told apart by arch
@@ -391,7 +401,7 @@ upgrade_apk() {
 
 upgrade_opkg() {
 	local d="$DIR/ipk" f name want got installs_kmvpn="" n_kmvpn=0 n_luci=0
-	/usr/bin/kmvpn feed sync -url "$1" -path "ipk/$2" -dir "$d" || return 1
+	/usr/bin/kmvpn feed sync -url "$1" -channel "$channel" -path "ipk/$2" -dir "$d" || return 1
 	# .ipk files carry no signature: check the signed index against the
 	# pinned key only (-p, not -P /etc/opkg/keys: that directory also
 	# holds OpenWrt's official keys), then that every package matches
@@ -611,14 +621,14 @@ locked_check_and_install() {
 		return 1
 	fi
 	echo "目前版本: $current（LuCI ${ui_current:-未安裝}）"
-	echo "最新版本: $latest"
+	echo "最新版本: $latest（$channel channel）"
 	if [ -z "$force" ] && ! is_newer; then
 		# not an update: keep the record of the last real one
 		restore_install
-		if [ "$current" = "$latest" ] && ! newer_than "$ui_current"; then
+		if same_ver "$current" "$latest" && ! newer_than "$ui_current"; then
 			echo "已經是最新版。"
 		else
-			echo "feed 上的版本比目前的舊，不安裝（要裝請用 -f）。"
+			echo "$channel channel 上的版本比目前的舊，不會自動降版（切回 stable 也是；要降版請用 kmvpn-upgrade -f）。"
 		fi
 		return 0
 	fi
@@ -660,7 +670,7 @@ sync_cron() {
 main() {
 	. /lib/functions.sh
 	. /usr/share/libubox/jshn.sh
-	local url token auto time force= current ui_current latest error
+	local url token channel auto time force= current ui_current latest error
 	feed_config
 
 	case "$1" in
@@ -668,7 +678,7 @@ main() {
 		fix_interrupted
 		do_check || die "$error"
 		echo "目前版本: $current（LuCI ${ui_current:-未安裝}）"
-		echo "最新版本: $latest"
+		echo "最新版本: $latest（$channel channel）"
 		is_newer || echo "沒有更新的版本。"
 		exit 0
 		;;

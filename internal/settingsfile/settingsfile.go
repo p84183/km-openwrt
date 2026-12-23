@@ -19,8 +19,10 @@ import (
 
 const (
 	FormatName = "kmvpn-settings"
-	Version    = 1
-	MaxBytes   = 64 * 1024
+	// Version 2 adds update.channel. Version 1 files (no channel)
+	// still import, as stable; exports are always Version.
+	Version  = 2
+	MaxBytes = 64 * 1024
 )
 
 type File struct {
@@ -70,6 +72,7 @@ type VPNSettings struct {
 type UpdateSettings struct {
 	URL         *string `json:"url,omitempty"`
 	Token       *string `json:"token,omitempty"`
+	Channel     *string `json:"channel,omitempty"` // stable | test (version 2+)
 	AutoUpgrade *bool   `json:"auto_upgrade,omitempty"`
 	UpgradeTime *string `json:"upgrade_time,omitempty"`
 }
@@ -102,6 +105,12 @@ func Parse(b []byte) (*File, error) {
 	}
 	if err := f.Validate(); err != nil {
 		return nil, err
+	}
+	if f.Version == 1 {
+		// a version 1 file predates channels: importing it means
+		// stable, even on a router currently on test (the downgrade
+		// guard still refuses to install the older stable by itself)
+		f.Settings.Update.Channel = String("stable")
 	}
 	return &f, nil
 }
@@ -173,8 +182,11 @@ func (f *File) Validate() error {
 	if f.Format != FormatName {
 		return fmt.Errorf("不是 KM VPN 設定檔（format 必須是 %q）", FormatName)
 	}
-	if f.Version != Version {
-		return fmt.Errorf("不支援的設定檔版本 %d（這個版本只支援 %d）", f.Version, Version)
+	if f.Version != 1 && f.Version != Version {
+		return fmt.Errorf("不支援的設定檔版本 %d（這個版本支援 1 與 %d）", f.Version, Version)
+	}
+	if f.Version == 1 && f.Settings.Update.Channel != nil {
+		return fmt.Errorf("update.channel 需要設定檔版本 %d", Version)
 	}
 	v := &f.Settings.VPN
 	u := &f.Settings.Update
@@ -244,6 +256,9 @@ func (f *File) Validate() error {
 		}
 	}
 	if err := checkEnum("vpn.fw_backend", v.FWBackend, "auto", "nft", "iptables"); err != nil {
+		return err
+	}
+	if err := checkEnum("update.channel", u.Channel, "stable", "test"); err != nil {
 		return err
 	}
 	if u.UpgradeTime != nil {

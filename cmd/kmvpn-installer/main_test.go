@@ -65,6 +65,46 @@ func TestLoadConfigHTTPSFeed(t *testing.T) {
 	}
 }
 
+func TestLoadConfigChannel(t *testing.T) {
+	// no channel (version 1 settings): stable, the feed root
+	c, err := loadConfig(writeConfig(t, `{"router":"192.168.1.1","settings":`+settingsDoc+`}`))
+	if err != nil || !strings.HasSuffix(c.feedURL(), "/contents") {
+		t.Fatalf("stable feedURL = %q, %v", c.feedURL(), err)
+	}
+	// settings.update.channel=test downloads from test/ (and the same
+	// document stores the channel on the router)
+	testDoc := `{"format":"kmvpn-settings","version":2,"secrets_included":true,"settings":{"update":{"token":"feed-tok","channel":"test"}}}`
+	c, err = loadConfig(writeConfig(t, `{"router":"192.168.1.1","feed_url":"https://example.com/feed/","settings":`+testDoc+`}`))
+	if err != nil || c.feedURL() != "https://example.com/feed/test" {
+		t.Fatalf("test feedURL = %q, %v", c.feedURL(), err)
+	}
+	// anything the router would refuse fails here, before the
+	// channel picks a download source: unknown channel, a channel
+	// in a version 1 file, an unknown version, a non-string channel
+	for name, doc := range map[string]string{
+		"unknown channel": `{"format":"kmvpn-settings","version":2,"secrets_included":true,"settings":{"update":{"token":"t","channel":"beta"}}}`,
+		"channel in v1":   `{"format":"kmvpn-settings","version":1,"secrets_included":true,"settings":{"update":{"token":"t","channel":"test"}}}`,
+		"version 3":       `{"format":"kmvpn-settings","version":3,"secrets_included":true,"settings":{"update":{"token":"t","channel":"test"}}}`,
+		"channel not str": `{"format":"kmvpn-settings","version":2,"secrets_included":true,"settings":{"update":{"token":"t","channel":1}}}`,
+		"empty channel":   `{"format":"kmvpn-settings","version":2,"secrets_included":true,"settings":{"update":{"token":"t","channel":""}}}`,
+	} {
+		if _, err := loadConfig(writeConfig(t, `{"router":"192.168.1.1","settings":`+doc+`}`)); err == nil {
+			t.Errorf("%s accepted", name)
+		}
+	}
+	// web prefill (forInstall=false): a token-only file has no
+	// settings to parse and is stable, but settings that are
+	// present still get the full channel validation above
+	c, err = parseConfig(writeConfig(t, `{"router":"192.168.1.1","feed_token":"t"}`))
+	if err != nil || validateConfig(c, false) != nil || c.channel != "stable" {
+		t.Fatalf("token-only prefill: channel=%q err=%v", c.channel, err)
+	}
+	c, err = parseConfig(writeConfig(t, `{"router":"192.168.1.1","settings":{"format":"kmvpn-settings","version":2,"secrets_included":true,"settings":{"update":{"token":"t","channel":"beta"}}}}`))
+	if err != nil || validateConfig(c, false) == nil {
+		t.Fatal("prefill accepted an unknown channel")
+	}
+}
+
 func TestFeedArch(t *testing.T) {
 	for distrib, want := range map[string]string{
 		"mipsel_24kc": "mipsel", "mips_24kc": "mips", "aarch64_cortex-a53": "aarch64",

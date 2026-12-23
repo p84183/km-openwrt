@@ -1,0 +1,112 @@
+#!/bin/sh
+# publish-feed.sh channel handling, against a local bare repository:
+# publishing test keeps stable and vice versa, the repository stays a
+# single orphan commit, an older version never overwrites a channel,
+# a lease rejection retries, and a bad channel / unsigned feed is refused.
+#   sh scripts/test-publish-feed.sh
+set -eu
+root=$(cd "$(dirname "$0")/.." && pwd)
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+mkdir -p "$work/repo/scripts" "$work/repo/dist/feed/ipk/armv7" "$work/repo/dist/feed/apk/armv7"
+cp "$root/scripts/publish-feed.sh" "$work/repo/scripts/"
+git init -q --bare -b main "$work/feed.git"
+export FEED_REMOTE="$work/feed.git"
+cd "$work/repo"
+
+mkfeed() { # version marker (mkfeed.sh rebuilds dist/feed from scratch)
+	rm -f dist/feed/kmvpn-*.txt
+	echo "$1" > dist/feed/VERSION
+	echo "$2" > dist/feed/ipk/armv7/Packages.sig
+	echo "$2" > dist/feed/apk/armv7/packages.adb
+	echo "$2" > "dist/feed/kmvpn-$1.txt"
+}
+publish() { CHANNEL=$1 sh scripts/publish-feed.sh >/dev/null; }
+show() { git --git-dir="$work/feed.git" show "main:$1" 2>/dev/null; }
+fail() { echo "FAIL $1"; exit 1; }
+
+# first publish ever: stable into an empty repository
+mkfeed 0.3.9 stable1
+publish stable
+[ "$(show VERSION)" = 0.3.9 ] || fail "stable VERSION"
+show test/VERSION >/dev/null && fail "test channel appeared" || true
+echo "ok   first stable publish"
+
+# test publish keeps stable
+mkfeed 0.3.9-5-gabc1234 test1
+publish test
+[ "$(show VERSION)" = 0.3.9 ] || fail "stable lost on test publish"
+[ "$(show test/VERSION)" = 0.3.9-5-gabc1234 ] || fail "test VERSION"
+[ "$(show test/kmvpn-0.3.9-5-gabc1234.txt)" = test1 ] || fail "test files"
+[ "$(show kmvpn-0.3.9.txt)" = stable1 ] || fail "stable files lost"
+echo "ok   test publish keeps stable"
+
+# stable publish keeps test, replaces stable files
+mkfeed 0.4.0 stable2
+publish stable
+[ "$(show VERSION)" = 0.4.0 ] || fail "stable VERSION not replaced"
+[ "$(show test/VERSION)" = 0.3.9-5-gabc1234 ] || fail "test lost on stable publish"
+show kmvpn-0.3.9.txt >/dev/null && fail "old stable file kept" || true
+show README.md | grep -q "stable" && show README.md | grep -q "0.3.9-5-gabc1234" ||
+	fail "README does not name both channels"
+echo "ok   stable publish keeps test"
+
+# still one orphan commit, however often we publish
+[ "$(git --git-dir="$work/feed.git" rev-list --count main)" = 1 ] ||
+	fail "feed history grew"
+echo "ok   feed stays a single commit"
+
+# a channel never rolls back: an older build finishing late (or an
+# old run re-run) is refused, the same version may republish
+mkfeed 0.3.9-3-gabc1234 test-old
+CHANNEL=test sh scripts/publish-feed.sh 2>/dev/null && fail "older test published" || true
+[ "$(show test/VERSION)" = 0.3.9-5-gabc1234 ] || fail "older test overwrote the channel"
+mkfeed 0.3.9-5-gdef5678 test1
+publish test
+[ "$(show test/VERSION)" = 0.3.9-5-gdef5678 ] || fail "same-version test republish refused"
+mkfeed 0.3.9 stable-old
+CHANNEL=stable sh scripts/publish-feed.sh 2>/dev/null && fail "older stable published" || true
+[ "$(show VERSION)" = 0.4.0 ] || fail "older stable overwrote the channel"
+echo "ok   older publish refused, same version republishes"
+
+# lease retry: the other channel publishes between our read and our
+# push, so the first push is rejected; the retry must keep the
+# winner's stable and still land our test
+mkdir -p "$work/race/scripts" "$work/race/dist/feed/ipk/armv7" "$work/race/dist/feed/apk/armv7" "$work/bin"
+cp "$root/scripts/publish-feed.sh" "$work/race/scripts/"
+echo 0.4.1 > "$work/race/dist/feed/VERSION"
+echo stable3 > "$work/race/dist/feed/ipk/armv7/Packages.sig"
+echo stable3 > "$work/race/dist/feed/apk/armv7/packages.adb"
+echo stable3 > "$work/race/dist/feed/kmvpn-0.4.1.txt"
+real_git=$(command -v git)
+cat > "$work/bin/git" <<EOF
+#!/bin/sh
+# first push of the raced publish: let stable win, then reject ours
+# the way --force-with-lease would
+if [ -n "\$RACE" ] && [ ! -e "$work/raced" ]; then
+	case " \$* " in
+	*" push "*)
+		touch "$work/raced"
+		(cd "$work/race" && RACE= CHANNEL=stable sh scripts/publish-feed.sh >/dev/null)
+		exit 1
+		;;
+	esac
+fi
+exec "$real_git" "\$@"
+EOF
+chmod +x "$work/bin/git"
+mkfeed 0.3.9-9-gabc1234 test2
+RACE=1 PATH="$work/bin:$PATH" CHANNEL=test sh scripts/publish-feed.sh >/dev/null
+[ -e "$work/raced" ] || fail "race never happened"
+[ "$(show VERSION)" = 0.4.1 ] || fail "retry clobbered the winning stable"
+[ "$(show test/VERSION)" = 0.3.9-9-gabc1234 ] || fail "retry did not publish test"
+[ "$(git --git-dir="$work/feed.git" rev-list --count main)" = 1 ] ||
+	fail "feed history grew after retry"
+echo "ok   lease rejection retries from the winner's head"
+
+# refused: unknown channel, unsigned index
+CHANNEL=beta sh scripts/publish-feed.sh 2>/dev/null && fail "beta channel accepted" || true
+rm dist/feed/ipk/armv7/Packages.sig
+CHANNEL=test sh scripts/publish-feed.sh 2>/dev/null && fail "unsigned feed published" || true
+echo "ok   unknown channel and unsigned feed refused"
+echo "test-publish-feed: ok"

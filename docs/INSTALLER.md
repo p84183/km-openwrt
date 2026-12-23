@@ -14,7 +14,7 @@
   "feed_token": "example-feed-token",
   "settings": {
     "format": "kmvpn-settings",
-    "version": 1,
+    "version": 2,
     "secrets_included": true,
     "settings": {
       "vpn": {
@@ -26,6 +26,7 @@
         "kill_switch": true
       },
       "update": {
+        "channel": "stable",
         "auto_upgrade": true,
         "upgrade_time": "04:00"
       }
@@ -41,7 +42,9 @@
 | `root_password` | 選填；沒寫就執行時輸入（不回顯） |
 | `feed_url` | 空 = 預設私有 feed；自訂必須是 `https://` |
 | `feed_token` | 私有 feed 的唯讀 token；沒寫用 `settings.update.token` |
-| `settings` | 共用設定；欄位不存在 = 不動路由器現有值 |
+| `settings` | 共用設定；欄位不存在 = 不動路由器現有值（version 1 檔案的 channel 除外，視同 stable） |
+
+更新 channel 放在 `settings.update.channel`（`stable`／`test`，沒寫 = stable）：安裝器從該 channel 下載套件，同一份 settings 也會把 channel 存到路由器，之後的線上／自動更新跟著它。未知值直接拒絕。網頁表單沒有 channel 欄位，表單安裝用 stable（同其他進階欄位，覆蓋儲存時不保留）。
 
 **這個檔案等同鑰匙**（帳號密碼、feed token，可能還有 root 密碼）。不要外流、不要進版控；macOS／Linux 上 `chmod 600`（權限太寬會警告）。寫了 root 密碼的話，裝完就刪掉。
 
