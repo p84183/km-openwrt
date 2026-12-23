@@ -199,3 +199,9 @@
 - host key 第一次記錄指紋、之後比對，不符中止；不無條件信任，因為設定含秘密。只支援 root 密碼登入（OpenWrt 預設），不做 SSH 金鑰。
 - 下載與驗證比照既有流程：`internal/feed` 同步（files.txt 校驗）、路由器端再驗 checksum + apk 簽章／usign 簽章索引；公鑰從 feed 下載，apk 已有就不覆寫，opkg 一律用上傳的公鑰驗索引（全新機 `/etc/opkg/keys/` 只有官方公鑰，審查 2026-12-23）。`feed_url` 強制 https，token 不明文。安裝期間 kill switch 維持封鎖（D6），失敗還原到安裝前的服務啟停狀態（原本關閉的不打開）；status 判定帶 enabled 期望，guard／ntp／accel error 與連線逾時都非零結束。已是最新版只套用設定，重跑冪等；比 feed 新會警告降版。
 - 驗證：單元測試（config 解析、架構對照、版本比較、host key 記錄／不符中止、假 remote 的偵測與套用流程）、CI 交叉編譯五個目標。未實測：真路由器 SSH 安裝（TODO）。
+
+### D10. 支援機型與範圍（2026-12-23，使用者決定）
+
+- 正式支援：Linksys MBE70（廠商 OpenWrt 19.07，armv7，iptables 後端）、UZ801（OpenWrt 25.12，aarch64，apk）。有新機器再加。其他架構照樣建置，但沒實機驗證。語言維持 Go（D1），不評估改 C。
+- 自訂分流規則（指定網域／IP 一定走 VPN 或直連）：先不做，有需要再說。
+- 與其他 VPN 的路由衝突（kmvpn 用 replace 加 `0.0.0.0/1` 等路由，會蓋掉別的 VPN 同網段路由且不還原）：不處理，除非真的同時跑別的 VPN。
