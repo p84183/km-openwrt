@@ -586,31 +586,63 @@ const (
 // returns the file path to upload to. Anything pre-planted at dir
 // (symlink, file, or a directory owned by someone else, who could
 // swap its contents after the check) is removed and recreated.
+//
+// Creation uses Mkdir, never MkdirAll: MkdirAll succeeds on a
+// symlink to an existing directory, so a symlink raced in between
+// the check and the create would make Chmod and the upload land on
+// its target. Here an existing path is only ever chmodded or
+// emptied after Lstat proves it is a real directory owned by euid,
+// and a freshly created one is verified the same way before use;
+// a racer planting something at dir just makes Mkdir fail with
+// EEXIST and the loop re-checks (bounded, then it gives up).
 func PrepareImportDir(dir string) (string, error) {
-	if fi, err := os.Lstat(dir); err == nil {
-		owned := false
-		if st, ok := fi.Sys().(*syscall.Stat_t); ok && int(st.Uid) == os.Geteuid() {
-			owned = true
+	ownedDir := func(fi os.FileInfo) bool {
+		st, ok := fi.Sys().(*syscall.Stat_t)
+		return fi.IsDir() && ok && int(st.Uid) == os.Geteuid()
+	}
+	for attempt := 0; ; attempt++ {
+		if attempt > 10 {
+			return "", fmt.Errorf("準備匯入目錄失敗: %s 一直被替換", dir)
 		}
-		if !fi.IsDir() || !owned {
+		err := os.Mkdir(dir, 0o700)
+		if err != nil && !os.IsExist(err) {
+			return "", err
+		}
+		fi, err := os.Lstat(dir)
+		if os.IsNotExist(err) {
+			continue // removed between Mkdir and Lstat; retry
+		}
+		if err != nil {
+			return "", err
+		}
+		if !ownedDir(fi) {
+			// Pre-planted symlink/file or someone else's directory.
+			// RemoveAll does not follow a symlink at dir itself, so
+			// this cannot delete through to a target.
 			if err := os.RemoveAll(dir); err != nil {
 				return "", err
 			}
+			continue
 		}
-	} else if !os.IsNotExist(err) {
-		return "", err
+		// Verified real directory owned by euid (in production
+		// root, inside sticky /tmp, so it cannot be swapped out
+		// from under us): now it is safe to tighten and empty.
+		if err := os.Chmod(dir, 0o700); err != nil {
+			return "", err
+		}
+		fi, err = os.Lstat(dir)
+		if err != nil {
+			return "", err
+		}
+		if !ownedDir(fi) || fi.Mode().Perm() != 0o700 {
+			return "", fmt.Errorf("準備匯入目錄失敗: %s 不是 0700 目錄", dir)
+		}
+		file := filepath.Join(dir, "settings.json")
+		if err := os.RemoveAll(file); err != nil {
+			return "", err
+		}
+		return file, nil
 	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return "", err
-	}
-	if err := os.Chmod(dir, 0o700); err != nil {
-		return "", err
-	}
-	file := filepath.Join(dir, "settings.json")
-	if err := os.RemoveAll(file); err != nil {
-		return "", err
-	}
-	return file, nil
 }
 
 // ReadImportFile reads a settings file without following symlinks,

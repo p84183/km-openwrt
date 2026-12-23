@@ -397,6 +397,39 @@ func TestPrepareAndReadImportFile(t *testing.T) {
 	if b, _ := os.ReadFile(victim); string(b) != "keep" {
 		t.Fatal("victim file was touched")
 	}
+	// existing owned directory with wide permissions is tightened
+	// to 0700 and any stale upload inside is removed
+	os.Chmod(imp, 0o755)
+	os.WriteFile(file, []byte("stale"), 0o644)
+	if _, err := PrepareImportDir(imp); err != nil {
+		t.Fatal(err)
+	}
+	if fi, _ := os.Lstat(imp); fi.Mode().Perm() != 0o700 {
+		t.Fatalf("wide import dir not tightened: %v", fi.Mode())
+	}
+	if _, err := os.Lstat(file); !os.IsNotExist(err) {
+		t.Fatal("stale upload survived prepare")
+	}
+	// a directory owned by someone else is removed and recreated
+	// (needs root to chown away, as in production)
+	if os.Geteuid() == 0 {
+		other := filepath.Join(dir, "other")
+		os.Mkdir(other, 0o755)
+		os.WriteFile(filepath.Join(other, "settings.json"), []byte("x"), 0o644)
+		if err := os.Chown(other, 65534, 65534); err != nil {
+			t.Fatal(err)
+		}
+		ofile, err := PrepareImportDir(other)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if fi, _ := os.Lstat(other); !fi.IsDir() || fi.Mode().Perm() != 0o700 {
+			t.Fatalf("other-owned dir not recreated 0700: %v", fi.Mode())
+		}
+		if _, err := os.Lstat(ofile); !os.IsNotExist(err) {
+			t.Fatal("other-owned dir contents survived prepare")
+		}
+	}
 	// symlink and non-regular inputs are refused; oversized is bounded
 	os.Symlink(victim, file)
 	if _, err := ReadImportFile(file, true); err == nil {
@@ -441,6 +474,30 @@ func TestBackupTmpPreplanted(t *testing.T) {
 		fi, err := os.Stat(filepath.Join(m.BackupDir, cfg))
 		if err != nil || fi.Mode().Perm() != 0o600 {
 			t.Fatalf("backup %s mode = %v, err %v", cfg, fi.Mode(), err)
+		}
+	}
+}
+
+func TestRollbackRestoreTmpPreplanted(t *testing.T) {
+	r := newStub()
+	seed(r)
+	m := testManager(t, r)
+	if err := m.backup(); err != nil {
+		t.Fatal(err)
+	}
+	victim := filepath.Join(t.TempDir(), "victim")
+	os.WriteFile(victim, []byte("keep"), 0o600)
+	os.Symlink(victim, filepath.Join(m.ConfigDir, "kmvpn.restore.tmp"))
+	os.WriteFile(filepath.Join(m.ConfigDir, "kmvpn_feed.restore.tmp"), []byte("old"), 0o644)
+	if err := m.rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(victim); string(b) != "keep" {
+		t.Fatal("rollback followed planted .restore.tmp symlink")
+	}
+	for _, cfg := range []string{"kmvpn", "kmvpn_feed"} {
+		if _, err := os.Lstat(filepath.Join(m.ConfigDir, cfg+".restore.tmp")); !os.IsNotExist(err) {
+			t.Fatalf("%s.restore.tmp left behind: %v", cfg, err)
 		}
 	}
 }

@@ -71,8 +71,7 @@ func main() {
 		return
 	}
 	if cmd == "settings" {
-		settingsCmd(args)
-		return
+		os.Exit(settingsCmd(args))
 	}
 	sub := ""
 	if (cmd == "cnip" || cmd == "guard") && len(args) > 0 {
@@ -261,10 +260,10 @@ func feedCmd(args []string) {
 	}
 }
 
-func settingsCmd(args []string) {
+func settingsCmd(args []string) int {
 	if len(args) < 1 {
 		usage()
-		os.Exit(2)
+		return 2
 	}
 	m := &settingsfile.Manager{}
 	switch args[0] {
@@ -274,12 +273,12 @@ func settingsCmd(args []string) {
 		_ = fs.Parse(args[1:])
 		if fs.NArg() != 0 {
 			usage()
-			os.Exit(2)
+			return 2
 		}
 		b, err := m.Export(*secrets)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "匯出設定失敗: %v\n", err)
-			os.Exit(1)
+			return 1
 		}
 		fmt.Print(string(b))
 	case "import":
@@ -289,33 +288,34 @@ func settingsCmd(args []string) {
 		_ = fs.Parse(args[1:])
 		if *file == "" || fs.NArg() != 0 {
 			usage()
-			os.Exit(2)
+			return 2
 		}
 		// bounded, no symlink following; the upload may contain
 		// secrets, so -delete-input removes it before parsing
 		b, err := settingsfile.ReadImportFile(*file, *deleteInput)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "讀取設定檔失敗: %v\n", err)
-			os.Exit(1)
+			return 1
 		}
 		res, err := m.Import(b)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "%v\n", err)
-			os.Exit(1)
+			return 1
 		}
 		out, _ := json.Marshal(res)
 		fmt.Println(string(out))
 	case "prepare-import":
 		if len(args) != 1 {
 			usage()
-			os.Exit(2)
+			return 2
 		}
 		if _, err := settingsfile.PrepareImportDir(settingsfile.ImportDir); err != nil {
 			fmt.Fprintf(os.Stderr, "準備匯入目錄失敗: %v\n", err)
-			os.Exit(1)
+			return 1
 		}
 	default:
 		usage()
-		os.Exit(2)
+		return 2
 	}
+	return 0
 }
