@@ -140,6 +140,13 @@ func TestHostKeysUnreadableAndPerms(t *testing.T) {
 	if st, _ := os.Stat(path); st.Mode().Perm() != 0o600 {
 		t.Fatalf("known-hosts mode %o, want 600", st.Mode().Perm())
 	}
+	// corrupt content must not fall back to TOFU
+	if err := os.WriteFile(path, []byte("garbage line here\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := (&hostKeys{path}).callback("192.168.1.1:22")("", nil, signer.PublicKey()); err == nil {
+		t.Fatal("corrupt known-hosts accepted")
+	}
 }
 
 // fakeRemote answers the fixed commands the installer sends.
@@ -147,7 +154,8 @@ type fakeRemote struct {
 	runs    []string
 	uploads map[string][]byte
 	status  string
-	enabled string
+	statuses []string // returned in order, last one repeats
+	enabled  string
 }
 
 func (f *fakeRemote) run(cmd string, stdin []byte) (string, error) {
@@ -156,12 +164,18 @@ func (f *fakeRemote) run(cmd string, stdin []byte) (string, error) {
 	case strings.Contains(cmd, "mktemp"):
 		return "/tmp/kmvpn-installer.AbC123\n", nil
 	case cmd == "sh -s":
-		return "distrib=aarch64_cortex-a53\npm=apk\nui=0.3.8-r0\ncurrent=0.3.8\nkmvpn_enabled=1\nfeed_enabled=1\n", nil
+		return "distrib=aarch64_cortex-a53\npm=apk\nui=0.3.8-r0\ncurrent=0.3.8\nkmvpn_enabled=1\nfeed_enabled=1\nfeed_running=1\n", nil
 	case strings.Contains(cmd, "settings import"):
 		return `{"ok":true}` + "\n", nil
 	case strings.Contains(cmd, "uci -q get kmvpn.main.enabled"):
 		return f.enabled, nil
 	case strings.Contains(cmd, "kmvpn status"):
+		if len(f.statuses) > 0 {
+			f.status = f.statuses[0]
+			if len(f.statuses) > 1 {
+				f.statuses = f.statuses[1:]
+			}
+		}
 		return f.status, nil
 	case strings.Contains(cmd, "rm -rf"):
 		return "", nil
@@ -184,7 +198,7 @@ func TestDetectAndApply(t *testing.T) {
 		t.Fatal(err)
 	}
 	if info.arch != "aarch64" || info.pm != "apk" || info.current != "0.3.8" ||
-		!info.kmvpnEnabled || info.kmvpnRunning || !info.feedEnabled {
+		!info.kmvpnEnabled || info.kmvpnRunning || !info.feedEnabled || !info.feedRunning {
 		t.Fatalf("info: %+v", info)
 	}
 	c := &config{Settings: []byte(settingsDoc)}
@@ -199,7 +213,7 @@ func TestDetectAndApply(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.status = `{"state":"error","message":"帳號錯誤"}`
-	if err := reportStatus(f, c, &out); err == nil {
+	if err := pollStatus(f, true, 2, 0, &out); err == nil {
 		t.Fatal("error state accepted")
 	}
 }
@@ -216,6 +230,7 @@ func TestPollStatus(t *testing.T) {
 		"accel error":      {`{"state":"connecting","accel_error":"ecm stuck"}`, true, true},
 		"stopped enabled":  {`{"state":"stopped"}`, true, true},
 		"stopped disabled": {`{"state":"stopped"}`, false, false},
+		"connected disabled": {`{"state":"connected"}`, false, true},
 		"connecting":       {`{"state":"connecting"}`, true, true},
 		"retrying":         {`{"state":"retrying"}`, true, true},
 	} {
@@ -225,11 +240,31 @@ func TestPollStatus(t *testing.T) {
 			t.Errorf("%s: err=%v, wantErr=%v", name, err, tc.wantErr)
 		}
 	}
+	// stale pre-import status must not decide: only the expected
+	// success state returns early, the rest is retried
+	for name, tc := range map[string]struct {
+		statuses []string
+		enabled  bool
+	}{
+		"fresh install stopped then connected": {[]string{`{"state":"stopped"}`, `{"state":"connected","server":"hk1"}`}, true},
+		"old error then connected":             {[]string{`{"state":"error","message":"舊帳號錯誤"}`, `{"state":"connected","server":"hk1"}`}, true},
+		"old guard error then connected":       {[]string{`{"state":"connected","guard_error":"old"}`, `{"state":"connected","server":"hk1"}`}, true},
+		"disabling connected then stopped":     {[]string{`{"state":"connected","server":"hk1"}`, `{"state":"stopped"}`}, false},
+	} {
+		f := &fakeRemote{statuses: tc.statuses}
+		var out bytes.Buffer
+		if err := pollStatus(f, tc.enabled, 3, 0, &out); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
 	// enabled absent from settings: fall back to the router value
 	f := &fakeRemote{status: `{"state":"stopped"}`, enabled: "1\n"}
 	c := &config{Settings: []byte(`{"settings":{"vpn":{}}}`)}
 	var out bytes.Buffer
-	if err := reportStatus(f, c, &out); err == nil {
+	if en, err := expectedEnabled(f, c); err != nil || !en {
+		t.Fatalf("expectedEnabled router=1: %v %v", en, err)
+	}
+	if err := pollStatus(f, true, 2, 0, &out); err == nil {
 		t.Fatal("stopped with router enabled=1 accepted")
 	}
 	f.enabled = "0\n"
@@ -245,8 +280,11 @@ func TestInstallScript(t *testing.T) {
 	if strings.Contains(installScript, "-P /etc/opkg/keys") {
 		t.Fatal("opkg Packages verified against stock /etc/opkg/keys")
 	}
-	if !strings.Contains(installScript, `restore_services "$3" "$4" "$5"`) {
+	if !strings.Contains(installScript, `restore_services "$3" "$4" "$5" "$6"`) {
 		t.Fatal("failed install does not restore the recorded service state")
+	}
+	if strings.Contains(detectScript, "pidof") {
+		t.Fatal("detect counts a one-shot kmvpn process as the daemon running")
 	}
 	if !strings.Contains(installScript, "pidof kmvpn") {
 		t.Fatal("kill switch hold released without rechecking for a running kmvpn")
@@ -276,13 +314,16 @@ func TestRestoreServices(t *testing.T) {
 		b, _ := os.ReadFile(log)
 		return string(b)
 	}
-	if got, want := run("0 0 0"), "kmvpn stop\nkmvpn disable\nkmvpn-feed stop\nkmvpn-feed disable\n"; got != want {
+	if got, want := run("0 0 0 0"), "kmvpn stop\nkmvpn disable\nkmvpn-feed stop\nkmvpn-feed disable\n"; got != want {
 		t.Errorf("all off:\n%s\nwant:\n%s", got, want)
 	}
-	if got, want := run("1 1 1"), "kmvpn enable\nkmvpn start\nkmvpn-feed enable\nkmvpn-feed start\n"; got != want {
+	if got, want := run("1 1 1 1"), "kmvpn enable\nkmvpn start\nkmvpn-feed enable\nkmvpn-feed start\n"; got != want {
 		t.Errorf("all on:\n%s\nwant:\n%s", got, want)
 	}
-	if got, want := run("1 0 0"), "kmvpn stop\nkmvpn enable\nkmvpn-feed stop\nkmvpn-feed disable\n"; got != want {
+	if got, want := run("1 0 0 0"), "kmvpn stop\nkmvpn enable\nkmvpn-feed stop\nkmvpn-feed disable\n"; got != want {
 		t.Errorf("enabled but stopped:\n%s\nwant:\n%s", got, want)
+	}
+	if got, want := run("0 0 1 0"), "kmvpn stop\nkmvpn disable\nkmvpn-feed stop\nkmvpn-feed enable\n"; got != want {
+		t.Errorf("feed enabled but cron absent:\n%s\nwant:\n%s", got, want)
 	}
 }

@@ -178,7 +178,13 @@ func (h *hostKeys) callback(addr string) ssh.HostKeyCallback {
 		}
 		for _, line := range strings.Split(string(b), "\n") {
 			f := strings.Fields(line)
-			if len(f) == 2 && f[0] == addr {
+			if len(f) == 0 {
+				continue
+			}
+			if len(f) != 2 || !strings.HasPrefix(f[1], "SHA256:") {
+				return fmt.Errorf("%s 內容損壞，中止（不重新信任 host key）；修好或刪掉該檔再重跑", h.path)
+			}
+			if f[0] == addr {
 				if f[1] != fp {
 					return fmt.Errorf("路由器 SSH host key 變了（記錄 %s，現在 %s），中止；確定換了路由器才刪掉 %s 裡那一行", f[1], fp, h.path)
 				}
@@ -262,7 +268,7 @@ func dial(c *config, password, knownHosts string) (*sshRemote, error) {
 // detect reads what the install needs from the router in one go.
 type routerInfo struct {
 	distrib, arch, pm, current, uiCurrent   string
-	kmvpnEnabled, kmvpnRunning, feedEnabled bool
+	kmvpnEnabled, kmvpnRunning, feedEnabled, feedRunning bool
 }
 
 const detectScript = `
@@ -278,8 +284,9 @@ fi
 echo "current=$(/usr/bin/kmvpn version 2>/dev/null)"
 [ -x /etc/init.d/kmvpn ] && /etc/init.d/kmvpn enabled 2>/dev/null && echo "kmvpn_enabled=1"
 pid=$(cat /var/run/kmvpn/owner.pid 2>/dev/null)
-{ [ -n "$pid" ] && [ "$(cat /proc/$pid/comm 2>/dev/null)" = kmvpn ]; } || pidof kmvpn >/dev/null 2>&1 && echo "kmvpn_running=1"
+[ -n "$pid" ] && [ "$(cat /proc/$pid/comm 2>/dev/null)" = kmvpn ] && echo "kmvpn_running=1"
 [ -x /etc/init.d/kmvpn-feed ] && /etc/init.d/kmvpn-feed enabled 2>/dev/null && echo "feed_enabled=1"
+grep -qF '# kmvpn-upgrade auto' /etc/crontabs/root 2>/dev/null && echo "feed_running=1"
 true
 `
 
@@ -309,6 +316,8 @@ func detect(r remote) (*routerInfo, error) {
 			info.kmvpnRunning = v == "1"
 		case "feed_enabled":
 			info.feedEnabled = v == "1"
+		case "feed_running":
+			info.feedRunning = v == "1"
 		}
 	}
 	if info.pm != "apk" && info.pm != "opkg" {
@@ -322,7 +331,8 @@ func detect(r remote) (*routerInfo, error) {
 
 // restoreScript puts the services back to their pre-install state after
 // a failed install: $1 kmvpn boot-enabled, $2 kmvpn running, $3
-// kmvpn-feed boot-enabled (each 0/1, recorded by detect). opkg prerm
+// kmvpn-feed boot-enabled, $4 its auto-update cron entry present
+// (each 0/1, recorded by detect). opkg prerm
 // stops and disables the services and does not undo it, but a router
 // whose VPN was deliberately off must not be switched on by a failure.
 const restoreScript = `
@@ -334,11 +344,9 @@ restore_services() {
     [ "$2" = 1 ] && "$init/kmvpn" start >/dev/null 2>&1
   fi
   if [ -x "$init/kmvpn-feed" ]; then
-    if [ "$3" = 1 ]; then
-      "$init/kmvpn-feed" enable 2>/dev/null; "$init/kmvpn-feed" start >/dev/null 2>&1
-    else
-      "$init/kmvpn-feed" stop >/dev/null 2>&1; "$init/kmvpn-feed" disable 2>/dev/null
-    fi
+    [ "$4" = 1 ] || "$init/kmvpn-feed" stop >/dev/null 2>&1
+    if [ "$3" = 1 ]; then "$init/kmvpn-feed" enable 2>/dev/null; else "$init/kmvpn-feed" disable 2>/dev/null; fi
+    [ "$4" = 1 ] && "$init/kmvpn-feed" start >/dev/null 2>&1
   fi
   true
 }
@@ -396,7 +404,7 @@ else
     opkg install --force-reinstall ./kmvpn_*.ipk ./luci-app-kmvpn_*.ipk || rc=1
   fi
 fi
-[ $rc != 0 ] && restore_services "$3" "$4" "$5"
+[ $rc != 0 ] && restore_services "$3" "$4" "$5" "$6"
 if [ -n "$hold" ]; then
   n=0
   while [ -e /var/run/kmvpn/shutdown ] && [ $n -lt 60 ]; do sleep 2; n=$((n+2)); done
@@ -472,8 +480,8 @@ func install(r remote, c *config, info *routerInfo, latest string, out io.Writer
 		}
 		return 0
 	}
-	cmd := fmt.Sprintf("sh -s -- %s %s %d %d %d", tmp, info.pm,
-		bit(info.kmvpnEnabled), bit(info.kmvpnRunning), bit(info.feedEnabled))
+	cmd := fmt.Sprintf("sh -s -- %s %s %d %d %d %d", tmp, info.pm,
+		bit(info.kmvpnEnabled), bit(info.kmvpnRunning), bit(info.feedEnabled), bit(info.feedRunning))
 	if outStr, err := r.run(cmd, []byte(installScript)); err != nil {
 		return fmt.Errorf("安裝失敗: %v\n%s", err, outStr)
 	} else if strings.TrimSpace(outStr) != "" {
@@ -537,25 +545,34 @@ func reportStatus(r remote, c *config, out io.Writer) error {
 	return pollStatus(r, enabled, 15, 2*time.Second, out)
 }
 
+type status struct {
+	State      string `json:"state"`
+	Message    string `json:"message"`
+	Server     string `json:"server"`
+	FWBackend  string `json:"fw_backend"`
+	GuardError string `json:"guard_error"`
+	NTPError   string `json:"ntp_error"`
+	AccelError string `json:"accel_error"`
+}
+
 func pollStatus(r remote, enabled bool, attempts int, interval time.Duration, out io.Writer) error {
+	// Only the expected success state returns early: the import's
+	// restart is asynchronous, so early polls can still read the
+	// pre-import status (synthetic stopped on a fresh install, the
+	// old error, or connected while disabling). Anything else is
+	// retried until the attempts run out, then reported as-is.
 	var last string
+	var st status
+	var errs []string
 	for i := 0; i < attempts; i++ {
 		s, err := r.run("/usr/bin/kmvpn status", nil)
 		if err != nil {
 			return fmt.Errorf("讀取狀態失敗: %v\n%s", err, s)
 		}
 		last = strings.TrimSpace(s)
-		var st struct {
-			State      string `json:"state"`
-			Message    string `json:"message"`
-			Server     string `json:"server"`
-			FWBackend  string `json:"fw_backend"`
-			GuardError string `json:"guard_error"`
-			NTPError   string `json:"ntp_error"`
-			AccelError string `json:"accel_error"`
-		}
+		st = status{}
+		errs = nil
 		if json.Unmarshal([]byte(last), &st) == nil {
-			var errs []string
 			for _, e := range []struct{ name, msg string }{
 				{"防護", st.GuardError}, {"NTP 直連", st.NTPError}, {"硬體加速", st.AccelError},
 			} {
@@ -563,28 +580,31 @@ func pollStatus(r remote, enabled bool, attempts int, interval time.Duration, ou
 					errs = append(errs, e.name+": "+e.msg)
 				}
 			}
-			if len(errs) > 0 {
-				return fmt.Errorf("防護沒有生效: %s", strings.Join(errs, "；"))
-			}
-			switch st.State {
-			case "connected":
-				fmt.Fprintf(out, "VPN 已連線（%s，防火牆後端 %s）\n", st.Server, st.FWBackend)
-				return nil
-			case "stopped":
-				if enabled {
-					return fmt.Errorf("設定 enabled=true，但 VPN 是 stopped（服務沒有起來）")
+			if len(errs) == 0 {
+				if enabled && st.State == "connected" {
+					fmt.Fprintf(out, "VPN 已連線（%s，防火牆後端 %s）\n", st.Server, st.FWBackend)
+					return nil
 				}
-				fmt.Fprintln(out, "VPN 目前是關閉狀態（依設定）")
-				return nil
-			case "error":
-				return fmt.Errorf("VPN 狀態錯誤: %s", st.Message)
+				if !enabled && st.State == "stopped" {
+					fmt.Fprintln(out, "VPN 目前是關閉狀態（依設定）")
+					return nil
+				}
 			}
 		}
 		if i+1 < attempts {
 			time.Sleep(interval)
 		}
 	}
-	return fmt.Errorf("等不到 VPN 連線（狀態 %s）", last)
+	switch {
+	case len(errs) > 0:
+		return fmt.Errorf("防護沒有生效: %s", strings.Join(errs, "；"))
+	case st.State == "error":
+		return fmt.Errorf("VPN 狀態錯誤: %s", st.Message)
+	case enabled && st.State == "stopped":
+		return fmt.Errorf("設定 enabled=true，但 VPN 是 stopped（服務沒有起來）")
+	default:
+		return fmt.Errorf("等不到 VPN 連線（狀態 %s）", last)
+	}
 }
 
 func run(configPath, knownHosts string, out io.Writer) error {
