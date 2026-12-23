@@ -298,7 +298,7 @@ func TestRestoreServices(t *testing.T) {
 		t.Skip("shell script")
 	}
 	dir := t.TempDir()
-	log := filepath.Join(root, "log")
+	log := filepath.Join(dir, "log")
 	for _, name := range []string{"kmvpn", "kmvpn-feed"} {
 		script := "#!/bin/sh\necho \"$(basename $0) $1\" >> \"$LOG\"\n"
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(script), 0o755); err != nil {
