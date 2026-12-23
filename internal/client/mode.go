@@ -83,34 +83,40 @@ func (c *Client) loadCN() error {
 	}
 	log.Printf("mainland list %s: %d networks, date %s", file, len(cn.Nets), orDash(cn.Date))
 	c.cn = cn
+	c.cnReady.Store(true)
 	return nil
+}
+
+// dnsForwarderWanted: the current mode needs the local forwarder (split
+// DNS, or "vpn" DNS with the kill switch / IPv6 block, so dnsmasq can stay
+// pinned to it while the tunnel reconnects).
+func (c *Client) dnsForwarderWanted() bool {
+	dm := c.cfg.DNSMode()
+	return dm == "split" || (dm == "vpn" && (c.cfg.KillSwitchOn() || c.cfg.BlockIPv6Effective()))
 }
 
 // setupDNS starts the DNS forwarder the current mode needs, or changes the
 // running one in place: dnsmasq may be pinned to it, and closing it first
 // could end with the LAN's DNS back at the ISP. Caller holds cnMu.
 //
-// With the kill switch, DNS "vpn" also goes through the forwarder, so
-// dnsmasq can keep pointing at it while the tunnel reconnects instead of
-// falling back to the ISP's DNS. The IPv6 block also needs it, to drop AAAA
-// records. A forwarder that is no longer needed is only let go: the caller
-// closes it once dnsmasq has stopped asking it.
+// A forwarder that is no longer needed is only let go: the caller closes it
+// once dnsmasq has stopped asking it.
 func (c *Client) setupDNS() error {
 	blockV6 := c.cfg.BlockIPv6Effective()
 	dm := c.cfg.DNSMode()
-	if dm != "split" && (dm != "vpn" || !(c.cfg.KillSwitchOn() || blockV6)) {
-		c.dns = nil // never with the kill switch on, so dnsmasq is not pinned to it
+	if !c.dnsForwarderWanted() {
+		c.dns.Store(nil) // never with the kill switch on, so dnsmasq is not pinned to it
 		return nil
 	}
-	if c.dns != nil {
-		c.dns.Configure(c.cn, dm == "vpn", blockV6)
+	if p := c.dns.Load(); p != nil {
+		p.Configure(c.cn, dm == "vpn", blockV6)
 		return nil
 	}
 	p := &dnsproxy.Proxy{Listen: c.cfg.DNSListen, Foreign: net.JoinHostPort(c.cfg.ForeignDNS, "53"), CN: c.cn, VPNOnly: dm == "vpn", NoAAAA: blockV6}
 	if err := p.Start(); err != nil {
 		return fmt.Errorf("dns forwarder: %w", err)
 	}
-	c.dns = p
+	c.dns.Store(p)
 	return nil
 }
 
@@ -207,17 +213,25 @@ func (c *Client) switchMode(mode string) (err error) {
 	if mode == c.cfg.Mode {
 		return nil
 	}
+	unlock := c.lockGuard()
+	defer unlock()
+	if !c.isOwner() {
+		return errSuperseded
+	}
 	c.guardMu.Lock()
 	defer c.guardMu.Unlock()
-	oldMode, oldCN, oldDNS := c.cfg.Mode, c.cn, c.dns
+	oldMode, oldCN, oldDNS := c.cfg.Mode, c.cn, c.dns.Load()
 	c.cfg.Mode = mode
 	defer func() {
 		if err != nil {
-			if oldDNS == nil && c.dns != nil {
-				c.dns.Close()
-				c.dns = nil
+			if oldDNS == nil {
+				if p := c.dns.Load(); p != nil {
+					p.Close()
+					c.dns.Store(nil)
+				}
 			}
 			c.cfg.Mode, c.cn = oldMode, oldCN
+			c.cnReady.Store(oldCN != nil)
 		}
 	}()
 	if err := c.loadCN(); err != nil {
@@ -263,18 +277,20 @@ func (c *Client) switchMode(mode string) (err error) {
 	if c.guardPending != nil || c.guardErr != "" {
 		// what failed to load before is replaced by this mode's guard
 		c.guardPending, c.guardErr = nil, ""
-		c.status.update(func(s *Status) { s.GuardError = "" })
+		text := c.guardErrorTextLocked()
+		c.status.update(func(s *Status) { s.GuardError = text })
 	}
 	c.flushAccel("mode switched")
 	if mode != "smart" && c.cfg.DNSMode() != "split" {
 		c.cn = nil // not needed; also stops the daily update
+		c.cnReady.Store(false)
 	}
 	if oldDNS != nil {
 		_ = c.setupDNS() // already running: cannot fail
 	}
 	if c.up != nil {
-		c.up.pointDNS()
-		c.runHook("flush", nil) // answers cached for the old mode
+		c.up.pointDNSLocked()
+		_ = c.runHook("flush", nil) // answers cached for the old mode
 		// what is left over still goes through the tunnel: slower, not a leak
 		msg := ""
 		failed, err := changeRoutes(c.up.tun.Name, nil, del)
@@ -287,7 +303,7 @@ func (c *Client) switchMode(mode string) (err error) {
 		}
 		c.status.update(func(s *Status) { s.Message = msg })
 	}
-	if oldDNS != nil && c.dns == nil {
+	if oldDNS != nil && c.dns.Load() == nil {
 		oldDNS.Close()
 	}
 	log.Printf("%s mode now (%s chosen)", mode, c.cfg.ChosenMode)

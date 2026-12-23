@@ -15,18 +15,19 @@ var dnsmasqAddr = "127.0.0.1:53"
 // it: "/etc/init.d/dnsmasq restart" returns before dnsmasq listens, and an
 // API call in that gap fails ("connection refused"), which at start looks
 // like a VPN that cannot connect and would pause the kill switch.
-func waitDNS(max time.Duration) {
+func waitDNS(max time.Duration) bool {
 	if max <= 0 {
-		return
+		return true
 	}
 	start := time.Now()
 	for time.Since(start) < max {
 		if dnsAnswers() {
-			return
+			return true
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
 	log.Printf("dnsmasq does not answer after %s, going on", max)
+	return false
 }
 
 // dnsAnswers asks for "localhost", which dnsmasq answers by itself; any

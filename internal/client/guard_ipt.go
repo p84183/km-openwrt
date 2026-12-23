@@ -717,15 +717,15 @@ func (c *Client) RestoreFirewall() {
 // put the rules back.
 func (c *Client) restoreGuardError() {
 	c.guardMu.Lock()
-	msg := c.guardErr
+	msg := c.guardErrorTextLocked()
 	c.guardMu.Unlock()
 	c.status.update(func(s *Status) { s.GuardError = msg })
 }
 
-// fwWatch keeps the iptables rules in place for the whole run, and retries
-// a guard that failed to load (both backends) once a minute.
+// fwWatch keeps the guard rules in place for the whole run (both backends:
+// fw3/fw4 reloads and manual deletes take them away), retries a guard that
+// failed to load once a minute, and retries the DNS pin every tick.
 func (c *Client) fwWatch(ctx context.Context) {
-	f, isIpt := c.firewall().(*iptFirewall)
 	t := time.NewTicker(fwWatchEvery)
 	defer t.Stop()
 	lastErr := ""
@@ -741,38 +741,52 @@ func (c *Client) fwWatch(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		if tick%guardRetryTicks == 0 || why != "check" {
-			c.retryGuard()
+		lastErr = c.fwTick(why, tick%guardRetryTicks == 0 || why != "check", lastErr)
+	}
+}
+
+// fwTick is one fwWatch round, in one flock section so it cannot fight a
+// newer kmvpn's takeover or this one's exit. lastErr dedupes the log and
+// the red text; the new value is returned.
+func (c *Client) fwTick(why string, retry bool, lastErr string) string {
+	unlock := c.lockGuard()
+	defer unlock()
+	if !c.isOwner() {
+		return lastErr
+	}
+	c.guardMu.Lock()
+	if retry {
+		c.retryGuardLocked()
+	}
+	c.reconcilePinLocked()
+	c.guardMu.Unlock()
+	fixed, err := c.firewall().ensure()
+	switch {
+	case err != nil:
+		// once per kind of failure, not every 10 s
+		if msg := err.Error(); msg != lastErr {
+			log.Printf("%s: rules were missing (%s), restoring failed: %v", c.firewall().name(), why, err)
+			lastErr = msg
+			c.status.update(func(s *Status) { s.GuardError = "rules removed by the firewall and not restored: " + msg })
 		}
-		if !isIpt {
-			continue
+	case fixed:
+		if lastErr != "" {
+			log.Printf("%s: rules restored after the earlier failure (%s)", c.firewall().name(), why)
+			c.restoreGuardError()
+		} else {
+			log.Printf("%s: rules were missing (%s), restored", c.firewall().name(), why)
 		}
-		fixed, err := f.ensure()
-		switch {
-		case err != nil:
-			// once per kind of failure, not every 10 s
-			if msg := err.Error(); msg != lastErr {
-				log.Printf("iptables: rules were missing (%s), restoring failed: %v", why, err)
-				lastErr = msg
-				c.status.update(func(s *Status) { s.GuardError = "rules removed by the firewall and not restored: " + msg })
-			}
-		case fixed:
-			if lastErr != "" {
-				log.Printf("iptables: rules restored after the earlier failure (%s)", why)
-			} else {
-				log.Printf("iptables: rules were missing (%s), restored", why)
-			}
-			if lastErr != "" {
-				c.restoreGuardError()
-			}
+		lastErr = ""
+		c.flushAccel("firewall rules restored")
+		c.guardMu.Lock()
+		c.maybeReleaseHoldLocked()
+		c.guardMu.Unlock()
+	default:
+		if lastErr != "" {
+			log.Printf("%s: rules in place again", c.firewall().name())
+			c.restoreGuardError()
 			lastErr = ""
-			c.flushAccel("firewall rules restored")
-		default:
-			if lastErr != "" {
-				log.Printf("iptables: rules in place again")
-				c.restoreGuardError()
-				lastErr = ""
-			}
 		}
 	}
+	return lastErr
 }

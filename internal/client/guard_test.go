@@ -216,7 +216,7 @@ func TestKillSwitchPauseOnAccountError(t *testing.T) {
 
 	c := testClient()
 	c.cfg.StateDir, c.cfg.Hook = dir, hook
-	c.dns = &dnsproxy.Proxy{} // forwarder running (not started: not needed here)
+	c.dns.Store(&dnsproxy.Proxy{}) // forwarder running (not started: not needed here)
 	c.guard, c.wantKS = c.guardOptions(), true
 
 	read := func() string {
@@ -234,7 +234,7 @@ func TestKillSwitchPauseOnAccountError(t *testing.T) {
 		!strings.Contains(l, `comment "ipv6 block"`) {
 		t.Fatalf("pause:\n%s", l)
 	}
-	if c.guard.KillSwitch || c.dnsPinned {
+	if c.guard.KillSwitch || c.dnsPinned.Load() {
 		t.Fatal("still armed after pause")
 	}
 	c.armKillSwitch() // logged in again
@@ -256,12 +256,12 @@ func TestCleanupOnShutdown(t *testing.T) {
 	c := testClient()
 	c.cfg.StateDir, c.cfg.Hook = dir, ""
 	_ = os.WriteFile(dir+"/shutdown", nil, 0o644)
-	Cleanup(c.cfg)
+	_ = Cleanup(c.cfg)
 	if b, _ := os.ReadFile(log); strings.Contains(string(b), guardNftTable) {
 		t.Fatalf("kill switch removed while shutting down:\n%s", b)
 	}
 	_ = os.Remove(dir + "/shutdown")
-	Cleanup(c.cfg)
+	_ = Cleanup(c.cfg)
 	if b, _ := os.ReadFile(log); !strings.Contains(string(b), "delete table ip "+guardNftTable) {
 		t.Fatalf("kill switch not removed:\n%s", b)
 	}
@@ -283,7 +283,7 @@ func TestTakeOverEndsUpdateHold(t *testing.T) {
 
 	c := testClient()
 	c.cfg.StateDir, c.cfg.Hook = dir, hook
-	c.dns = &dnsproxy.Proxy{}
+	c.dns.Store(&dnsproxy.Proxy{})
 	_ = os.WriteFile(marker, nil, 0o644)
 	_ = os.WriteFile(dir+"/owner.pid", []byte("1"), 0o644) // the old kmvpn
 

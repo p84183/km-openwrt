@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"os"
 	"os/exec"
@@ -15,12 +16,17 @@ import (
 // (init script), so kmvpn itself cleans up a stuck hook.
 var hookTimeout = 30 * time.Second
 
-func (c *Client) runHook(action string, env []string) {
+// runHook runs the hook and reports whether it worked. A hook that is
+// configured but missing is a failure: for the DNS pin it would mean
+// dnsmasq was never pointed at the forwarder, silently. No hook configured
+// at all is the user's choice and counts as done.
+func (c *Client) runHook(action string, env []string) error {
 	if c.cfg.Hook == "" {
-		return
+		return nil
 	}
 	if _, err := os.Stat(c.cfg.Hook); err != nil {
-		return
+		log.Printf("hook %s: %v", action, err)
+		return fmt.Errorf("hook %s: %w", action, err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), hookTimeout)
 	defer cancel()
@@ -32,10 +38,14 @@ func (c *Client) runHook(action string, env []string) {
 	out, err := cmd.CombinedOutput()
 	if ctx.Err() != nil && err != nil {
 		killAll()
-		log.Printf("hook %s: stopped, not finished after %s %s", action, hookTimeout, strings.TrimSpace(string(out)))
-		return
+		err = fmt.Errorf("hook %s: not finished after %s %s", action, hookTimeout, strings.TrimSpace(string(out)))
+		log.Printf("%v", err)
+		return err
 	}
 	if err != nil {
-		log.Printf("hook %s: %v %s", action, err, strings.TrimSpace(string(out)))
+		err = fmt.Errorf("hook %s: %v %s", action, err, strings.TrimSpace(string(out)))
+		log.Printf("%v", err)
+		return err
 	}
+	return nil
 }

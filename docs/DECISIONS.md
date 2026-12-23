@@ -125,6 +125,16 @@
 - UCI `accel_off`（預設 0）：kmvpn 執行期間寫 1 到 `front_end_ipv4_stop`／`front_end_ipv6_stop`，停止時恢復。先寫 `/var/run/kmvpn/accel-stopped` 標記再停（寫不進標記就不停）；恢復失敗時標記留著，下次 cleanup 或啟動再試。
 - 測試：`kmvpn guard up|down [-ntp-wan DEV]` 只套用／移除規則不連 VPN。CI `iptables-legacy` job 用 `KMVPN_FW=iptables` 跑 `scripts/test-guard-netns.sh`，含 jump 被刪、chain 被清空後補回，兩個後端都有 NTP 直連的封包測試。驗不到：廠商核心、真的 fw3 reload、ECM（TODO）。
 
+### D4i. kill switch 靜默失效群：失敗往斷網倒、而且看得見（2026-12-23）
+
+- 原則（使用者定）：寧可區網斷網也不漏。全面 review 的 Must 5 逐條改成 fail-closed + status 紅字 + 重試：
+  - **restart TOCTOU**：舊程序查完 owner 後慢慢還原 DNS（hook 可達 30 秒），新程序這段期間 claim+arm，舊程序接著拆掉新 guard；`cleanup` 甚至不查 owner。改成 claim／arm／remove／cleanup／guard 變更都在同一個 flock（`guard.lock`）臨界區內，進去後重查 owner，不是自己的不動；`cleanup` 與 `guard up|down` 在 kmvpn 執行中直接不做事。被取代的舊程序不再寫 status、不再連線，退出碼非零。`run-unguarded.sh` 不再自己 `nft delete` 繞過 owner 檢查。
+  - **啟動 fail-open**：先 arm guard（智能模式清單未載入時先全域封鎖），再 loadCN／setupDNS；失敗保持封鎖、紅字（`guard_error`／新 `dns_error`）、每 5 秒重試，不退出、不連線。設定檔錯誤也一樣（寬鬆設定 arm + pin，紅字等修正後 Save & Apply）。`main` 不再吞 `Run` error：非零退出，guard 與 pin 留給 procd respawn 接手。
+  - **shutdown marker**：guard 真的載入、啟動完成、且需要 pin 時 dnsmasq 已 pin 成功才刪（`maybeReleaseHoldLocked`）；D6 的更新 hold 因此涵蓋新程序啟動失敗。
+  - **hook／DNS pin 失敗不吞**：`runHook` 回傳 error（hook 設定了但檔案不見也是失敗）；`dnsPinned` 只在 hook 成功後設，失敗寫 `dns_error` 紅字，fwWatch 每 10 秒重試 pin／unpin；暫停時 guard 沒真的解除就不 unpin。hook.sh 寫不進去、沒有 dnsmasq 目錄、restart 失敗都回非零。LuCI 與安裝器都顯示 `dns_error`。
+  - **nft 週期 ensure**：nft 後端記住載入的 guard／NTP，fwWatch 每 10 秒 `nft list table` 檢查，缺了重裝、補不回來紅字（比照 iptables；list 不顯示 comment 時只查表，避免每 10 秒重載）。`fw-restore` 訊號也涵蓋 nft。
+- 帳號錯誤與「一直沒連上」暫停 kill switch 是先前決定（D4 對照表），維持。
+
 ### D5. 程式碼放在 GitHub private repo
 
 - `p84183/km-openwrt`：private。
@@ -137,7 +147,7 @@
 - 更新介面（2026-12-21 使用者決定）：進頁面自動檢查；feed 比目前新才算有新版、才能按「更新」，自動更新也一樣（`kmvpn-upgrade -f` 才裝舊版）。「上次更新」只記真的安裝過的結果。按下先確認，背景安裝，完成後自動重新整理。自動更新用 cron；安裝失敗時重新啟動 VPN 和 `kmvpn-feed`，隔天再試。預設值見 D6f。
 - **更新期間 kill switch 繼續封鎖**（2026-12-21 使用者決定），寧可區網斷網幾秒也不漏：
   - apk/opkg 執行前留下 `/var/run/kmvpn/shutdown` 標記，舊 kmvpn 停止與 `kmvpn cleanup` 都不解除封鎖。
-  - 新 kmvpn 取得 owner、重新封鎖並把 DNS 指回轉發器後才刪標記（`takeOver`）。init script 啟動時不刪，因為舊 kmvpn 可能還在結束。
+  - 新 kmvpn 取得 owner、guard 真的載入、啟動完成、且 DNS 已 pin 成功後才刪標記（D4i）。init script 啟動時不刪，因為舊 kmvpn 可能還在結束。
   - 裝完後 `kmvpn-upgrade` 最多等 120 秒；逾時就自己刪標記，沒有 kmvpn 在跑時解除封鎖並還原 DNS，避免區網一直斷網。更新程式中途被中斷時，下次檢查或安裝前同樣處理。
   - `block_on_crash=0` 時，新 kmvpn 接手前當掉，`run-unguarded.sh` 看到標記也不解除。
 

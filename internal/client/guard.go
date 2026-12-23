@@ -211,8 +211,15 @@ func Rules(cfg *Config) (string, error) {
 // also loads the NTP bypass rules for that WAN device (not its policy
 // route, which the test sets up itself).
 func ApplyGuard(cfg *Config, up bool, ntpWan string) error {
+	c := &Client{cfg: cfg, pid: os.Getpid()}
+	unlock := c.lockGuard()
+	defer unlock()
+	if pid, alive := c.ownerAlive(); alive {
+		return fmt.Errorf("kmvpn is running (pid %d); guard up/down would fight it", pid)
+	}
 	fw, why := chooseFirewall(cfg.FWBackend)
 	log.Printf("firewall: %s (%s)", fw.name(), why)
+	c.fw.Store(fw)
 	if !up {
 		fw.guardRemove()
 		fw.ntpRemove()
@@ -222,7 +229,6 @@ func ApplyGuard(cfg *Config, up bool, ntpWan string) error {
 	if err != nil {
 		return err
 	}
-	c := &Client{cfg: cfg, fw: fw}
 	if err := c.guardUp(o); err != nil {
 		return err
 	}
@@ -236,6 +242,11 @@ func ApplyGuard(cfg *Config, up bool, ntpWan string) error {
 // (nft -f replaces the whole table in one transaction, iptables swaps the
 // ipset: no gap).
 func (c *Client) updateGuardCN(l *cnip.List) {
+	unlock := c.lockGuard()
+	defer unlock()
+	if !c.isOwner() {
+		return
+	}
 	c.guardMu.Lock()
 	defer c.guardMu.Unlock()
 	if c.cfg.Mode != "smart" {
@@ -265,7 +276,8 @@ func (c *Client) updateGuardCN(l *cnip.List) {
 // shows why on the LuCI page. The caller holds guardMu.
 func (c *Client) setPending(g guardOptions, why string) {
 	c.guardPending, c.guardErr = &g, why
-	c.status.update(func(s *Status) { s.GuardError = why })
+	text := c.guardErrorTextLocked()
+	c.status.update(func(s *Status) { s.GuardError = text })
 }
 
 // retryGuard loads a guard whose load failed (guardPending), every minute
@@ -273,9 +285,15 @@ func (c *Client) setPending(g guardOptions, why string) {
 // last until the next login, or with only the DNS redirect / IPv6 block
 // on, until kmvpn restarts.
 func (c *Client) retryGuard() {
+	unlock := c.lockGuard()
+	defer unlock()
+	if !c.isOwner() {
+		return
+	}
 	c.guardMu.Lock()
 	defer c.guardMu.Unlock()
 	c.retryGuardLocked()
+	c.reconcilePinLocked()
 }
 
 func (c *Client) retryGuardLocked() {
@@ -289,10 +307,12 @@ func (c *Client) retryGuardLocked() {
 	}
 	c.guard, c.guardErr, c.guardPending = g, "", nil
 	log.Printf("guard loaded on a later try")
+	text := c.guardErrorTextLocked()
 	c.status.update(func(s *Status) {
-		s.KillSwitch, s.DNSRedirect, s.BlockIPv6, s.GuardError = g.KillSwitch, g.DNSRedirect, g.BlockIPv6, ""
+		s.KillSwitch, s.DNSRedirect, s.BlockIPv6, s.GuardError = g.KillSwitch, g.DNSRedirect, g.BlockIPv6, text
 	})
 	c.flushAccel("guard loaded")
+	c.maybeReleaseHoldLocked()
 }
 
 // guardUp installs the kill switch / DNS redirect / IPv6 block.
@@ -325,11 +345,20 @@ func (c *Client) guardUp(o guardOptions) error {
 
 // Cleanup removes everything a (crashed) kmvpn may have left behind:
 // firewall rules of both backends, policy rules, the dnsmasq redirection
-// and a hardware acceleration stop (accel.go).
-func Cleanup(cfg *Config) {
+// and a hardware acceleration stop (accel.go). While a kmvpn is running it
+// removes nothing: on a restart the old service's cleanup can run after the
+// new kmvpn has armed its guard, and must not take that down.
+func Cleanup(cfg *Config) error {
+	c := &Client{cfg: cfg, pid: os.Getpid()}
+	unlock := c.lockGuard()
+	defer unlock()
+	if pid, alive := c.ownerAlive(); alive {
+		log.Printf("cleanup: kmvpn is running (pid %d), leaving its guard and DNS alone", pid)
+		return nil
+	}
 	var fws []firewall
 	if _, err := lookPath("nft"); err == nil {
-		fws = append(fws, nftFirewall{})
+		fws = append(fws, &nftFirewall{})
 	}
 	if _, err := lookPath("iptables-save"); err == nil {
 		fws = append(fws, newIptFirewall())
@@ -339,14 +368,18 @@ func Cleanup(cfg *Config) {
 	}
 	ntpRouteDown()
 	if cfg.shuttingDown() {
-		return
+		return nil
 	}
-	c := &Client{cfg: cfg}
-	c.setDNS("") // before the guard, see Run
+	err := c.setDNS("") // before the guard, see Run
 	for _, fw := range fws {
 		fw.guardRemove()
 	}
 	_ = restoreAccel(cfg)
+	_ = os.Remove(c.fwBackendFile())
+	if err != nil {
+		return fmt.Errorf("cleanup: dnsmasq not restored: %w", err)
+	}
+	return nil
 }
 
 // shuttingDown: the router is rebooting or powering off (the init script
@@ -359,34 +392,91 @@ func (c *Config) shuttingDown() bool {
 
 // On "/etc/init.d/kmvpn restart" the new kmvpn can start before the old one
 // has finished exiting; the old one must then not remove the new one's
-// firewall tables and DNS redirection. The last kmvpn started owns them.
+// firewall tables and DNS redirection. The last kmvpn started owns them,
+// and every claim / arm / remove runs in one flock critical section
+// (lockGuard), so the owner check and the change it guards cannot be split
+// by the other process.
 func (c *Client) ownerFile() string { return filepath.Join(c.cfg.StateDir, "owner.pid") }
+
+func (c *Client) lockFile() string { return filepath.Join(c.cfg.StateDir, "guard.lock") }
+
+// lockGuard takes the cross-process guard flock and returns the unlock
+// function. Lock order everywhere: cnMu, then this flock, then guardMu.
+// If the lock file cannot be used, the owner rechecks still apply and the
+// guard is armed anyway: blocking without the lock beats not blocking.
+func (c *Client) lockGuard() func() {
+	_ = os.MkdirAll(c.cfg.StateDir, 0o755)
+	f, err := os.OpenFile(c.lockFile(), os.O_CREATE|os.O_RDWR, 0o644)
+	if err != nil {
+		log.Printf("guard lock: %v (continuing without it)", err)
+		return func() {}
+	}
+	if err := flockFile(f); err != nil {
+		log.Printf("guard lock: %v (continuing without it)", err)
+		_ = f.Close()
+		return func() {}
+	}
+	return func() {
+		unflockFile(f)
+		_ = f.Close()
+	}
+}
 
 func (c *Client) claimOwner() {
 	_ = os.MkdirAll(c.cfg.StateDir, 0o755)
-	_ = os.WriteFile(c.ownerFile(), []byte(strconv.Itoa(os.Getpid())), 0o644)
+	_ = os.WriteFile(c.ownerFile(), []byte(strconv.Itoa(c.pid)), 0o644)
+	c.tookOver.Store(true)
 }
 
 // takeOver makes this kmvpn the owner of the firewall tables and DNS
-// redirection and arms them. Only then does it remove the shutdown marker:
-// kmvpn-upgrade leaves the marker while the package is replaced, so the old
-// kmvpn (exiting during the postinst restart), "kmvpn cleanup" and the init
-// script keep the LAN blocked until this kmvpn has taken over (DECISIONS D6).
+// redirection and arms them, in one flock section with the claim. The
+// shutdown marker (kmvpn-upgrade / reboot hold, DECISIONS D6) is removed
+// only once the guard is really loaded and dnsmasq is pinned to the
+// forwarder (maybeReleaseHoldLocked): until then the old kmvpn, cleanup
+// and the init script keep the LAN blocked.
 func (c *Client) takeOver() {
+	c.cnMu.Lock()
+	g := c.guardOptions()
+	c.cnMu.Unlock()
+	unlock := c.lockGuard()
+	defer unlock()
 	c.claimOwner()
 	c.chooseFirewall()
-	c.cnMu.Lock()
-	c.guard = c.guardOptions()
-	c.cnMu.Unlock()
+	c.guardMu.Lock()
+	c.guard = g
 	c.wantKS = c.cfg.KillSwitchOn()
-	c.armKillSwitch()
+	c.guardMu.Unlock()
+	c.armLocked()
 	// the other backend's rules go only once this one's are in place: if
 	// they failed, whatever an older kmvpn left keeps blocking
-	c.removeOtherFirewall(c.guardErr == "")
+	c.guardMu.Lock()
+	guardOK := c.guardErr == ""
+	c.guardMu.Unlock()
+	c.removeOtherFirewall(guardOK)
 	if !c.cfg.NTPBypass() {
 		ntpBypassDown(c.firewall()) // turned off since the last run
 	}
 	c.setAccel()
+}
+
+// maybeReleaseHoldLocked removes the shutdown marker once this kmvpn
+// really holds the block: guard loaded (not pending, no error), startup
+// finished, and dnsmasq pinned when the kill switch needs the forwarder.
+// The caller holds the guard flock and guardMu.
+func (c *Client) maybeReleaseHoldLocked() {
+	if !c.isOwner() || c.configErr != nil || !c.guardSet || c.guardPending != nil ||
+		c.guardErr != "" || c.initErr != "" {
+		return
+	}
+	if c.wantKS && !c.guard.KillSwitch {
+		return
+	}
+	if c.wantKS && c.dnsForwarderWanted() && !c.dnsPinned.Load() {
+		return
+	}
+	if (c.cfg.Mode == "smart" || c.cfg.DNSMode() == "split") && !c.cnReady.Load() {
+		return // still the provisional all-blocking guard
+	}
 	if err := os.Remove(c.cfg.shutdownMarker()); err == nil {
 		log.Printf("took over the kill switch from the previous kmvpn")
 	}
@@ -399,5 +489,27 @@ func (c *Client) isOwner() bool {
 	if err != nil {
 		return true // nobody claimed it
 	}
-	return strings.TrimSpace(string(b)) == strconv.Itoa(os.Getpid())
+	return strings.TrimSpace(string(b)) == strconv.Itoa(c.pid)
+}
+
+// ownerAlive reports the pid in the owner file when it is a running kmvpn
+// other than this process. A stale file (crashed daemon, reused pid) is
+// not alive, so cleanup can remove its leftovers.
+func (c *Client) ownerAlive() (int, bool) {
+	b, err := os.ReadFile(c.ownerFile())
+	if err != nil {
+		return 0, false
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	if err != nil || pid <= 1 || pid == c.pid {
+		return 0, false
+	}
+	return pid, procIsKmvpn(pid)
+}
+
+// procIsKmvpn checks /proc/<pid>/comm, so a stale pid file never makes
+// cleanup skip (or fw-restore signal) an unrelated program.
+func procIsKmvpn(pid int) bool {
+	comm, err := os.ReadFile(fmt.Sprintf("/proc/%d/comm", pid))
+	return err == nil && strings.TrimSpace(string(comm)) == "kmvpn"
 }

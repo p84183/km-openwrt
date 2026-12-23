@@ -91,99 +91,122 @@ type Client struct {
 	lastTx     uint64
 	reconnects int
 
-	cnMu sync.Mutex      // guards cn, up, line, dns and cfg.Mode/ChosenMode (list updates, mode changes)
-	cn   *cnip.List      // smart mode / split DNS only
-	up   *upState        // the tunnel that is up, nil while down
-	line *api.Line       // the line in use, from the last fresh list
-	dns  *dnsproxy.Proxy // DNS "split", or "vpn" with the kill switch
+	cnMu sync.Mutex // guards cn, up, line and cfg.Mode/ChosenMode (list updates, mode changes)
+	cn   *cnip.List // smart mode / split DNS only
+	up   *upState   // the tunnel that is up, nil while down
+	line *api.Line  // the line in use, from the last fresh list
+	// DNS "split", or "vpn" with the kill switch; atomic because fwWatch
+	// (pin retry) reads it while setupDNS may replace it
+	dns atomic.Pointer[dnsproxy.Proxy]
 
 	// dnsmasq points at the forwarder for the whole run (kill switch),
-	// not only while connected
-	dnsPinned bool
+	// not only while connected. wantPin is where it should point,
+	// dnsPinned where the hook last succeeded in pointing it; fwWatch
+	// reconciles the two when a hook run fails.
+	wantPin   atomic.Bool
+	dnsPinned atomic.Bool
 
-	guardMu  sync.Mutex   // guard and dnsPinned (online list updates)
+	guardMu  sync.Mutex   // guard, guardErr, initErr (online list updates)
+	dnsErrMu sync.Mutex   // dnsErr
 	guard    guardOptions // what is installed now
 	wantKS   bool         // kill switch enabled in the config
 	guardSet bool
 	guardErr string // why the guard could not be installed
+	initErr  string // startup not finished (list / forwarder / config): LAN stays blocked
+	dnsErr   string // DNS forwarder or dnsmasq pin not in place
 	// guardPending: wanted but not loaded (the load failed; what was loaded
 	// before stays, and c.guard says what that is). retryGuard tries again.
 	guardPending *guardOptions
-	fw           firewall      // chosen in takeOver (firewall.go)
-	fwKick       chan struct{} // SIGUSR1: put the iptables rules back now
+	fw           atomic.Value  // firewall, chosen in takeOver (firewall.go)
+	fwKick       chan struct{} // SIGUSR1: put the firewall rules back now
+	pid          int           // own pid, for the owner file (tests fake it)
+	tookOver     atomic.Bool   // takeOver ran: status writes stop once superseded
+	cnReady      atomic.Bool   // mainland list loaded (smart mode / split DNS)
+	configErr    error         // config invalid: block and wait, do not connect
 
 	dnsWait time.Duration // how long to wait for dnsmasq after restarting it
 }
 
 func New(cfg *Config) *Client {
-	return &Client{
-		cfg:    cfg,
-		api:    api.New(cfg.APIURL, cfg.DomainFallback, cfg.ClientType, cfg.Lang, cfg.AppVersion),
-		status: newStatusWriter(cfg.StateDir),
-		token:  cfg.Token,
-		fwKick: make(chan struct{}, 1),
-
+	c := &Client{
+		cfg:     cfg,
+		api:     api.New(cfg.APIURL, cfg.DomainFallback, cfg.ClientType, cfg.Lang, cfg.AppVersion),
+		status:  newStatusWriter(cfg.StateDir),
+		token:   cfg.Token,
+		fwKick:  make(chan struct{}, 1),
+		pid:     os.Getpid(),
 		dnsWait: dnsRestartWait,
 	}
+	// once a newer kmvpn has taken over, this one must not overwrite its
+	// status (the old process of a restart can outlive the new one's start)
+	c.status.allow = func() bool { return !c.tookOver.Load() || c.isOwner() }
+	return c
 }
+
+// SetConfigError records an invalid config: Run still arms the guard and
+// pins DNS, shows the error and waits for a restart with fixed settings
+// instead of exiting and leaving the LAN direct.
+func (c *Client) SetConfigError(err error) { c.configErr = err }
 
 func (c *Client) API() *api.Client { return c.api }
 
-// Run keeps the VPN up until ctx is cancelled.
-func (c *Client) Run(ctx context.Context) error {
+// errSuperseded: a newer kmvpn took over (restart overlap); this one exits
+// without touching the guard, DNS or status the new one owns.
+var errSuperseded = errors.New("a newer kmvpn took over")
+
+// initRetry is how often startup retries the mainland list / DNS forwarder
+// while the LAN stays blocked.
+var initRetry = 5 * time.Second
+
+// Run keeps the VPN up until ctx is cancelled. The guard is armed before
+// anything else can fail: a startup failure (mainland list, DNS forwarder,
+// invalid config) keeps the LAN blocked with the reason on the LuCI page
+// and retries, instead of exiting and leaving the LAN direct. A non-nil
+// return keeps the guard and DNS pin in place for the procd respawn.
+func (c *Client) Run(ctx context.Context) (err error) {
 	c.status.update(func(s *Status) { *s = Status{State: StateStarting, Since: time.Now().Unix()} })
 	statusCtx, cancelStatus := context.WithCancel(ctx)
 	defer cancelStatus()
 	go c.statusLoop(statusCtx)
-	defer c.status.update(func(s *Status) {
-		s.State, s.Message, s.KillSwitch, s.DNSRedirect, s.KillSwitchPaused = StateStopped, "", false, false, false
-		s.BlockIPv6, s.GuardError, s.NTPError, s.AccelError, s.AccelOff = false, "", "", "", false
-	})
-
-	c.cnMu.Lock()
-	err := c.loadCN()
-	if err == nil {
-		if err := c.setupDNS(); err != nil {
-			log.Printf("%v (disabled)", err)
-		}
-	}
-	c.cnMu.Unlock()
-	if err != nil {
-		return err
-	}
 	defer func() {
-		c.cnMu.Lock()
-		defer c.cnMu.Unlock()
-		if c.dns != nil { // switchMode may start or stop it
-			c.dns.Close()
+		if err != nil {
+			// procd restarts kmvpn; the guard stays until the new one
+			// takes over, and the page keeps showing why
+			c.status.update(func(s *Status) { s.State, s.Message = StateError, err.Error() })
+			return
+		}
+		c.status.update(func(s *Status) {
+			s.State, s.Message, s.KillSwitch, s.DNSRedirect, s.KillSwitchPaused = StateStopped, "", false, false, false
+			s.BlockIPv6, s.GuardError, s.DNSError, s.NTPError, s.AccelError, s.AccelOff = false, "", "", "", "", false
+		})
+	}()
+	defer func() {
+		if p := c.dns.Load(); p != nil { // switchMode may start or stop it
+			p.Close()
 		}
 	}()
 
-	// kill switch / DNS redirect: installed for the whole run, so the LAN
-	// is also covered before the first connection and while reconnecting.
-	// An account problem pauses the kill switch (see pauseKillSwitch).
+	// kill switch / DNS redirect first, for the whole run: the LAN is also
+	// covered before the first connection, while reconnecting, and while
+	// startup below is still failing. In smart mode the list is not loaded
+	// yet, so this first guard blocks everything; it is replaced by the
+	// smart one once the list is in. An account problem pauses the kill
+	// switch (see pauseKillSwitch).
 	c.takeOver()
-	defer func() {
-		c.guardMu.Lock()
-		defer c.guardMu.Unlock()
-		if c.isOwner() && !c.cfg.shuttingDown() {
-			// DNS first: the hook restarts dnsmasq, which takes seconds
-			// on some routers, and on a restart (LuCI "Save & Apply")
-			// the LAN must stay blocked until the next kmvpn takes over
-			if c.dnsPinned {
-				c.setDNS("")
-			}
-			c.firewall().guardRemove()
-			_ = restoreAccel(c.cfg)
-			_ = os.Remove(c.fwBackendFile())
-		}
-	}()
+	defer func() { c.shutdownGuard(err != nil) }()
 	{
-		// iptables: put the rules back after fw3 rebuilt the firewall
-		// (stopped before the guard is removed above)
+		// put the rules back after fw3/fw4 rebuilt the firewall, retry a
+		// guard / DNS pin that failed (stopped before the guard removal)
 		ctx, cancel := context.WithCancel(ctx)
 		defer cancel()
 		go c.fwWatch(ctx)
+	}
+
+	if err := c.init(ctx); err != nil {
+		return err // ctx cancelled, or superseded
+	}
+	if ctx.Err() != nil {
+		return nil
 	}
 
 	if c.cfg.CNAutoUpdate() { // does nothing while no list is in use
@@ -198,6 +221,9 @@ func (c *Client) Run(ctx context.Context) error {
 		err := c.cycle(ctx)
 		if ctx.Err() != nil {
 			break
+		}
+		if errors.Is(err, errSuperseded) {
+			return err
 		}
 		if c.wasUp {
 			c.wasUp = false
@@ -218,7 +244,7 @@ func (c *Client) Run(ctx context.Context) error {
 			sleep(ctx, fatalRetryAfter)
 		default:
 			log.Printf("error: %v (retry in %s)", err, backoff)
-			if !c.everUp && time.Since(started) >= grace && c.guard.KillSwitch {
+			if !c.everUp && time.Since(started) >= grace && c.guardKillSwitch() {
 				log.Printf("never connected since start: kill switch paused until the first connection")
 				c.pauseKillSwitch()
 			}
@@ -230,6 +256,127 @@ func (c *Client) Run(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+func (c *Client) guardKillSwitch() bool {
+	c.guardMu.Lock()
+	defer c.guardMu.Unlock()
+	return c.guard.KillSwitch
+}
+
+// init loads the mainland list and starts the DNS forwarder, retrying
+// while the guard armed by takeOver keeps the LAN blocked. It returns only
+// when both are in place, ctx is cancelled, or a newer kmvpn took over.
+// The final guard (smart mode: only mainland networks) and the DNS pin are
+// armed here; a pin that fails is retried by fwWatch.
+func (c *Client) init(ctx context.Context) error {
+	armed := false // final guard + pin done (also with a config error)
+	for {
+		if !c.isOwner() {
+			return errSuperseded
+		}
+		c.cnMu.Lock()
+		err := c.loadCN()
+		if err == nil {
+			err = c.setupDNS()
+		}
+		c.cnMu.Unlock()
+		if err == nil && !armed {
+			armed = true
+			c.setInitError("")
+			c.setDNSError("")
+			// replace the provisional all-blocking guard with the real
+			// one (smart mode) and pin dnsmasq to the forwarder
+			c.cnMu.Lock()
+			g := c.guardOptions()
+			c.cnMu.Unlock()
+			c.guardMu.Lock()
+			g.KillSwitch = c.wantKS
+			c.guardPending = &g
+			c.guardMu.Unlock()
+			c.armKillSwitch()
+			if c.configErr == nil {
+				return nil
+			}
+		}
+		if err == nil {
+			err = c.configErr // guard and pin are in place; still do not connect
+		}
+		msg := fmt.Sprintf("startup not finished, LAN stays blocked: %v", err)
+		if c.configErr != nil {
+			msg = fmt.Sprintf("設定錯誤，區網保持封鎖；修正設定或停用服務後 Save & Apply：%v", err)
+		}
+		log.Printf("%s (retry in %s)", msg, initRetry)
+		c.setInitError(msg)
+		c.cnMu.Lock()
+		wanted := c.dnsForwarderWanted()
+		c.cnMu.Unlock()
+		if wanted && c.dns.Load() == nil {
+			c.setDNSError(msg)
+		}
+		c.status.update(func(s *Status) { s.State, s.Message = StateError, msg })
+		if sleep(ctx, initRetry); ctx.Err() != nil {
+			return nil
+		}
+	}
+}
+
+// setInitError / setDNSError publish the red text for LuCI.
+func (c *Client) setInitError(msg string) {
+	c.guardMu.Lock()
+	c.initErr = msg
+	text := c.guardErrorTextLocked()
+	c.guardMu.Unlock()
+	c.status.update(func(s *Status) { s.GuardError = text })
+}
+
+func (c *Client) setDNSError(msg string) {
+	c.dnsErrMu.Lock()
+	c.dnsErr = msg
+	c.dnsErrMu.Unlock()
+	c.status.update(func(s *Status) { s.DNSError = msg })
+}
+
+func (c *Client) dnsError() string {
+	c.dnsErrMu.Lock()
+	defer c.dnsErrMu.Unlock()
+	return c.dnsErr
+}
+
+// guardErrorTextLocked is what LuCI shows as GuardError. Caller holds guardMu.
+func (c *Client) guardErrorTextLocked() string {
+	if c.guardErr == "" {
+		return c.initErr
+	}
+	if c.initErr == "" {
+		return c.guardErr
+	}
+	return c.guardErr + "; " + c.initErr
+}
+
+// shutdownGuard is Run's exit path. The owner recheck and the removal are
+// one flock critical section, so a newer kmvpn that claimed the guard in
+// between never has its tables or DNS pin removed by this one. keep (Run
+// returned an error) leaves everything blocking for the procd respawn.
+func (c *Client) shutdownGuard(keep bool) {
+	unlock := c.lockGuard()
+	defer unlock()
+	if keep || !c.isOwner() || c.cfg.shuttingDown() {
+		return
+	}
+	// DNS first: the hook restarts dnsmasq, which takes seconds on some
+	// routers, and the LAN must stay blocked until it is done
+	if c.dnsPinned.Load() {
+		if err := c.setDNS(""); err != nil {
+			log.Printf("dns pin not lifted on stop: %v (cleanup retries)", err)
+		} else {
+			c.dnsPinned.Store(false)
+		}
+	}
+	c.wantPin.Store(false)
+	c.firewall().guardRemove()
+	_ = restoreAccel(c.cfg)
+	_ = os.Remove(c.fwBackendFile())
 }
 
 func sleep(ctx context.Context, d time.Duration) {
@@ -351,6 +498,9 @@ const connectIdentity = 1
 // cycle does one CheckAvailable and walks the server list. A nil error
 // means "ask the API again right away" (SHOULD_CHANGE_SERVER).
 func (c *Client) cycle(ctx context.Context) error {
+	if c.tookOver.Load() && !c.isOwner() {
+		return errSuperseded
+	}
 	c.status.update(func(s *Status) { s.State = StateConnecting; s.Message = "" })
 	if err := c.ensureToken(ctx); err != nil {
 		return err
@@ -723,6 +873,9 @@ func (c *Client) bringUp(serverIP net.IP, li proto.LoginInfo) (*upState, error) 
 	}
 	u.hostRoute = &hr
 
+	if c.cfg.Mode == "smart" && c.cn == nil {
+		return nil, errors.New("mainland list not loaded")
+	}
 	var routes []netcfg.Route
 	add := func(n *net.IPNet) { routes = append(routes, netcfg.Route{Dst: n, Dev: tun.Name}) }
 	for _, n := range modeNets(c.cfg.Mode, c.cn, serverIP) {
@@ -745,6 +898,13 @@ func (c *Client) bringUp(serverIP net.IP, li proto.LoginInfo) (*upState, error) 
 	}
 	log.Printf("%s up, %s mode, %d routes (%d failed), wan=%s", tun.Name, c.cfg.Mode, len(routes), failed, wan)
 
+	// NTP rules, the hook and the DNS pointing are shared with a possible
+	// newer kmvpn: one flock section, and only while this one owns them
+	unlock := c.lockGuard()
+	defer unlock()
+	if !c.isOwner() {
+		return nil, errSuperseded
+	}
 	if c.cfg.NTPBypass() {
 		// not fatal: the tunnel works without it
 		if err := ntpBypassUp(c.firewall(), rb, wan, tun.Name); err != nil {
@@ -768,8 +928,8 @@ func (c *Client) bringUp(serverIP net.IP, li proto.LoginInfo) (*upState, error) 
 		"SERVER_IP=" + serverIP.String(),
 		"MODE=" + c.cfg.Mode,
 	}
-	c.runHook("up", u.env)
-	u.pointDNS()
+	_ = c.runHook("up", u.env) // logged; the tunnel works without it
+	u.pointDNSLocked()
 	ok = true
 	c.up = u
 	// connections that went direct before (and were taken over by the
@@ -781,7 +941,7 @@ func (c *Client) bringUp(serverIP net.IP, li proto.LoginInfo) (*upState, error) 
 // dnsServer is what dnsmasq should forward to while the tunnel is up.
 func (u *upState) dnsServer() string {
 	switch {
-	case u.c.dns != nil:
+	case u.c.dns.Load() != nil:
 		return u.c.dnsListenServer()
 	case u.c.cfg.DNSMode() == "vpn" && !u.vpnDNS.Equal(net.IPv4zero):
 		return u.vpnDNS.String()
@@ -790,31 +950,55 @@ func (u *upState) dnsServer() string {
 }
 
 // pointDNS points the forwarder at the VPN's DNS, and dnsmasq at what the
-// mode needs unless it stays on the forwarder anyway (kill switch).
-func (u *upState) pointDNS() {
-	if u.c.dns != nil {
-		u.c.dns.SetVPNDNS(u.vpnDNS.String())
+// mode needs unless it stays on the forwarder anyway (kill switch). The
+// caller holds the guard flock (bringUp, switchMode).
+func (u *upState) pointDNSLocked() {
+	if p := u.c.dns.Load(); p != nil {
+		p.SetVPNDNS(u.vpnDNS.String())
 	}
-	if s := u.dnsServer(); !u.c.dnsPinned && (s != "" || u.dnsSet) {
-		u.c.setDNS(s)
-		u.dnsSet = s != ""
+	s := u.dnsServer()
+	if u.c.dnsPinned.Load() || (s == "" && !u.dnsSet) {
+		return
 	}
+	if err := u.c.setDNS(s); err != nil {
+		// dnsmasq still points where it did (the forwarder or the VPN
+		// DNS), never the ISP's; red text, retried on the next bringUp
+		u.c.setDNSError("dnsmasq not pointed at " + orDash(s) + ": " + err.Error())
+		u.dnsSet = true
+		return
+	}
+	u.dnsSet = s != ""
+	if s == u.c.dnsListenServer() && u.c.wantPin.Load() {
+		u.c.dnsPinned.Store(true)
+	}
+	u.c.setDNSError("")
 }
 
 func (u *upState) down() {
-	if u.env != nil {
-		u.c.runHook("down", u.env)
+	// DNS and NTP state are shared with a possible newer kmvpn: only the
+	// owner may move them, in one flock section
+	unlock := u.c.lockGuard()
+	if u.c.isOwner() {
+		if u.env != nil {
+			_ = u.c.runHook("down", u.env)
+		}
+		if u.dnsSet {
+			// back to the ISP's DNS (no kill switch); a failure leaves
+			// dnsmasq on the forwarder / VPN DNS, shown red and retried
+			// by the next bringUp, never silently on the ISP's
+			if err := u.c.setDNS(""); err != nil {
+				u.c.setDNSError("dnsmasq not restored: " + err.Error())
+			} else {
+				u.dnsSet = false
+			}
+		}
+		if u.ntpBypass {
+			ntpBypassDown(u.c.firewall())
+		}
 	}
-	if u.dnsSet {
-		u.c.setDNS("") // back to the ISP's DNS (no kill switch)
-	}
-	u.c.guardMu.Lock() // not cnMu: bringUp holds it
-	if u.c.dns != nil {
-		u.c.dns.SetVPNDNS("")
-	}
-	u.c.guardMu.Unlock()
-	if u.ntpBypass && u.c.isOwner() {
-		ntpBypassDown(u.c.firewall())
+	unlock()
+	if p := u.c.dns.Load(); p != nil {
+		p.SetVPNDNS("")
 	}
 	// routes through the device disappear with it
 	if u.tun != nil {
@@ -834,8 +1018,8 @@ func (c *Client) dnsListenServer() string {
 }
 
 // setDNS makes dnsmasq forward to server ("" = back to the normal upstream).
-func (c *Client) setDNS(server string) {
-	c.runHook("dns", []string{"DNS_SERVER=" + server})
+func (c *Client) setDNS(server string) error {
+	return c.runHook("dns", []string{"DNS_SERVER=" + server})
 }
 
 func hostNet(ip net.IP) *net.IPNet {
@@ -846,6 +1030,16 @@ func hostNet(ip net.IP) *net.IPNet {
 // and pins dnsmasq to the forwarder; called at start and after each login,
 // so a kill switch paused by an account error comes back.
 func (c *Client) armKillSwitch() {
+	unlock := c.lockGuard()
+	defer unlock()
+	if !c.isOwner() {
+		return // a newer kmvpn owns the guard now
+	}
+	c.armLocked()
+}
+
+// armLocked is armKillSwitch with the guard flock held (takeOver).
+func (c *Client) armLocked() {
 	c.guardMu.Lock()
 	defer c.guardMu.Unlock()
 	if !c.guardSet || (c.wantKS && !c.guard.KillSwitch) || c.guardPending != nil {
@@ -868,24 +1062,64 @@ func (c *Client) armKillSwitch() {
 		}
 		c.guardSet = true
 	}
-	if c.wantKS && c.dns != nil && !c.dnsPinned {
-		// dnsmasq -> forwarder until kmvpn stops; while the tunnel is down
-		// the forwarder answers from the foreign DNS, never the ISP's
-		c.dnsPinned = true
-		c.setDNS(c.dnsListenServer())
-		waitDNS(c.dnsWait)
-	}
+	// dnsmasq -> forwarder until kmvpn stops; while the tunnel is down the
+	// forwarder answers from the foreign DNS, never the ISP's
+	c.wantPin.Store(c.wantKS)
+	c.reconcilePinLocked()
 	c.status.update(func(s *Status) {
 		s.ChosenMode = c.cfg.ChosenMode
 		s.Mode, s.KillSwitch, s.DNSRedirect, s.KillSwitchPaused = c.cfg.Mode, c.guard.KillSwitch, c.guard.DNSRedirect, false
 		s.BlockIPv6 = c.guard.BlockIPv6
-		s.GuardError = c.guardErr
+		s.GuardError = c.guardErrorTextLocked()
+		s.DNSError = c.dnsError()
 	})
+}
+
+// reconcilePinLocked moves dnsmasq to where wantPin says, when the hook
+// last failed to. The caller holds the guard flock and guardMu. A failed
+// pin stays unpinned with red text and is retried by fwWatch; a failed
+// unpin stays pinned (dnsmasq on the forwarder, not the ISP's).
+func (c *Client) reconcilePinLocked() {
+	switch {
+	case c.wantPin.Load() && !c.dnsPinned.Load() && c.dns.Load() != nil:
+		if err := c.setDNS(c.dnsListenServer()); err != nil {
+			c.setDNSError("dnsmasq not pinned to the DNS forwarder, LAN DNS may use the ISP resolver: " + err.Error())
+			return
+		}
+		c.dnsPinned.Store(true)
+		if waitDNS(c.dnsWait) {
+			c.setDNSError("")
+		} else {
+			c.setDNSError("dnsmasq does not answer after being pinned to the DNS forwarder")
+		}
+	case !c.wantPin.Load() && c.dnsPinned.Load() && !c.guard.KillSwitch:
+		// only unpin once the kill switch is really lifted: while it
+		// still blocks, dnsmasq must not go back to the ISP's DNS
+		if err := c.setDNS(""); err != nil {
+			c.setDNSError("dnsmasq still pinned to the DNS forwarder: " + err.Error())
+			return
+		}
+		c.dnsPinned.Store(false)
+		if waitDNS(c.dnsWait) {
+			c.setDNSError("")
+		} else {
+			c.setDNSError("dnsmasq does not answer after being restored to the normal upstream")
+		}
+	}
+	if strings.HasPrefix(c.dnsError(), "dnsmasq does not answer") && c.dnsWait > 0 && dnsAnswers() {
+		c.setDNSError("")
+	}
+	c.maybeReleaseHoldLocked()
 }
 
 // pauseKillSwitch lifts the kill switch and gives the LAN its normal DNS
 // back; the DNS redirect (if enabled) stays.
 func (c *Client) pauseKillSwitch() {
+	unlock := c.lockGuard()
+	defer unlock()
+	if !c.isOwner() {
+		return
+	}
 	c.guardMu.Lock()
 	defer c.guardMu.Unlock()
 	if !c.wantKS {
@@ -907,10 +1141,10 @@ func (c *Client) pauseKillSwitch() {
 			log.Printf("kill switch paused until the next connection")
 		}
 	}
-	if c.dnsPinned {
-		c.dnsPinned = false
-		c.setDNS("")
-		waitDNS(c.dnsWait)
-	}
-	c.status.update(func(s *Status) { s.KillSwitch, s.KillSwitchPaused = c.guard.KillSwitch, true })
+	c.wantPin.Store(false)
+	c.reconcilePinLocked() // unpins only once the guard above really lifted
+	c.status.update(func(s *Status) {
+		s.KillSwitch, s.KillSwitchPaused = c.guard.KillSwitch, true
+		s.DNSError = c.dnsError()
+	})
 }

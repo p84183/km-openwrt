@@ -25,7 +25,8 @@ if [ -e /var/run/kmvpn/shutdown ]; then
 	exit $rc
 fi
 logger -t kmvpn "kmvpn exited unexpectedly (code $rc): kill switch lifted until it restarts"
-# cleanup restarts dnsmasq first, which can take seconds
-nft delete table ip kmvpn_guard 2>/dev/null
+# cleanup checks the owner first: a newer kmvpn that already took over
+# (restart overlap) keeps its guard. No direct "nft delete" here, that
+# would bypass the check.
 "$KMVPN" cleanup -c "$CONF" >/dev/null 2>&1
 exit $rc

@@ -6,6 +6,8 @@
 #              an empty DNS_SERVER restores the normal upstream (ISP) DNS.
 #              With the kill switch kmvpn sets it once at start and clears it
 #              at stop, so reconnecting never falls back to the ISP's DNS.
+#              Exits non-zero when the change could not be made, so kmvpn
+#              shows it and retries instead of believing dnsmasq moved.
 #   flush      clear dnsmasq's cache (the mode changed while connected)
 
 DNSMASQ_SNIPPET=kmvpn.conf
@@ -28,24 +30,30 @@ dns)
 	lock /var/lock/kmvpn-dns.lock
 	trap 'lock -u /var/lock/kmvpn-dns.lock' EXIT
 	changed=0
+	fail=0
 	want=""
 	[ -n "$DNS_SERVER" ] && want=$(printf 'server=%s\nno-resolv' "$DNS_SERVER")
-	for d in $(dnsmasq_dirs); do
+	dirs=$(dnsmasq_dirs)
+	# pointing dnsmasq somewhere with nowhere to write it is a failure,
+	# not a success: the LAN would keep using the ISP's DNS
+	[ -n "$want" ] && [ -z "$dirs" ] && fail=1
+	for d in $dirs; do
 		f="$d/$DNSMASQ_SNIPPET"
 		if [ -n "$want" ]; then
 			# rewrite (and restart dnsmasq) only when it changes
 			[ "$(cat "$f" 2>/dev/null)" = "$want" ] && continue
-			printf '%s\n' "$want" > "$f"
+			printf '%s\n' "$want" > "$f" || fail=1
 			changed=1
 		elif [ -f "$f" ]; then
-			rm -f "$f"
+			rm -f "$f" || fail=1
 			changed=1
 		fi
 	done
 	if [ "$changed" = 1 ]; then
 		logger -t kmvpn "dnsmasq -> ${DNS_SERVER:-normal upstream DNS}"
-		/etc/init.d/dnsmasq restart >/dev/null 2>&1
+		/etc/init.d/dnsmasq restart >/dev/null 2>&1 || fail=1
 	fi
+	exit $fail
 	;;
 flush)
 	# the mode changed while connected: drop the answers made for the old one

@@ -53,6 +53,7 @@ type Status struct {
 
 	FWBackend  string `json:"fw_backend,omitempty"`  // nft or iptables (firewall.go)
 	GuardError string `json:"guard_error,omitempty"` // why the guard is not installed
+	DNSError   string `json:"dns_error,omitempty"`   // DNS forwarder / dnsmasq pin not in place
 	NTPError   string `json:"ntp_error,omitempty"`   // why the NTP bypass is not installed
 	AccelError string `json:"accel_error,omitempty"` // hardware acceleration not flushed / stopped (accel.go)
 	AccelOff   bool   `json:"accel_off,omitempty"`   // hardware acceleration stopped by kmvpn
@@ -70,9 +71,10 @@ func heapKB() uint64 {
 }
 
 type statusWriter struct {
-	mu   sync.Mutex
-	path string
-	s    Status
+	mu    sync.Mutex
+	path  string
+	s     Status
+	allow func() bool // false once a newer kmvpn owns the status file
 }
 
 func newStatusWriter(dir string) *statusWriter {
@@ -81,6 +83,12 @@ func newStatusWriter(dir string) *statusWriter {
 }
 
 func (w *statusWriter) update(f func(*Status)) {
+	if w == nil {
+		return
+	}
+	if w.allow != nil && !w.allow() {
+		return // a newer kmvpn writes the status now
+	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	f(&w.s)

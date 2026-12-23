@@ -85,7 +85,7 @@ func TestSwitchMode(t *testing.T) {
 		if err := c.setupDNS(); err != nil {
 			t.Fatal(err)
 		}
-		proxy := c.dns
+		proxy := c.dns.Load()
 		c.guard, c.wantKS = c.guardOptions(), true
 		c.dnsWait = 0
 		c.armKillSwitch()
@@ -102,8 +102,8 @@ func TestSwitchMode(t *testing.T) {
 			if n := strings.Count(string(b), "---"); n != 1 || !strings.Contains(string(b), "reject with tcp reset") || strings.Contains(string(b), "@cn") != cnSet {
 				t.Fatalf("%s: %d nft calls:\n%s", want, n, b)
 			}
-			if c.dns == nil || c.dns != proxy || !c.dnsPinned || (c.cn != nil) != cnSet || c.dns.VPNOnly != (want == "global") || c.dns.NoAAAA != (want == "global") {
-				t.Fatalf("%s: dns forwarder %+v", want, c.dns)
+			if c.dns.Load() == nil || c.dns.Load() != proxy || !c.dnsPinned.Load() || (c.cn != nil) != cnSet || c.dns.Load().VPNOnly != (want == "global") || c.dns.Load().NoAAAA != (want == "global") {
+				t.Fatalf("%s: dns forwarder %+v", want, c.dns.Load())
 			}
 		}
 		step("global", false)
@@ -119,7 +119,7 @@ func TestSwitchMode(t *testing.T) {
 		_ = os.Remove(filepath.Join(dir, "fail"))
 		step("global", false)
 
-		c.dns.Close()
+		c.dns.Load().Close()
 	}
 	if calls != 8 {
 		t.Errorf("%d line requests", calls)
@@ -196,7 +196,7 @@ func TestReloadModeWhileConnected(t *testing.T) {
 		c.guard, c.wantKS = c.guardOptions(), tc.ks
 		c.armKillSwitch()
 		up := &upState{c: c, serverIP: net.IPv4(9, 9, 9, 9), tun: &netcfg.Tun{Name: "kmvpn0"}, vpnDNS: net.IPv4(8, 8, 8, 8)}
-		up.pointDNS()
+		up.pointDNSLocked()
 		c.setUp(up)
 		_ = os.Remove(events)
 
@@ -269,8 +269,8 @@ func TestReloadModeWhileConnected(t *testing.T) {
 				t.Fatalf("mode %s chosen %s\n%s", c.cfg.Mode, c.cfg.ChosenMode, b)
 			}
 		}
-		if c.dns != nil {
-			c.dns.Close()
+		if c.dns.Load() != nil {
+			c.dns.Load().Close()
 		}
 	}
 }
@@ -299,7 +299,7 @@ func TestSwitchModeNeedsDNSForwarder(t *testing.T) {
 	if err := c.chooseMode("smart", "smart"); err == nil {
 		t.Fatal("no error")
 	}
-	if c.cfg.Mode != "global" || c.cfg.ChosenMode != "global" || c.dns != nil || c.cn != nil {
-		t.Fatalf("mode %s chosen %s dns %v", c.cfg.Mode, c.cfg.ChosenMode, c.dns)
+	if c.cfg.Mode != "global" || c.cfg.ChosenMode != "global" || c.dns.Load() != nil || c.cn != nil {
+		t.Fatalf("mode %s chosen %s dns %v", c.cfg.Mode, c.cfg.ChosenMode, c.dns.Load())
 	}
 }

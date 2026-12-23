@@ -626,6 +626,7 @@ type status struct {
 	Server     string `json:"server"`
 	FWBackend  string `json:"fw_backend"`
 	GuardError string `json:"guard_error"`
+	DNSError   string `json:"dns_error"`
 	NTPError   string `json:"ntp_error"`
 	AccelError string `json:"accel_error"`
 }
@@ -649,7 +650,7 @@ func pollStatus(r remote, enabled bool, attempts int, interval time.Duration, ou
 		errs = nil
 		if json.Unmarshal([]byte(last), &st) == nil {
 			for _, e := range []struct{ name, msg string }{
-				{"防護", st.GuardError}, {"NTP 直連", st.NTPError}, {"硬體加速", st.AccelError},
+				{"防護", st.GuardError}, {"DNS 防護", st.DNSError}, {"NTP 直連", st.NTPError}, {"硬體加速", st.AccelError},
 			} {
 				if e.msg != "" {
 					errs = append(errs, e.name+": "+e.msg)

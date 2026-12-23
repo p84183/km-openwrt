@@ -74,8 +74,9 @@ func (c *Client) applyCN(l *cnip.List) {
 		return // switched to global mode while downloading
 	}
 	c.cn = l
-	if c.dns != nil {
-		c.dns.SetCN(l)
+	c.cnReady.Store(true)
+	if p := c.dns.Load(); p != nil {
+		p.SetCN(l)
 	}
 	c.updateGuardCN(l)
 	if c.cfg.Mode != "smart" {

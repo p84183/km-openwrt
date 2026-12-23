@@ -37,4 +37,5 @@ assert.strictEqual(setupFiles('apk', [entry('kmvpn-1-r0-a.apk'), entry('luci-app
 assert.throws(() => setupFiles('apk', [entry('kmvpn-1-r0-a.apk'), entry('kmvpn-1-r0-b.apk')]));
 assert.throws(() => setupFiles('opkg', [entry('kmvpn_1_a.ipk'), entry('luci-app-kmvpn_1_all.ipk'), entry('luci-app-kmvpn_1_all2.ipk')]));
 assert(src.includes("feedGet(base, token, 'VERSION')"), 'setup must upload the feed VERSION');
+assert(src.includes('st.dns_error'), 'status must show dns_error in red');
 console.log('test-settings-js: ok');
