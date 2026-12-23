@@ -183,6 +183,16 @@
 - 附帶修安裝器：`internal/feed` Sync 把 `files.txt` 一併寫進下載目錄（安裝器上傳整個目錄，路由器端才有得驗），路由器端 script 的 `files.txt`／`Packages` checksum 比對轉小寫、檔案白名單、apk 先 pin verify；Go 測試在暫存目錄用 stub 套件管理器真跑路由器端 script（大寫 sha、兩條路徑、verify 在 add 之前）。
 - 驗證：workflow YAML 與 event×ref 組合推演（PR／branch push／tag push／dispatch on branch/tag）；shell 測試（pin 參數、白名單拒絕、內部版號不符拒絕、降版跳過、uppercase checksum）；Go 測試（Sync 保留 files.txt、內嵌公鑰與 `key/` 一致、路由器端 script 模擬）；CI plain job 無 secret 仍綠、且斷言套件內部名稱／版號與 pin 公鑰存在、無 feed-token。未實機驗證：25.12 真機 `apk --keys-dir verify` 與 adbdump 讀法、upgrade 全流程（apk／opkg）、安裝器真機。
 
+### D6h. 更新時換回被手動改過的套件檔（2026-12-23，使用者同意）
+
+- 問題：25.12 的 apk 保護整個 `/etc`。套件自帶、被手動改過的檔案，升級時保留舊的、新版另存成 `<檔名>.apk-new`，不報錯（25.12.6 實測）。UZ801 的 `/etc/init.d/kmvpn` 因此一直停在 12-17 手動改的版本，之後腳本的修正都沒套上。opkg（19.07、24.10）只保護 conffiles，會直接覆蓋，沒有這個問題。
+- 這些是我們的程式檔，不是使用者設定：`/etc/init.d/kmvpn`、`/etc/init.d/kmvpn-feed`、`/etc/uci-defaults/90-kmvpn`、`/etc/apk/keys/km-openwrt-kmvpn.pem`。kmvpn 的 postinst（apk post-upgrade 也跑）看到 `.apk-new` 就：把改過的版本複製到 `/etc/kmvpn/backup/<路徑>.<時間>`（不放 `/etc/init.d`，免得被當成服務）、用 `.apk-new` 換掉、寫 log 與 `/etc/kmvpn/replaced.json`，LuCI「更新」分頁顯示換了哪個檔、備份在哪。在 restart 之前做，所以 VPN 直接用新腳本重啟。`/etc/config/kmvpn`、`kmvpn_feed`（conffiles）不碰，它們的 `.apk-new` 留著。
+- 從舊版升上來那一次也有效：apk 先寫好 `.apk-new` 才跑新版的 post-upgrade（25.12.6 實測順序）。只更新 LuCI 套件不涉及這些檔；手動 `apk upgrade`、`kmvpn-upgrade`、LuCI 安裝流程都走同一個 postinst。
+- 換回後 apk 資料庫的檢查碼與檔案一致，下次升級直接覆蓋（不再產生 `.apk-new`）。
+- 代價：想自訂服務腳本的人每次升級都會被換回，只能從備份手動比對。
+- 驗證：`scripts/test-apk-replace.sh`（CI，SDK 的 apk 在暫存 root 跑真的 postinst 片段）：改過→升級→換回、備份、使用者設定不動、replaced.json、下一次升級正常覆蓋、沒改過時不動作。未實測：真路由器（UZ801 已手動換回，要找台故意改過的再升一次）。
+- 同時修正更新時間說明（D6f）：範例與錯誤提示改成 04:00，說明補「之前裝的維持原本的設定和時間」。讀不到設定時的備用值維持 03:00（kmvpn-upgrade 與 LuCI 欄位一致，避免頁面和實際排程不同）。
+
 ### D7. IPv6：全域模式擋住（2026-12-15）
 
 - App 對 IPv6（2026-12-23 讀原始碼，未用手機實測）：Android 只設 IPv4、沒呼叫 `allowFamily`，依官方文件系統會擋掉 IPv6，智能、全域都擋；iOS 只設 `ipv4Settings`、沒開 `includeAllNetworks`，推論 IPv6 走原本網路、不擋。路由器：全域擋、智能不擋。

@@ -11,6 +11,40 @@ if [ -f /etc/apk/keys/km-openwrt-kmvpn.pem ] && [ ! -f /etc/apk/keys/km-openwrt.
 	cp /etc/apk/keys/km-openwrt-kmvpn.pem /etc/apk/keys/km-openwrt.pem
 fi
 # apk key: end
+# packaged files: begin
+# OpenWrt 25.12+ (apk) protects /etc: a packaged file that was edited by
+# hand is kept on upgrade and the new version is written next to it as
+# <file>.apk-new, so the router would keep running the old service
+# script forever. These files are ours, not user settings: back the edited
+# copy up to /etc/kmvpn/backup/ (outside /etc/init.d, so it is never taken
+# for a service), install the packaged version and note it for the LuCI
+# Updates tab and the log. /etc/config/kmvpn and kmvpn_feed are never
+# touched. apk writes the .apk-new files before post-upgrade runs, so this
+# also works on the upgrade from an older kmvpn. opkg (19.07, 24.10)
+# overwrites these files itself: no .apk-new, nothing to do (DECISIONS D6h).
+kr=${KMVPN_ROOT:-}
+replaced=
+for f in /etc/init.d/kmvpn /etc/init.d/kmvpn-feed /etc/uci-defaults/90-kmvpn \
+	/etc/apk/keys/km-openwrt-kmvpn.pem; do
+	new=$kr$f.apk-new
+	[ -f "$new" ] && [ ! -L "$new" ] || continue
+	bdir=$kr/etc/kmvpn/backup
+	mkdir -p "$bdir" && chmod 700 "$bdir" || continue
+	b=
+	if [ -e "$kr$f" ] || [ -L "$kr$f" ]; then
+		b=$bdir/$(echo "${f#/}" | tr / _).$(date +%Y%m%d-%H%M%S)
+		cp -P -p "$kr$f" "$b" || continue
+	fi
+	mv -f "$new" "$kr$f" || continue
+	msg="replaced the edited $f with the packaged version${b:+; edited copy saved as ${b#$kr}}"
+	logger -t kmvpn "$msg" 2>/dev/null
+	echo "kmvpn postinst: $msg" >&2
+	replaced="$replaced{\"file\":\"$f\",\"backup\":\"${b#$kr}\"},"
+done
+if [ -n "$replaced" ]; then
+	printf '{"time":%s,"files":[%s]}\n' "$(date +%s)" "${replaced%,}" > "$kr/etc/kmvpn/replaced.json"
+fi
+# packaged files: end
 if [ -f /etc/uci-defaults/90-kmvpn ]; then
 	( . /etc/uci-defaults/90-kmvpn ) && rm -f /etc/uci-defaults/90-kmvpn
 fi
