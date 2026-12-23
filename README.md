@@ -5,7 +5,7 @@ KM VPN 的 OpenWrt 路由器版，協定與行為移植自 km-android、km-ios�
 - `kmvpn`：常駐程式（Go，靜態編譯）
 - `luci-app-kmvpn`：LuCI 設定頁（服務 → KM VPN）
 
-文件：[協定](docs/PROTOCOL.md)、[決策](docs/DECISIONS.md)、[待辦](docs/TODO.md)、[測試](docs/TESTING.md)、[更新來源](docs/FEED.md)。
+文件：[協定](docs/PROTOCOL.md)、[決策](docs/DECISIONS.md)、[待辦](docs/TODO.md)、[測試](docs/TESTING.md)、[更新來源](docs/FEED.md)、[設定檔格式](docs/SETTINGS.md)。
 
 ## 建置
 

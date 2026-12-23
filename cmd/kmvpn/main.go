@@ -15,6 +15,7 @@ import (
 	"github.com/p84183/km-openwrt/internal/client"
 	"github.com/p84183/km-openwrt/internal/cnip"
 	"github.com/p84183/km-openwrt/internal/feed"
+	"github.com/p84183/km-openwrt/internal/settingsfile"
 )
 
 var version = "dev"
@@ -49,6 +50,10 @@ func usage() {
                                   顯示大陸 IP 清單的來源、日期、筆數、上次檢查（JSON）
   kmvpn cnip convert < delegated-apnic-latest > cn_ip.txt
                                   把 APNIC 原始檔轉成 cn_ip.txt（scripts/gen-cn-ip.sh 使用）
+  kmvpn settings export [-secrets]
+                                  匯出設定（JSON，格式見 docs/SETTINGS.md）；-secrets 才含密碼/token
+  kmvpn settings import -file FILE [-delete-input]
+                                  匯入設定檔：驗證、備份、套用並依 on/off 啟停服務，失敗還原
   kmvpn version
 `, version)
 }
@@ -62,6 +67,10 @@ func main() {
 	cmd, args := os.Args[1], os.Args[2:]
 	if cmd == "feed" {
 		feedCmd(args)
+		return
+	}
+	if cmd == "settings" {
+		settingsCmd(args)
 		return
 	}
 	sub := ""
@@ -248,5 +257,53 @@ func feedCmd(args []string) {
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "更新來源: %v\n", err)
 		os.Exit(1)
+	}
+}
+
+func settingsCmd(args []string) {
+	if len(args) < 1 {
+		usage()
+		os.Exit(2)
+	}
+	m := &settingsfile.Manager{}
+	switch args[0] {
+	case "export":
+		fs := flag.NewFlagSet("settings export", flag.ExitOnError)
+		secrets := fs.Bool("secrets", false, "include password/token and feed token")
+		_ = fs.Parse(args[1:])
+		b, err := m.Export(*secrets)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "匯出設定失敗: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Print(string(b))
+	case "import":
+		fs := flag.NewFlagSet("settings import", flag.ExitOnError)
+		file := fs.String("file", "", "settings file to import")
+		deleteInput := fs.Bool("delete-input", false, "delete the input file after reading it (LuCI upload)")
+		_ = fs.Parse(args[1:])
+		if *file == "" {
+			usage()
+			os.Exit(2)
+		}
+		b, err := os.ReadFile(*file)
+		if *deleteInput {
+			// the upload may contain secrets: never leave it in /tmp
+			_ = os.Remove(*file)
+		}
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "讀取設定檔失敗: %v\n", err)
+			os.Exit(1)
+		}
+		res, err := m.Import(b)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "%v\n", err)
+			os.Exit(1)
+		}
+		out, _ := json.Marshal(res)
+		fmt.Println(string(out))
+	default:
+		usage()
+		os.Exit(2)
 	}
 }

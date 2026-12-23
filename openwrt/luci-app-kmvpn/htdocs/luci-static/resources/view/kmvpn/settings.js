@@ -536,6 +536,137 @@ function waitUpgrade(node) {
 	});
 }
 
+
+// ---- settings export/import (shared format: docs/SETTINGS.md) -----------
+// The file is produced and consumed by "kmvpn settings export|import" so
+// LuCI and the later computer-side installer share one format and one
+// validator. Secrets are omitted unless explicitly included; importing
+// a file without secrets leaves this router's secrets untouched.
+
+var SETTINGS_IMPORT = '/tmp/kmvpn-settings-import.json',
+    SETTINGS_MAX = 64 * 1024;
+
+function downloadSettings(includeSecrets, note) {
+	var args = [ 'settings', 'export' ];
+	if (includeSecrets)
+		args.push('-secrets');
+	return fs.exec('/usr/bin/kmvpn', args).then(function(res) {
+		if (res.code)
+			throw new Error(((res.stderr || '') + (res.stdout || '')).trim() || ('exit ' + res.code));
+		var blob = new Blob([ res.stdout ], { type: 'application/json' }),
+		    a = E('a', { 'href': URL.createObjectURL(blob),
+		                 'download': 'kmvpn-settings.json' });
+		document.body.appendChild(a);
+		a.click();
+		a.remove();
+		window.setTimeout(function() { URL.revokeObjectURL(a.href); }, 1000);
+		note(includeSecrets
+			? _('Exported with secrets. Anyone with this file can use your account and update source: keep it like a key.')
+			: _('Exported without secrets. Passwords and tokens are not in the file.'));
+	}).catch(function(e) {
+		note(_('Exporting settings failed: %s').format(String(e.message || e)), true);
+	});
+}
+
+function confirmExportSecrets(note) {
+	ui.showModal(_('Export settings with secrets?'), [
+		E('p', {}, E('strong', {}, _('The file will contain your account password/token and the update source token. Anyone who gets it can use your account, like a key.'))),
+		E('p', {}, _('Only export with secrets if you will store the file somewhere safe.')),
+		E('div', { 'class': 'right' }, [
+			E('button', { 'class': 'cbi-button cbi-button-neutral', 'click': ui.hideModal }, _('Cancel')),
+			' ',
+			E('button', { 'class': 'cbi-button cbi-button-apply', 'click': function() {
+				ui.hideModal();
+				downloadSettings(true, note);
+			} }, _('Export with secrets'))
+		])
+	]);
+}
+
+function importSettings(file, note) {
+	if (file.size > SETTINGS_MAX) {
+		note(_('The settings file is too large (limit %d KB).').format(SETTINGS_MAX / 1024), true);
+		return Promise.resolve();
+	}
+	note(_('Importing…'));
+	return uploadBlob(SETTINGS_IMPORT, file).then(function() {
+		return fs.exec('/usr/bin/kmvpn',
+			[ 'settings', 'import', '-file', SETTINGS_IMPORT, '-delete-input' ]);
+	}).then(function(res) {
+		if (res.code)
+			throw new Error(((res.stderr || '') + (res.stdout || '')).trim() || ('exit ' + res.code));
+		var r = {};
+		try { r = JSON.parse(res.stdout); } catch (e) {}
+		note(r.changed && r.changed.length
+			? _('Settings imported. The page reloads now.')
+			: _('Settings imported: nothing changed. The page reloads now.'));
+		window.setTimeout(function() { location.reload(); }, 1500);
+	}).catch(function(e) {
+		note(_('Importing settings failed: %s').format(String(e.message || e)), true);
+	});
+}
+
+function confirmImport(file, note) {
+	ui.showModal(_('Import settings?'), [
+		E('p', {}, [ _('Import %s (%s)?').format(file.name, fmtBytes(file.size)) ]),
+		E('p', {}, _('The settings in the file replace the current ones (fields the file does not contain, and secrets it does not carry, stay as they are). The current settings are backed up on the router first, and the VPN service is restarted to match the imported on/off state.')),
+		E('div', { 'class': 'right' }, [
+			E('button', { 'class': 'cbi-button cbi-button-neutral', 'click': ui.hideModal }, _('Cancel')),
+			' ',
+			E('button', { 'class': 'cbi-button cbi-button-apply', 'click': function() {
+				ui.hideModal();
+				importSettings(file, note);
+			} }, _('Import'))
+		])
+	]);
+}
+
+function renderBackup(node) {
+	var state = { secrets: false, file: null },
+	    noteNode = E('p', {});
+	var note = function(msg, isError) {
+		dom.content(noteNode, E('span',
+			{ 'style': isError ? 'color:red' : '' }, [ msg ]));
+	};
+	var secretsBox = E('input', { 'type': 'checkbox', 'id': 'kmvpn-export-secrets',
+		'change': function(ev) { state.secrets = ev.target.checked; } });
+	var exportBtn = E('button', { 'type': 'button',
+		'class': 'cbi-button cbi-button-action',
+		'click': function(ev) {
+			ev.preventDefault();
+			if (state.secrets)
+				confirmExportSecrets(note);
+			else
+				downloadSettings(false, note);
+		} }, _('Export settings'));
+	var fileInput = E('input', { 'type': 'file', 'id': 'kmvpn-import-file',
+		'accept': '.json,application/json',
+		'change': function(ev) {
+			state.file = ev.target.files[0] || null;
+			importBtn.disabled = !state.file;
+		} });
+	var importBtn = E('button', { 'type': 'button',
+		'class': 'cbi-button cbi-button-apply', 'disabled': '',
+		'click': function(ev) {
+			ev.preventDefault();
+			if (state.file)
+				confirmImport(state.file, note);
+		} }, _('Import settings'));
+	dom.content(node, [
+		E('p', {}, _('Export the KM VPN settings (account, line, mode, protections, on/off and update settings) to a file, or import them from one — for example when moving to another router. The same file format is used by the computer-side installer.')),
+		E('div', { 'style': 'display:flex;flex-wrap:wrap;align-items:center;gap:.5em' }, [
+			exportBtn,
+			E('label', { 'for': 'kmvpn-export-secrets' }, [ secretsBox, ' ',
+				_('Include secrets (account password/token and update source token)') ])
+		]),
+		E('div', { 'style': 'display:flex;flex-wrap:wrap;align-items:center;gap:.5em;margin-top:.5em' }, [
+			fileInput, importBtn
+		]),
+		noteNode
+	]);
+	return node;
+}
+
 // ---- first install: download kmvpn for this CPU (kmvpn-setup) -------------
 // luci-app-kmvpn is one package for every router. Without kmvpn the page
 // asks for the feed token, downloads the kmvpn package for this CPU in the
@@ -939,6 +1070,12 @@ return view.extend({
 		// table, and the system package manager's 'Updates' (zh-tw: 可升级)
 		// can win over ours
 		s.tab('update', _('KM VPN updates'));
+		s.tab('backup', _('Backup'));
+
+		var backupNode = E('div', {});
+		renderBackup(backupNode);
+		o = s.taboption('backup', form.DummyValue, '_backup', _('Settings file'));
+		o.renderWidget = function() { return backupNode; };
 
 		o = s.taboption('basic', form.Flag, 'enabled', _('Enable'));
 		o.rmempty = false;

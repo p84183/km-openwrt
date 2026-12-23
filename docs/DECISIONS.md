@@ -180,3 +180,11 @@
   - DNS 一律經內建轉發器（kill switch 關閉時也是），AAAA 回空。
 - 智能模式不擋：非大陸網站本來就直連；大陸網域的 AAAA 已在分流 DNS 回空。
 - 已知限制：智能模式斷線期間大陸網域的 AAAA 會照常回傳；DoH/DoT 拿到的 AAAA 攔不到（全域模式的防火牆仍會擋實際連線）。
+
+### D8. 共用設定檔格式與 LuCI 匯入／匯出（2026-12-23）
+
+- 使用者決定：LuCI 設定匯入／匯出與之後的電腦端安裝器共用同一設定檔格式，先做格式與 LuCI 端，安裝器第二步。格式定義在 [SETTINGS.md](SETTINGS.md)：JSON、`format: kmvpn-settings`、`version: 1`，欄位對應現有 UCI（`kmvpn.main` 與 `kmvpn_feed.feed` 全部 option），不發明不存在的設定。
+- 產生與套用都由 kmvpn 本體做（`kmvpn settings export|import`，`internal/settingsfile`），LuCI 只負責下載／上傳與確認對話框：驗證、備份、還原只有一份實作，安裝器之後重用同一套規則。代價：只更新 LuCI、主程式還是舊版時匯入／匯出會失敗（版本判定會提示主程式有新版）。
+- 秘密：匯出預設不含帳號密碼/token 與 feed token（欄位完全省略），勾選含秘密要先確認警告「檔案等同鑰匙」。匯入時秘密欄位不存在或為空 = 不動現有秘密，匯入不能清除秘密。`secrets_included: false` 卻帶秘密欄位視為格式錯誤。
+- 匯入語意：欄位不存在 = 不動現有值（部分設定檔可用）；未知欄位、重複 key、型別錯誤、超範圍、控制字元、非 https 網址一律拒絕不部分套用；檔案上限 64 KiB。套用前備份兩個 UCI config 到 `/etc/kmvpn/settings-backup/`（0700/0600，只留最新），寫入、commit 或啟停服務失敗就還原備份並回到原本服務狀態。套用後重啟 kmvpn（依 `enabled` 決定跑不跑）與 kmvpn-feed（重生排程）。有未 commit 的 UCI 變更、或自動更新記錄待還原（D6f）時拒絕匯入。
+- 驗證：Go 測試涵蓋匯出→匯入往返、含/不含秘密且匯入不洗掉既有秘密、損壞與惡意檔案（未知/重複欄位、型別、範圍、控制字元、超大）、commit 與服務失敗還原、未 commit 變更與待還原記錄拒絕；headless Chromium 以 LuCI stub 點匯出（含秘密警告）與匯入流程，桌面與手機寬度。未實測：真路由器匯入後服務啟停與備份還原（TODO）。

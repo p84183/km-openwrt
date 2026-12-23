@@ -1,0 +1,316 @@
+package settingsfile
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// stubRunner is a tiny in-memory uci: state is key -> value, batch parses
+// the set lines Manager sends, commit can be made to fail per config.
+type stubRunner struct {
+	state      map[string]string
+	changes    map[string]string
+	commitFail map[string]bool
+	initFail   map[string]bool
+	restarts   []string
+	batchStdin []string
+}
+
+func newStub() *stubRunner {
+	return &stubRunner{state: map[string]string{}, changes: map[string]string{},
+		commitFail: map[string]bool{}, initFail: map[string]bool{}}
+}
+
+func (r *stubRunner) Output(name string, args ...string) (string, string, int, error) {
+	return r.run(name, "", args)
+}
+func (r *stubRunner) RunInput(name, stdin string, args ...string) (string, string, int, error) {
+	return r.run(name, stdin, args)
+}
+func (r *stubRunner) run(name, stdin string, args []string) (string, string, int, error) {
+	if strings.HasSuffix(name, "/kmvpn") || strings.HasSuffix(name, "/kmvpn-feed") {
+		svc := filepath.Base(name)
+		r.restarts = append(r.restarts, svc+" "+args[0])
+		if r.initFail[svc] {
+			return "", "boom", 1, nil
+		}
+		return "", "", 0, nil
+	}
+	if len(args) > 0 && args[0] == "-q" {
+		args = args[1:]
+	}
+	switch args[0] {
+	case "get":
+		// like real uci: staged changes shadow the committed value
+		if v, ok := r.changes[args[1]]; ok {
+			return v + "\n", "", 0, nil
+		}
+		if v, ok := r.state[args[1]]; ok {
+			return v + "\n", "", 0, nil
+		}
+		return "", "uci: Entry not found", 1, nil
+	case "changes":
+		var out []string
+		for k := range r.changes {
+			if strings.HasPrefix(k, args[1]+".") {
+				out = append(out, k)
+			}
+		}
+		return strings.Join(out, "\n"), "", 0, nil
+	case "batch":
+		r.batchStdin = append(r.batchStdin, stdin)
+		for _, line := range strings.Split(strings.TrimSpace(stdin), "\n") {
+			kv := strings.TrimPrefix(line, "set ")
+			i := strings.Index(kv, "=")
+			key, val := kv[:i], kv[i+1:]
+			val = strings.Trim(val, "'")
+			val = strings.ReplaceAll(val, `'\''`, "'")
+			r.changes[key] = val
+		}
+		return "", "", 0, nil
+	case "commit":
+		if r.commitFail[args[1]] {
+			return "", "commit boom", 1, nil
+		}
+		for k, v := range r.changes {
+			if strings.HasPrefix(k, args[1]+".") {
+				r.state[k] = v
+				delete(r.changes, k)
+			}
+		}
+		return "", "", 0, nil
+	case "revert":
+		for k := range r.changes {
+			if strings.HasPrefix(k, args[1]+".") {
+				delete(r.changes, k)
+			}
+		}
+		return "", "", 0, nil
+	}
+	return "", "unknown", 1, nil
+}
+
+func testManager(t *testing.T, r *stubRunner) *Manager {
+	t.Helper()
+	dir := t.TempDir()
+	init := filepath.Join(dir, "init.d")
+	os.MkdirAll(init, 0o755)
+	for _, svc := range []string{"kmvpn", "kmvpn-feed"} {
+		os.WriteFile(filepath.Join(init, svc), []byte("#!/bin/sh\n"), 0o755)
+	}
+	cfg := filepath.Join(dir, "config")
+	os.MkdirAll(cfg, 0o755)
+	os.WriteFile(filepath.Join(cfg, "kmvpn"), []byte("config kmvpn 'main'\n"), 0o600)
+	os.WriteFile(filepath.Join(cfg, "kmvpn_feed"), []byte("config feed 'feed'\n"), 0o600)
+	return &Manager{Runner: r, ConfigDir: cfg,
+		BackupDir: filepath.Join(dir, "backup"), InitDir: init,
+		LockFile: filepath.Join(dir, "lock"), MarkerDirs: []string{filepath.Join(dir, "marker")}}
+}
+
+func seed(r *stubRunner) {
+	r.state["kmvpn.main"] = "kmvpn"
+	r.state["kmvpn.main.enabled"] = "1"
+	r.state["kmvpn.main.account"] = "12345"
+	r.state["kmvpn.main.password"] = "p@ss'word"
+	r.state["kmvpn.main.mode"] = "smart"
+	r.state["kmvpn.main.line_id"] = "7"
+	r.state["kmvpn_feed.feed"] = "feed"
+	r.state["kmvpn_feed.feed.token"] = "feed-secret"
+	r.state["kmvpn_feed.feed.auto_upgrade"] = "0"
+	r.state["kmvpn_feed.feed.upgrade_time"] = "03:00"
+}
+
+func TestExportImportRoundTripWithSecrets(t *testing.T) {
+	r := newStub()
+	seed(r)
+	m := testManager(t, r)
+	b, err := m.Export(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), "feed-secret") || !strings.Contains(string(b), `"secrets_included": true`) {
+		t.Fatalf("export missing secrets:\n%s", b)
+	}
+	// wipe and re-import into a fresh router state
+	r2 := newStub()
+	m2 := testManager(t, r2)
+	res, err := m2.Import(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.Enabled || r2.state["kmvpn.main.password"] != "p@ss'word" ||
+		r2.state["kmvpn.main.mode"] != "smart" || r2.state["kmvpn_feed.feed.token"] != "feed-secret" {
+		t.Fatalf("round trip lost values: %+v state=%v", res, r2.state)
+	}
+	if len(r2.restarts) != 2 {
+		t.Fatalf("services not restarted: %v", r2.restarts)
+	}
+	for _, s := range r2.batchStdin {
+		if strings.Contains(s, "p@ss") && !strings.Contains(s, `p@ss'\''word`) {
+			t.Fatalf("secret not escaped in batch stdin: %q", s)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(m2.BackupDir, "kmvpn")); err != nil {
+		t.Fatalf("backup missing: %v", err)
+	}
+}
+
+func TestExportWithoutSecretsPreservesOnImport(t *testing.T) {
+	r := newStub()
+	seed(r)
+	m := testManager(t, r)
+	b, err := m.Export(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, secret := range []string{"p@ss", "feed-secret"} {
+		if strings.Contains(string(b), secret) {
+			t.Fatalf("export without secrets leaked %q:\n%s", secret, b)
+		}
+	}
+	// import onto a router that has its own secrets: they must survive
+	r2 := newStub()
+	seed(r2)
+	r2.state["kmvpn.main.password"] = "other-password"
+	r2.state["kmvpn_feed.feed.token"] = "other-feed-token"
+	r2.state["kmvpn.main.mode"] = "global"
+	m2 := testManager(t, r2)
+	res, err := m2.Import(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r2.state["kmvpn.main.password"] != "other-password" ||
+		r2.state["kmvpn_feed.feed.token"] != "other-feed-token" {
+		t.Fatalf("import without secrets touched secrets: %v", r2.state)
+	}
+	if r2.state["kmvpn.main.mode"] != "smart" {
+		t.Fatalf("non-secret field not applied: %v", r2.state)
+	}
+	if len(res.SecretsPreserved) != 3 {
+		t.Fatalf("preserved list = %v", res.SecretsPreserved)
+	}
+}
+
+func TestImportRejectsBadFiles(t *testing.T) {
+	cases := map[string]string{
+		"empty":            ``,
+		"not json":         `hello`,
+		"wrong format":     `{"format":"other","version":1,"settings":{}}`,
+		"future version":   `{"format":"kmvpn-settings","version":2,"settings":{}}`,
+		"unknown field":    `{"format":"kmvpn-settings","version":1,"settings":{"vpn":{"nope":1}}}`,
+		"unknown top":      `{"format":"kmvpn-settings","version":1,"settings":{},"evil":1}`,
+		"duplicate key":    `{"format":"kmvpn-settings","format":"kmvpn-settings","version":1,"settings":{}}`,
+		"type error":       `{"format":"kmvpn-settings","version":1,"settings":{"vpn":{"enabled":"yes"}}}`,
+		"bad enum":         `{"format":"kmvpn-settings","version":1,"settings":{"vpn":{"mode":"all"}}}`,
+		"bad account":      `{"format":"kmvpn-settings","version":1,"settings":{"vpn":{"account":"12;reboot"}}}`,
+		"http api url":     `{"format":"kmvpn-settings","version":1,"settings":{"vpn":{"api_url":"http://x.example"}}}`,
+		"url credentials":  `{"format":"kmvpn-settings","version":1,"settings":{"update":{"url":"https://u:p@x.example"}}}`,
+		"bad time":         `{"format":"kmvpn-settings","version":1,"settings":{"update":{"upgrade_time":"25:00"}}}`,
+		"bad mtu":          `{"format":"kmvpn-settings","version":1,"settings":{"vpn":{"mtu":9000}}}`,
+		"secret w/o flag":  `{"format":"kmvpn-settings","version":1,"secrets_included":false,"settings":{"vpn":{"password":"x"}}}`,
+		"control char":     "{\"format\":\"kmvpn-settings\",\"version\":1,\"secrets_included\":true,\"settings\":{\"vpn\":{\"password\":\"a\\u0001b\"}}}",
+		"path-like field":  `{"format":"kmvpn-settings","version":1,"settings":{"vpn":{"../../etc/passwd":1}}}`,
+		"trailing content": `{"format":"kmvpn-settings","version":1,"settings":{}} {}`,
+	}
+	for name, body := range cases {
+		r := newStub()
+		seed(r)
+		m := testManager(t, r)
+		if _, err := m.Import([]byte(body)); err == nil {
+			t.Errorf("%s: import succeeded, want error", name)
+		}
+		if r.state["kmvpn.main.mode"] != "smart" || len(r.restarts) != 0 {
+			t.Errorf("%s: rejected import changed state/restarts", name)
+		}
+	}
+	big := `{"format":"kmvpn-settings","version":1,"secrets_included":true,"settings":{"vpn":{"password":"` +
+		strings.Repeat("a", MaxBytes) + `"}}}`
+	r := newStub()
+	m := testManager(t, r)
+	if _, err := m.Import([]byte(big)); err == nil {
+		t.Error("oversized import succeeded")
+	}
+}
+
+func TestImportEnabledWithoutAccountRejected(t *testing.T) {
+	r := newStub()
+	m := testManager(t, r)
+	body := `{"format":"kmvpn-settings","version":1,"settings":{"vpn":{"enabled":true,"mode":"global"}}}`
+	if _, err := m.Import([]byte(body)); err == nil {
+		t.Fatal("enabled without account/password imported")
+	}
+}
+
+func TestImportCommitFailureRollsBack(t *testing.T) {
+	r := newStub()
+	seed(r)
+	m := testManager(t, r)
+	// kmvpn commits, kmvpn_feed commit fails: both files must come back
+	r.commitFail["kmvpn_feed"] = true
+	body := `{"format":"kmvpn-settings","version":1,"settings":{"vpn":{"mode":"global"},"update":{"auto_upgrade":true,"upgrade_time":"04:00"}}}`
+	if _, err := m.Import([]byte(body)); err == nil {
+		t.Fatal("import with failing feed commit succeeded")
+	}
+	// config files restored from backup (stub state is the uci view; the
+	// file restore is what a real router would then read)
+	for _, cfg := range []string{"kmvpn", "kmvpn_feed"} {
+		b, err := os.ReadFile(filepath.Join(m.ConfigDir, cfg))
+		if err != nil || !strings.Contains(string(b), "config ") {
+			t.Fatalf("%s not restored: %v %q", cfg, err, b)
+		}
+	}
+	if len(r.changes) != 0 {
+		t.Fatalf("staged changes left after rollback: %v", r.changes)
+	}
+}
+
+func TestImportServiceFailureRollsBack(t *testing.T) {
+	r := newStub()
+	seed(r)
+	m := testManager(t, r)
+	r.initFail["kmvpn"] = true
+	body := `{"format":"kmvpn-settings","version":1,"settings":{"vpn":{"mode":"global"}}}`
+	if _, err := m.Import([]byte(body)); err == nil {
+		t.Fatal("import with failing service restart succeeded")
+	}
+	if _, err := os.Stat(filepath.Join(m.BackupDir, "kmvpn")); err != nil {
+		t.Fatalf("backup missing after rollback: %v", err)
+	}
+}
+
+func TestImportRefusesStagedChangesAndMarker(t *testing.T) {
+	r := newStub()
+	seed(r)
+	r.changes["kmvpn.main.mode"] = "global"
+	m := testManager(t, r)
+	body := `{"format":"kmvpn-settings","version":1,"settings":{"vpn":{"mode":"global"}}}`
+	if _, err := m.Import([]byte(body)); err == nil {
+		t.Fatal("import over staged changes succeeded")
+	}
+	r2 := newStub()
+	seed(r2)
+	m2 := testManager(t, r2)
+	os.WriteFile(m2.MarkerDirs[0], []byte("state=retrying\n"), 0o600)
+	if _, err := m2.Import([]byte(body)); err == nil {
+		t.Fatal("import during auto-update restore pending succeeded")
+	}
+}
+
+func TestExportDefaultsForAbsentOptions(t *testing.T) {
+	r := newStub() // nothing set at all
+	m := testManager(t, r)
+	b, err := m.Export(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := Parse(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if *f.Settings.VPN.Mode != "global" || !*f.Settings.VPN.KillSwitch ||
+		*f.Settings.Update.AutoUpgrade || *f.Settings.Update.UpgradeTime != "03:00" {
+		t.Fatalf("defaults wrong: %+v / %+v", f.Settings.VPN, f.Settings.Update)
+	}
+}

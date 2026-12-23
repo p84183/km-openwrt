@@ -73,6 +73,18 @@
 				],
 				"/tmp/kmvpn-setup/*": [
 					"write"
+				],
+				"/usr/bin/kmvpn settings export": [
+					"exec"
+				],
+				"/usr/bin/kmvpn settings export -secrets": [
+					"exec"
+				],
+				"/usr/bin/kmvpn settings import -file /tmp/kmvpn-settings-import.json -delete-input": [
+					"exec"
+				],
+				"/tmp/kmvpn-settings-import.json": [
+					"write"
 				]
 			},
 			"uci": [
