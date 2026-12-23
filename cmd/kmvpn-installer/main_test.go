@@ -115,7 +115,7 @@ func TestHostKeys(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := filepath.Join(t.TempDir(), "known-hosts")
-	cb := (&hostKeys{path}).callback("192.168.1.1:22")
+	cb := (&hostKeys{path: path}).callback("192.168.1.1:22")
 	if err := cb("", nil, signer.PublicKey()); err != nil {
 		t.Fatalf("first sight: %v", err)
 	}
@@ -129,11 +129,41 @@ func TestHostKeys(t *testing.T) {
 	}
 }
 
+// The web form's confirm runs before anything is recorded:
+// rejecting must leave no known-hosts entry (and the password is
+// never sent, as auth follows the callback), accepting records it.
+func TestHostKeysConfirm(t *testing.T) {
+	_, priv, _ := ed25519.GenerateKey(rand.Reader)
+	signer, _ := ssh.NewSignerFromKey(priv)
+	for _, accept := range []bool{false, true} {
+		path := filepath.Join(t.TempDir(), "known-hosts")
+		var gotAddr, gotFP string
+		h := &hostKeys{path: path, confirm: func(addr, fp string) bool {
+			gotAddr, gotFP = addr, fp
+			return accept
+		}}
+		err := h.callback("192.168.1.1:22")("", nil, signer.PublicKey())
+		if gotAddr != "192.168.1.1:22" || gotFP != ssh.FingerprintSHA256(signer.PublicKey()) {
+			t.Fatalf("accept=%v: confirm asked %q %q", accept, gotAddr, gotFP)
+		}
+		b, readErr := os.ReadFile(path)
+		if !accept {
+			if err == nil || !os.IsNotExist(readErr) {
+				t.Fatalf("rejected: err=%v file=%q readErr=%v, want error and no file", err, b, readErr)
+			}
+			continue
+		}
+		if err != nil || !strings.Contains(string(b), "192.168.1.1:22 "+gotFP) {
+			t.Fatalf("accepted: err=%v file=%q", err, b)
+		}
+	}
+}
+
 func TestHostKeysUnreadableAndPerms(t *testing.T) {
 	_, priv, _ := ed25519.GenerateKey(rand.Reader)
 	signer, _ := ssh.NewSignerFromKey(priv)
 	dir := t.TempDir() // a directory where the file should be: read error, no TOFU
-	if err := (&hostKeys{dir}).callback("192.168.1.1:22")("", nil, signer.PublicKey()); err == nil {
+	if err := (&hostKeys{path: dir}).callback("192.168.1.1:22")("", nil, signer.PublicKey()); err == nil {
 		t.Fatal("unreadable known-hosts accepted")
 	}
 	if runtime.GOOS == "windows" {
@@ -143,7 +173,7 @@ func TestHostKeysUnreadableAndPerms(t *testing.T) {
 	if err := os.WriteFile(path, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := (&hostKeys{path}).callback("192.168.1.1:22")("", nil, signer.PublicKey()); err != nil {
+	if err := (&hostKeys{path: path}).callback("192.168.1.1:22")("", nil, signer.PublicKey()); err != nil {
 		t.Fatal(err)
 	}
 	if st, _ := os.Stat(path); st.Mode().Perm() != 0o600 {
@@ -153,7 +183,7 @@ func TestHostKeysUnreadableAndPerms(t *testing.T) {
 	if err := os.WriteFile(path, []byte("garbage line here\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := (&hostKeys{path}).callback("192.168.1.1:22")("", nil, signer.PublicKey()); err == nil {
+	if err := (&hostKeys{path: path}).callback("192.168.1.1:22")("", nil, signer.PublicKey()); err == nil {
 		t.Fatal("corrupt known-hosts accepted")
 	}
 }
