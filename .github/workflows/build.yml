@@ -24,13 +24,13 @@ jobs:
         with:
           fetch-depth: 0
       - name: No new secrets in the repo
-        run: sh scripts/check-secrets.sh
+        run: sh scripts/check-secrets.sh && sh scripts/test-check-secrets.sh
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
       - run: go vet ./... && go test -race ./...
       - name: LuCI settings page syntax
-        run: node --check openwrt/luci-app-kmvpn/htdocs/luci-static/resources/view/kmvpn/settings.js
+        run: node --check openwrt/luci-app-kmvpn/htdocs/luci-static/resources/view/kmvpn/settings.js && node scripts/test-settings-js.js
       - name: kmvpn-upgrade version comparison
         run: sh scripts/test-upgrade-version.sh
       - name: Automatic update default for new installs only

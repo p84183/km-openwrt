@@ -166,12 +166,13 @@ function cnipDesc(c) {
 }
 
 // Empty means the default; anything else must be an https URL with a
-// host and no userinfo, like the settings file and the daemon require:
-// the password/token must never go out in clear text.
+// host (and a numeric port) and no userinfo/query, like the settings
+// file and the daemon require: the password/token must never go out
+// in clear text. The setup page below uses this same check.
 function httpsUrlValidate(section_id, value) {
 	if (!value)
 		return true;
-	return /^https:\/\/[^\/\s@'"`\\]+(\/\S*)?$/.test(value) ? true :
+	return /^https:\/\/(\[[0-9A-Fa-f:]+\]|[A-Za-z0-9._-]+)(:[0-9]{1,5})?(\/[^\s'"`\\?#]*)?$/.test(value) ? true :
 		_('Use an https:// URL (without a user name or password), otherwise the password/token would be sent unencrypted.');
 }
 
@@ -747,8 +748,8 @@ function parseFileList(text) {
 	var list = [];
 	text.split('\n').forEach(function(line) {
 		var f = line.trim().split(/\s+/);
-		if (f.length == 2 && /^[0-9a-f]{64}$/.test(f[0]) && /^[A-Za-z0-9][A-Za-z0-9._+~-]*$/.test(f[1]))
-			list.push({ sum: f[0], name: f[1] });
+		if (f.length == 2 && /^[0-9a-fA-F]{64}$/.test(f[0]) && /^[A-Za-z0-9][A-Za-z0-9._+~-]*$/.test(f[1]))
+			list.push({ sum: f[0].toLowerCase(), name: f[1] });
 	});
 	return list;
 }
@@ -837,6 +838,12 @@ function noAutofill(node) {
 }
 
 function runSetup(node, info, token, url) {
+	// spelling the default source out (or a trailing slash) is the
+	// same choice as leaving it empty: built-in/saved token included
+	if (/^https:\/\//.test(url))
+		url = url.replace(/\/+$/, '');
+	if (url == FEED_DEFAULT)
+		url = '';
 	var base = url || FEED_DEFAULT,
 	    dir = (info.pm == 'apk' ? 'apk/' : 'ipk/') + info.arch;
 	var say = function(msg) { renderSetup(node, info, msg, true); };
@@ -845,7 +852,7 @@ function runSetup(node, info, token, url) {
 	// the token goes in a header: never over plain HTTP (and the
 	// packages are only signature-checked after download, so a
 	// clear-text source could also just refuse service / feed junk)
-	if (!/^https:\/\/[^\/\s@'"`\\]+/.test(base)) {
+	if (httpsUrlValidate(null, base) !== true) {
 		renderSetup(node, info, _('The URL must start with https://, otherwise the token would be sent unencrypted.'));
 		return Promise.resolve();
 	}

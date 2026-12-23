@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -324,15 +325,25 @@ func (m *Manager) Import(b []byte) (*ImportResult, error) {
 	// Each secret is judged on its own: one carried in the file is
 	// the new server's, one absent/empty is cleared.
 	clear := map[string]bool{}
-	// "" means the default server and a trailing slash changes
-	// nothing, so compare effective URLs, not the raw strings:
-	// spelling the same server differently must not clear secrets
+	// "" means the default server, and case, a :443 port, a trailing
+	// dot on the host or a trailing slash change nothing, so compare
+	// effective URLs, not the raw strings: spelling the same server
+	// differently must not clear secrets
 	urlChanged := func(newURL, curURL *string, def string) bool {
 		eff := func(p *string) string {
-			if p == nil || *p == "" {
-				return def
+			s := def
+			if p != nil && *p != "" {
+				s = *p
 			}
-			return strings.TrimRight(*p, "/")
+			u, err := url.Parse(s)
+			if err != nil {
+				return strings.TrimRight(s, "/")
+			}
+			host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+			if port := u.Port(); port != "" && port != "443" {
+				host += ":" + port
+			}
+			return strings.ToLower(u.Scheme) + "://" + host + strings.TrimRight(u.Path, "/")
 		}
 		return newURL != nil && eff(newURL) != eff(curURL)
 	}

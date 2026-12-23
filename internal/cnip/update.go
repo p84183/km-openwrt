@@ -148,7 +148,7 @@ func (u *Updater) get(ctx context.Context, url string) (*http.Response, error) {
 		return nil, err
 	}
 	req.Header.Set("User-Agent", UserAgent)
-	resp, err := u.client().Do(req)
+	resp, err := httpx.Do(u.client(), req)
 	if err != nil {
 		cancel()
 		return nil, err

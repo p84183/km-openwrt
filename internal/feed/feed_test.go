@@ -125,6 +125,13 @@ func TestParseListRejectsPaths(t *testing.T) {
 	}
 }
 
+func TestParseListNormalizesUppercaseSum(t *testing.T) {
+	list, err := parseList([]byte(strings.ToUpper(sum("a")) + "  x.apk\n"))
+	if err != nil || len(list) != 1 || list[0].sum != sum("a") {
+		t.Errorf("uppercase sum: %v %+v", err, list)
+	}
+}
+
 func TestClientRefusesHTTP(t *testing.T) {
 	c := &Client{URL: "http://example.com/feed", Token: "secret"}
 	if _, err := c.Version(context.Background()); err == nil ||

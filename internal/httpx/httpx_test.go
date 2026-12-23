@@ -2,6 +2,7 @@ package httpx
 
 import (
 	"context"
+	"crypto/tls"
 	"fmt"
 	"net"
 	"net/http"
@@ -18,8 +19,11 @@ func TestCheckURL(t *testing.T) {
 	}
 	for _, u := range []string{"http://example.com", "https://user:pass@example.com",
 		"https:///x", "ftp://example.com", "", "https://exa mple.com"} {
-		if err := CheckURL(u); err == nil {
+		err := CheckURL(u)
+		if err == nil {
 			t.Errorf("%q accepted", u)
+		} else if strings.Contains(err.Error(), "pass") {
+			t.Errorf("error echoes the password: %v", err)
 		}
 	}
 }
@@ -47,7 +51,7 @@ func get(t *testing.T, c *http.Client, url string) error {
 		t.Fatal(err)
 	}
 	req.Header.Set("Authorization", "Bearer secret")
-	resp, err := c.Do(req)
+	resp, err := Do(c, req)
 	if err == nil {
 		resp.Body.Close()
 	}
@@ -65,39 +69,48 @@ func TestRedirectPolicy(t *testing.T) {
 		t.Errorf("same-host auth = %q", auth)
 	}
 
-	// downgrade to http is refused in both modes
-	srv = redirector(t, "http://example.com/final", &auth)
+	// downgrade to http is refused in both modes, and the error must
+	// not carry the redirect target's userinfo/query secrets to logs
+	srv = redirector(t, "http://user:pass@example.com/final?Token=SECRET", &auth)
 	for _, same := range []bool{true, false} {
-		if err := get(t, Client(srv.Client(), same), srv.URL+"/start"); err == nil ||
-			!strings.Contains(err.Error(), "https") {
+		err := get(t, Client(srv.Client(), same), srv.URL+"/start")
+		if err == nil || !strings.Contains(err.Error(), "https") {
 			t.Errorf("downgrade sameHost=%v: %v", same, err)
+		} else if strings.Contains(err.Error(), "SECRET") ||
+			strings.Contains(err.Error(), "pass") {
+			t.Errorf("downgrade error leaks the secret: %v", err)
 		}
 	}
 
-	// cross-host https: refused for sameHost, allowed without the token.
-	// The test certificate is valid for example.com too; dial the same
-	// server under that name so the host really differs.
+	// cross-host https: refused for sameHost, allowed without the
+	// token. Redirect example.com -> sub.example.com on purpose: the
+	// standard library keeps Authorization for a subdomain, so only
+	// httpx's own header drop can pass this. Dial the test server
+	// under both names (its certificate covers neither subdomain,
+	// hence InsecureSkipVerify; the dial is pinned to the server).
 	srv = redirector(t, "", &auth)
 	tr := srv.Client().Transport.(*http.Transport).Clone()
+	tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
 	addr := srv.Listener.Addr().String()
 	tr.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, network, addr)
 	}
-	// point /start at the other host name on the same server
 	srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/start" {
-			http.Redirect(w, r, "https://example.com/final", http.StatusFound)
+			http.Redirect(w, r, "https://sub.example.com/final?Token=SECRET", http.StatusFound)
 			return
 		}
 		auth = r.Header.Get("Authorization")
 		fmt.Fprint(w, "ok")
 	})
 	base := &http.Client{Transport: tr}
-	if err := get(t, Client(base, true), srv.URL+"/start"); err == nil {
+	if err := get(t, Client(base, true), "https://example.com/start"); err == nil {
 		t.Error("cross-host accepted in same-host mode")
+	} else if strings.Contains(err.Error(), "SECRET") {
+		t.Errorf("cross-host error leaks the secret: %v", err)
 	}
 	auth = "unset"
-	if err := get(t, Client(base, false), srv.URL+"/start"); err != nil {
+	if err := get(t, Client(base, false), "https://example.com/start"); err != nil {
 		t.Errorf("cross-host feed mode: %v", err)
 	}
 	if auth != "" {

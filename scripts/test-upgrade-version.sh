@@ -166,5 +166,14 @@ echo x > "$DIR"
 prepare_feed_dir
 [ -d "$DIR" ] && [ ! -L "$DIR" ] || { echo "FAIL file feed dir not replaced"; fail=1; }
 echo "ok   file at feed dir replaced"
+# a directory that cannot be created returns nonzero instead of
+# exiting, so do_install can mark the install failed right away
+DIR=$victim/keep/feed
+if prepare_feed_dir 2>/dev/null; then
+	echo "FAIL uncreatable feed dir accepted"
+	fail=1
+else
+	echo "ok   uncreatable feed dir returns nonzero"
+fi
 
 exit $fail

@@ -234,13 +234,8 @@ func (c *Client) callOne(ctx context.Context, domain, path string, params url.Va
 	if err != nil {
 		return err
 	}
-	resp, err := httpx.Client(c.HTTP, true).Do(req)
+	resp, err := httpx.Do(httpx.Client(c.HTTP, true), req)
 	if err != nil {
-		// url.Error repeats the full URL, which may carry the password or token
-		var ue *url.Error
-		if errors.As(err, &ue) {
-			err = ue.Err
-		}
 		return fmt.Errorf("%s%s: %w", domain, path, err)
 	}
 	defer resp.Body.Close()

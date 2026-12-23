@@ -63,7 +63,7 @@ func (c *Client) open(ctx context.Context, name string) (io.ReadCloser, error) {
 	if hc == nil {
 		hc = &http.Client{Timeout: 5 * time.Minute}
 	}
-	resp, err := httpx.Client(hc, false).Do(req)
+	resp, err := httpx.Do(httpx.Client(hc, false), req)
 	if err != nil {
 		return nil, err
 	}
@@ -146,7 +146,7 @@ func parseList(b []byte) ([]entry, error) {
 		if _, err := hex.DecodeString(f[0]); len(f[0]) != 64 || err != nil {
 			return nil, fmt.Errorf("files.txt: bad line %q", sc.Text())
 		}
-		list = append(list, entry{f[0], f[1]})
+		list = append(list, entry{strings.ToLower(f[0]), f[1]}) // fileSum is lowercase
 	}
 	if len(list) == 0 {
 		return nil, fmt.Errorf("files.txt is empty")

@@ -6,6 +6,7 @@
 package httpx
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -13,12 +14,13 @@ import (
 )
 
 // CheckURL requires an https URL with a host and no userinfo (userinfo
-// would put a password in the URL itself).
+// would put a password in the URL itself). The error never echoes the
+// URL: a rejected one may carry that password, and errors reach logs.
 func CheckURL(raw string) error {
 	u, err := url.Parse(raw)
 	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil ||
 		strings.ContainsAny(raw, " \t\r\n'\"`\\") {
-		return fmt.Errorf("%q 必須是 https:// 網址（不含帳號密碼）", raw)
+		return fmt.Errorf("必須是 https:// 網址（不含帳號密碼）")
 	}
 	return nil
 }
@@ -36,11 +38,14 @@ func Client(c *http.Client, sameHost bool) *http.Client {
 		*out = *c
 	}
 	out.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		// host only in these messages: the target's userinfo/query
+		// may carry the password/token (Do strips the url.Error
+		// wrapper that would repeat the full URL into logs)
 		if len(via) >= 10 {
 			return fmt.Errorf("redirect 次數太多")
 		}
 		if req.URL.Scheme != "https" || req.URL.User != nil {
-			return fmt.Errorf("拒絕非 https 的 redirect: %s", req.URL.Redacted())
+			return fmt.Errorf("拒絕非 https 的 redirect: %s", req.URL.Host)
 		}
 		if req.URL.Host != via[0].URL.Host {
 			if sameHost {
@@ -51,4 +56,17 @@ func Client(c *http.Client, sameHost bool) *http.Client {
 		return nil
 	}
 	return out
+}
+
+// Do is c.Do with the url.Error wrapper stripped: it repeats the
+// full URL (the redirect target's, for a refused redirect), whose
+// userinfo/query may carry the password/token into logs. Every
+// request through Client must go through Do.
+func Do(c *http.Client, req *http.Request) (*http.Response, error) {
+	resp, err := c.Do(req)
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		err = ue.Err
+	}
+	return resp, err
 }

@@ -13,7 +13,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -23,6 +22,7 @@ import (
 	"time"
 
 	"github.com/p84183/km-openwrt/internal/feed"
+	"github.com/p84183/km-openwrt/internal/httpx"
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/term"
 )
@@ -70,10 +70,8 @@ func loadConfig(path string) (*config, error) {
 		return nil, fmt.Errorf("ssh_port 不在 1-65535")
 	}
 	if c.FeedURL != "" {
-		u, err := url.Parse(c.FeedURL)
-		if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil ||
-			strings.ContainsAny(c.FeedURL, " \t\r\n'\"\\") {
-			return nil, fmt.Errorf("feed_url 必須是 https:// 網址（不含帳號密碼），token 不能明文送出")
+		if err := httpx.CheckURL(c.FeedURL); err != nil {
+			return nil, fmt.Errorf("feed_url %w，token 不能明文送出", err)
 		}
 	}
 	if len(c.Settings) == 0 || len(c.Settings) > 64<<10 || !json.Valid(c.Settings) {

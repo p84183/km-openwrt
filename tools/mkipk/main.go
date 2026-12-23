@@ -37,7 +37,7 @@ func main() {
 	desc := flag.String("desc", "", "Description")
 	section := flag.String("section", "net", "Section field")
 	maint := flag.String("maintainer", "km-openwrt", "Maintainer field")
-	conffiles := flag.String("conffiles", "", "comma separated conffiles")
+	conffiles := flag.String("conffiles", "", "comma separated conffiles; suffix :600 ships one root-only")
 	preinst := flag.String("preinst", "", "preinst script file")
 	postinst := flag.String("postinst", "", "postinst script file")
 	prerm := flag.String("prerm", "", "prerm script file")
@@ -79,11 +79,14 @@ func main() {
 		var b strings.Builder
 		for _, c := range strings.Split(*conffiles, ",") {
 			c = strings.TrimSpace(c)
+			// a :600 suffix marks a conffile holding a password/token:
+			// ship it root-only (git cannot store 0600, so the mode
+			// is set at packaging time). Unmarked conffiles keep
+			// their mode.
+			private := strings.HasSuffix(c, ":600")
+			c = strings.TrimSuffix(c, ":600")
 			b.WriteString(c + "\n")
-			// conffiles here are the UCI configs holding the
-			// password/token: ship them root-only (git cannot
-			// store 0600, so the mode is set at packaging time)
-			if e, ok := files[strings.TrimPrefix(c, "/")]; ok {
+			if e, ok := files[strings.TrimPrefix(c, "/")]; ok && private {
 				e.mode = 0o600
 				files[strings.TrimPrefix(c, "/")] = e
 			}

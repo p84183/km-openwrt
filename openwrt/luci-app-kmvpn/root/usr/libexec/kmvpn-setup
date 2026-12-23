@@ -120,7 +120,7 @@ check_sums() {
 	for f in "$DIR"/*; do
 		name=${f##*/}
 		[ "$name" = files.txt ] && continue
-		want=$(awk -v n="$name" '$2 == n { print $1; exit }' "$DIR/files.txt")
+		want=$(awk -v n="$name" '$2 == n { print tolower($1); exit }' "$DIR/files.txt")
 		[ -n "$want" ] && [ "$want" = "$(sha256sum "$f" | cut -d' ' -f1)" ] || {
 			echo "$name 的 checksum 跟 files.txt 不符"
 			return 1
@@ -215,6 +215,9 @@ save_feed() {
 	   [ "$(uci -q get kmvpn_feed.feed.token)" = "$token" ] &&
 	   uci -q commit kmvpn_feed &&
 	   [ -z "$(uci -q changes kmvpn_feed)" ]; then
+		# after the commit: uci may rewrite the file, and a failed
+		# install must not leave the token in a 0644 config
+		chmod 600 /etc/config/kmvpn_feed 2>/dev/null
 		return 0
 	fi
 	uci -q revert kmvpn_feed
@@ -271,7 +274,6 @@ prepare)
 	# the token goes here, so kmvpn-upgrade can use it later; the kmvpn
 	# package keeps this file (conffile) and adds its comments as a copy
 	[ -f /etc/config/kmvpn_feed ] || touch /etc/config/kmvpn_feed
-	chmod 600 /etc/config/kmvpn_feed 2>/dev/null
 	uci -q get kmvpn_feed.feed >/dev/null || {
 		# first creation = new install: automatic updates on by
 		# default at 04:00 (the install page says so). An existing
@@ -281,6 +283,8 @@ prepare)
 		uci -q set kmvpn_feed.feed.upgrade_time='04:00'
 		uci -q commit kmvpn_feed
 	}
+	# after any commit above: uci may rewrite the file and widen it
+	chmod 600 /etc/config/kmvpn_feed 2>/dev/null
 	save_state idle ""
 	release_lock "$LOCKFILE.start" 7
 	echo ok
