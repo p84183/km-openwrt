@@ -76,6 +76,9 @@ runs:
     - name: Publishing one feed channel keeps the other
       shell: bash
       run: sh scripts/test-publish-feed.sh
+    - name: Download page platform detection and links
+      shell: bash
+      run: node scripts/test-site-detect.js
     - name: Kill switch rules in a real kernel (network namespaces)
       shell: bash
       run: |

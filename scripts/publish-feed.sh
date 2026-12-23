@@ -44,6 +44,7 @@ installers="kmvpn-installer-windows-amd64.exe kmvpn-installer-darwin-arm64
 kmvpn-installer-darwin-amd64 kmvpn-installer-linux-amd64
 kmvpn-installer-linux-arm64"
 if [ "$channel" = stable ]; then
+	command -v python3 >/dev/null || { echo "::error::python3 missing: cannot zip the installers"; exit 1; }
 	for f in $installers; do
 		[ -s "dist/$f" ] || { echo "::error::dist/$f missing or empty: refusing to publish stable without all five installers"; exit 1; }
 	done
@@ -123,7 +124,7 @@ dest, names = sys.argv[1], sys.argv[2:]
 for name in names:
     info = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
     info.create_system = 3  # unix, so external_attr carries the mode
-    info.external_attr = 0o755 << 16
+    info.external_attr = 0o100755 << 16  # regular file, 0755
     info.compress_type = zipfile.ZIP_DEFLATED
     with open(os.path.join("dist", name), "rb") as fh, \
             zipfile.ZipFile(os.path.join(dest, name + ".zip"), "w") as z:

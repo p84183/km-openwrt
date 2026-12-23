@@ -38,8 +38,10 @@ showzip() { # binary name
 z = zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read()))
 (name,) = z.namelist()
 assert name == sys.argv[1], name
-mode = z.getinfo(name).external_attr >> 16 & 0o777
-assert mode == 0o755, oct(mode)
+info = z.getinfo(name)
+assert info.create_system == 3, info.create_system
+mode = info.external_attr >> 16
+assert mode == 0o100755, oct(mode)
 sys.stdout.write(z.read(name).decode())' "$1"
 }
 fail() { echo "FAIL $1"; exit 1; }
@@ -52,8 +54,10 @@ for f in $installers; do
 	[ "$(showzip "$f")" = stable1 ] || fail "installer/$f not published"
 done
 show test/VERSION >/dev/null && fail "test channel appeared" || true
-show installer/kmvpn-installer-linux-amd64 >/dev/null &&
-	fail "bare installer published alongside the zip" || true
+for f in $installers; do
+	show "installer/$f" >/dev/null &&
+		fail "bare installer/$f published alongside the zip" || true
+done
 echo "ok   first stable publish"
 
 # test publish keeps stable

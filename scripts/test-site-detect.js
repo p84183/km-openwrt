@@ -46,6 +46,6 @@ assert(src.includes(`var BASE = '${base}';`), 'detect BASE');
 for (const f of ['kmvpn-installer-windows-amd64.exe.zip', 'kmvpn-installer-darwin-arm64.zip',
 	'kmvpn-installer-darwin-amd64.zip', 'kmvpn-installer-linux-amd64.zip',
 	'kmvpn-installer-linux-arm64.zip'])
-	assert(src.includes(`href="${base}${f}"`), f);
+	assert(src.includes(`href="${base}${f}"`), f), assert(src.includes(`'${f}']`), `FILES ${f}`);
 assert(!src.includes('/downloads/'), 'stale /downloads link');
 console.log(`detect: ${cases.length} cases ok`);
