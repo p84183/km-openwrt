@@ -1,7 +1,9 @@
 // kmvpn-installer installs kmvpn on an OpenWrt router from a PC:
 // it downloads the packages from the private feed, uploads them over
 // SSH, installs them, then applies the settings with
-// "kmvpn settings import" on the router. See docs/INSTALLER.md.
+// "kmvpn settings import" on the router. Run without -config it
+// serves a local web form instead of reading a config file.
+// See docs/INSTALLER.md.
 package main
 
 import (
@@ -54,7 +56,10 @@ type config struct {
 	Settings     json.RawMessage `json:"settings"`
 }
 
-func loadConfig(path string) (*config, error) {
+// parseConfig only decodes the file; whether its contents are
+// usable is validateConfig's call, so the web form can prefill
+// from a file that is merely missing its secrets.
+func parseConfig(path string) (*config, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
@@ -73,22 +78,45 @@ func loadConfig(path string) (*config, error) {
 	if dec.More() {
 		return nil, fmt.Errorf("設定檔格式錯誤: 多餘的內容")
 	}
+	return &c, nil
+}
+
+func loadConfig(path string) (*config, error) {
+	c, err := parseConfig(path)
+	if err != nil {
+		return nil, err
+	}
+	if err := validateConfig(c, true); err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
+// validateConfig checks a config from the file or the web form and
+// fills the defaults (ssh_port, feed token from the settings). The
+// settings document itself is validated on the router by
+// "kmvpn settings import", not here. requireFeedToken is false
+// only when the web form reads a saved file back for prefill: a
+// file saved without secrets has no token, and that is not
+// corruption -- the user fills it in again on the form. Installing
+// (CLI or form submit) always requires it.
+func validateConfig(c *config, requireFeedToken bool) error {
 	if c.Router == "" || strings.ContainsAny(c.Router, " \t/") {
-		return nil, fmt.Errorf("router 要填路由器位址（例如 192.168.1.1）")
+		return fmt.Errorf("router 要填路由器位址（例如 192.168.1.1）")
 	}
 	if c.SSHPort == 0 {
 		c.SSHPort = 22
 	}
 	if c.SSHPort < 1 || c.SSHPort > 65535 {
-		return nil, fmt.Errorf("ssh_port 不在 1-65535")
+		return fmt.Errorf("ssh_port 不在 1-65535")
 	}
 	if c.FeedURL != "" {
 		if err := httpx.CheckURL(c.FeedURL); err != nil {
-			return nil, fmt.Errorf("feed_url %w，token 不能明文送出", err)
+			return fmt.Errorf("feed_url %w，token 不能明文送出", err)
 		}
 	}
 	if len(c.Settings) == 0 || len(c.Settings) > 64<<10 || !json.Valid(c.Settings) {
-		return nil, fmt.Errorf("settings 要是 docs/SETTINGS.md 的設定文件（上限 64 KiB）")
+		return fmt.Errorf("settings 要是 docs/SETTINGS.md 的設定文件（上限 64 KiB）")
 	}
 	if c.FeedToken == "" {
 		// reuse the token the settings will store on the router
@@ -102,10 +130,10 @@ func loadConfig(path string) (*config, error) {
 		_ = json.Unmarshal(c.Settings, &s)
 		c.FeedToken = s.Settings.Update.Token
 	}
-	if c.FeedToken == "" && c.FeedURL == "" {
-		return nil, fmt.Errorf("私有 feed 需要 feed_token（或在 settings.update.token 填）")
+	if requireFeedToken && c.FeedToken == "" && c.FeedURL == "" {
+		return fmt.Errorf("私有 feed 需要 feed_token（或在 settings.update.token 填）")
 	}
-	return &c, nil
+	return nil
 }
 
 // feedArch maps DISTRIB_ARCH to the feed directory label, the same
@@ -169,7 +197,14 @@ func newerVersion(a, b string) bool {
 // hostKeys records first-seen SSH host key fingerprints, one
 // "host:port SHA256:..." per line. A later mismatch aborts: the
 // settings (with secrets) must not go to a different machine.
-type hostKeys struct{ path string }
+type hostKeys struct {
+	path string
+	// confirm, when set (web form), is asked before a first-seen
+	// fingerprint is recorded; the SSH password is only sent after
+	// the handshake, so rejecting here means it never leaves the PC.
+	// Nil (CLI) keeps the record-and-print behaviour.
+	confirm func(addr, fingerprint string) bool
+}
 
 func (h *hostKeys) callback(addr string) ssh.HostKeyCallback {
 	return func(_ string, _ net.Addr, key ssh.PublicKey) error {
@@ -202,7 +237,13 @@ func (h *hostKeys) callback(addr string) ssh.HostKeyCallback {
 				return nil
 			}
 		}
-		fmt.Printf("第一次連線，記錄路由器 SSH host key 指紋 %s（%s）\n", fp, h.path)
+		if h.confirm != nil {
+			if !h.confirm(addr, fp) {
+				return fmt.Errorf("未確認路由器 SSH host key 指紋 %s，中止（密碼未送出）", fp)
+			}
+		} else {
+			fmt.Printf("第一次連線，記錄路由器 SSH host key 指紋 %s（%s）\n", fp, h.path)
+		}
 		if err := os.MkdirAll(filepath.Dir(h.path), 0o700); err != nil {
 			return err
 		}
@@ -261,8 +302,25 @@ func (r *sshRemote) upload(path string, data []byte, mode os.FileMode) error {
 	return err
 }
 
-func dial(c *config, password, knownHosts string) (*sshRemote, error) {
+func dial(c *config, password, knownHosts string, confirm func(addr, fingerprint string) bool) (*sshRemote, error) {
 	addr := net.JoinHostPort(c.Router, strconv.Itoa(c.SSHPort))
+	conn, err := net.DialTimeout("tcp", addr, 15*time.Second)
+	if err != nil {
+		return nil, fmt.Errorf("SSH 連線 %s 失敗: %w", addr, err)
+	}
+	// The handshake deadline must not fire while the web user reads
+	// the fingerprint: clear it for the confirmation, then allow
+	// 30s for the rest of the handshake.
+	_ = conn.SetDeadline(time.Now().Add(15 * time.Second))
+	if confirm != nil {
+		ask := confirm
+		confirm = func(a, fp string) bool {
+			_ = conn.SetDeadline(time.Time{})
+			ok := ask(a, fp)
+			_ = conn.SetDeadline(time.Now().Add(30 * time.Second))
+			return ok
+		}
+	}
 	cfg := &ssh.ClientConfig{
 		User: "root",
 		Auth: []ssh.AuthMethod{
@@ -275,14 +333,16 @@ func dial(c *config, password, knownHosts string) (*sshRemote, error) {
 				return answers, nil
 			}),
 		},
-		HostKeyCallback: (&hostKeys{knownHosts}).callback(addr),
+		HostKeyCallback: (&hostKeys{path: knownHosts, confirm: confirm}).callback(addr),
 		Timeout:         15 * time.Second,
 	}
-	client, err := ssh.Dial("tcp", addr, cfg)
+	sshConn, chans, reqs, err := ssh.NewClientConn(conn, addr, cfg)
 	if err != nil {
+		_ = conn.Close()
 		return nil, fmt.Errorf("SSH 連線 %s 失敗: %w", addr, err)
 	}
-	return &sshRemote{client}, nil
+	_ = conn.SetDeadline(time.Time{})
+	return &sshRemote{ssh.NewClient(sshConn, chans, reqs)}, nil
 }
 
 // detect reads what the install needs from the router in one go.
@@ -347,6 +407,16 @@ func detect(r remote) (*routerInfo, error) {
 		return nil, err
 	}
 	return info, nil
+}
+
+// feedSubdir is the feed directory for a router's package manager:
+// scripts/mkfeed.sh names them by package format (apk/, ipk/), not by
+// the opkg command.
+func feedSubdir(pm, arch string) string {
+	if pm == "opkg" {
+		return "ipk/" + arch
+	}
+	return pm + "/" + arch
 }
 
 // restoreScript puts the services back to their pre-install state after
@@ -415,7 +485,9 @@ for f in luci-app-kmvpn-*.apk luci-app-kmvpn_*.ipk; do [ -f "$f" ] && n_luci=$((
 for f in *; do
   [ "$f" = files.txt ] && continue
   case "$f" in km-openwrt.pem|km-openwrt.usign.pub) continue ;;
-    kmvpn-*.apk|luci-app-kmvpn-*.apk|kmvpn_*.ipk|luci-app-kmvpn_*.ipk|Packages|Packages.sig) ;;
+    kmvpn-*.apk|luci-app-kmvpn-*.apk|kmvpn_*.ipk|luci-app-kmvpn_*.ipk) ;;
+    # the feed indexes scripts/mkfeed.sh writes next to the packages
+    packages.adb|Packages|Packages.gz|Packages.sig) ;;
     *) echo "不認識的檔案 $f，拒絕安裝"; exit 1 ;;
   esac
   want=$(awk -v n="$f" '$2 == n { print tolower($1); exit }' files.txt)
@@ -439,7 +511,9 @@ if [ "$pm" = apk ]; then
   mkdir -p keys && cp km-openwrt.pem keys/km-openwrt.pem || rc=1
   if [ $rc = 0 ]; then
     for f in ./kmvpn-*.apk ./luci-app-kmvpn-*.apk; do
-      apk --keys-dir keys verify "$f" >/dev/null || { echo "$f 不是用 km-openwrt 公鑰簽的，拒絕安裝"; rc=1; continue; }
+      # absolute: apk resolves a relative --keys-dir against the root
+      # (/keys), and every package would come out UNTRUSTED
+      apk --keys-dir "$PWD/keys" verify "$f" >/dev/null || { echo "$f 不是用 km-openwrt 公鑰簽的，拒絕安裝"; rc=1; continue; }
       case "$f" in
       ./luci-app-kmvpn-*) check_pkg "$f" luci-app-kmvpn || rc=1 ;;
       *) check_pkg "$f" kmvpn || rc=1 ;;
@@ -514,7 +588,7 @@ func install(r remote, c *config, info *routerInfo, latest string, out io.Writer
 		return err
 	}
 	defer os.RemoveAll(dir)
-	sub := info.pm + "/" + info.arch
+	sub := feedSubdir(info.pm, info.arch)
 	fmt.Fprintf(out, "下載 %s（%s）…\n", latest, sub)
 	if err := fc.Sync(ctx, sub, dir, func(f string, a ...any) {
 		fmt.Fprintf(out, "  "+f+"\n", a...)
@@ -701,7 +775,14 @@ func run(configPath, knownHosts string, out io.Writer) error {
 		}
 		password = string(b)
 	}
-	r, err := dial(c, password, knownHosts)
+	return installConfig(c, password, knownHosts, out, nil)
+}
+
+// installConfig is the install flow shared by the CLI and the web
+// form: dial, detect, download and install unless already current,
+// apply the settings, then report the VPN status.
+func installConfig(c *config, password, knownHosts string, out io.Writer, confirm func(addr, fingerprint string) bool) error {
+	r, err := dial(c, password, knownHosts, confirm)
 	if err != nil {
 		return err
 	}
@@ -759,12 +840,23 @@ func main() {
 	knownHosts := fs.String("known-hosts", filepath.Join(home, ".kmvpn-installer-known-hosts"), "記錄路由器 SSH host key 指紋的檔案")
 	showVersion := fs.Bool("version", false, "顯示版本")
 	fs.Usage = func() {
-		fmt.Fprintf(os.Stderr, "kmvpn-installer %s：從電腦安裝 kmvpn 到 OpenWrt 路由器\n\n用法: kmvpn-installer [-config 檔案] [-known-hosts 檔案]\n\n", version)
+		fmt.Fprintf(os.Stderr, "kmvpn-installer %s：從電腦安裝 kmvpn 到 OpenWrt 路由器\n\n用法: kmvpn-installer [-config 檔案] [-known-hosts 檔案]\n沒給 -config 時開啟本機網頁表單（雙擊執行）；給了 -config 就讀設定檔安裝。\n\n", version)
 		fs.PrintDefaults()
 	}
 	_ = fs.Parse(os.Args[1:])
 	if *showVersion {
 		fmt.Println(version)
+		return
+	}
+	// No -config (a double-click) opens the web form; an explicit
+	// -config is the CLI/batch path and behaves as before.
+	configGiven := false
+	fs.Visit(func(f *flag.Flag) { configGiven = configGiven || f.Name == "config" })
+	if !configGiven && fs.NArg() == 0 {
+		if err := runWeb(*knownHosts, os.Stdout); err != nil {
+			fmt.Fprintf(os.Stderr, "失敗: %v\n", err)
+			os.Exit(1)
+		}
 		return
 	}
 	if err := run(*configPath, *knownHosts, os.Stdout); err != nil {

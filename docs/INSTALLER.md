@@ -1,10 +1,10 @@
 # 電腦端安裝器
 
-`kmvpn-installer` 在 Windows／macOS／Linux 上經 SSH 把 kmvpn 裝到 OpenWrt 路由器並套用設定，適合批次部署或不想開 LuCI 時用。單一執行檔，Release 附各平台版本（`kmvpn-installer-windows-amd64.exe`、`-darwin-arm64`、`-darwin-amd64`、`-linux-amd64`、`-linux-arm64`）。
+`kmvpn-installer` 在 Windows／macOS／Linux 上經 SSH 把 kmvpn 裝到 OpenWrt 路由器並套用設定，適合批次部署或不想開 LuCI 時用。單一執行檔，Release 附各平台版本（`kmvpn-installer-windows-amd64.exe`、`-darwin-arm64`、`-darwin-amd64`、`-linux-amd64`、`-linux-arm64`）。三種用法：雙擊開網頁表單、給 `-config` 讀設定檔、批次逐台跑 `-config`。
 
 ## 設定檔
 
-預設讀目前目錄的 `kmvpn-installer.json`（`-config` 可改）。外層是安裝器自己的資料；`settings` 是 [SETTINGS.md](SETTINGS.md) 的格式（LuCI「備份」tab 匯出的檔案可以直接放進來），原樣交給路由器的 `kmvpn settings import` 驗證套用。
+網頁表單儲存與 CLI 讀取共用目前目錄的 `kmvpn-installer.json`（CLI 用 `-config` 指定）。外層是安裝器自己的資料；`settings` 是 [SETTINGS.md](SETTINGS.md) 的格式（LuCI「備份」tab 匯出的檔案可以直接放進來），原樣交給路由器的 `kmvpn settings import` 驗證套用。
 
 ```json
 {
@@ -47,10 +47,30 @@
 
 ## 執行
 
+### 網頁表單（雙擊）
+
+不給 `-config` 直接執行（雙擊執行檔）會在本機開網頁表單：只綁 `127.0.0.1` 的隨機 port、網址帶隨機 token，自動開瀏覽器（開不了就印出網址自己貼）。填路由器位址、root 密碼、feed token、帳號密碼、線路／模式／四項防護／on-off（預設同 LuCI）後按「安裝」。線路選單開啟時直接抓最新清單（`GetLines` 不需帳號，`Account=0`，同 App 登入前與 `scripts/update-lines.sh`；官方 https 位址，表單不能改），依國家分組：選國家 = 任一線路（`server_id` 0）、選指定伺服器 = 只用那台，語意同 LuCI；抓不到顯示原因並可手動填 `line_id`／`server_id`，頁面顯示進度與成敗；第一次連線的 SSH host key 指紋會顯示在頁面，確認後才送出密碼。裝完按「關閉」結束安裝器。
+
+「儲存設定檔」把表單寫到 `./kmvpn-installer.json`（權限 0600，Windows 盡力；覆蓋既有檔案前會先問）。可選含不含秘密：含秘密的檔案等同鑰匙；不含秘密時秘密欄位省略（`secrets_included: false`），要用 CLI 前需補回。下次開啟表單會自動讀取預填：非秘密欄位直接填好，密碼欄留空並提示「已儲存，留空沿用」——秘密不進頁面原始碼，留空時由安裝器沿用已儲存的值（root 密碼只沿用給同一台路由器、帳號密碼只沿用給同一帳號）。設定檔損壞時頁面顯示錯誤，可重新填寫覆蓋。表單只管理上面列的欄位，覆蓋時檔案裡其他設定（例如進階欄位）不會保留；`feed_url` 例外，會沿用已儲存的值。
+
+### CLI 設定檔
+
 ```bash
-./kmvpn-installer                 # 讀 ./kmvpn-installer.json
+./kmvpn-installer -config kmvpn-installer.json
 ./kmvpn-installer -config 家裡.json
 ```
+
+給了 `-config` 就走 CLI，行為與之前相同：`root_password` 沒寫就執行時輸入（不回顯）。
+
+### 批次
+
+每台路由器一份設定檔，逐台跑（失敗以非零碼結束，可用 shell 判斷）：
+
+```bash
+for f in router-*.json; do ./kmvpn-installer -config "$f" || echo "$f 失敗"; done
+```
+
+### 安裝流程（三種用法共用）
 
 1. SSH 連路由器，偵測 CPU 架構、套件管理員（apk／opkg）、目前版本。
 2. 從 feed 下載對應架構的 `kmvpn` + `luci-app-kmvpn`。已是最新版就跳過，只套用設定（重跑結果一樣）；路由器比 feed 新時警告後降版重裝。
@@ -62,7 +82,7 @@
 
 ## SSH host key
 
-第一次連線把 host key 指紋記在 `~/.kmvpn-installer-known-hosts`（`-known-hosts` 可改），之後不符就中止，因為設定裡有秘密。換了路由器或重刷韌體時，刪掉那一行再跑。
+第一次連線把 host key 指紋記在 `~/.kmvpn-installer-known-hosts`（`-known-hosts` 可改），之後不符就中止，因為設定裡有秘密。網頁表單第一次連線先在頁面顯示指紋、確認後才記錄並送出密碼；CLI 維持記錄後印出指紋。換了路由器或重刷韌體時，刪掉那一行再跑。
 
 ## 限制
 
