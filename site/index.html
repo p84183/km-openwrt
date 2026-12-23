@@ -72,7 +72,7 @@ footer{margin-top:48px;color:var(--muted);font-size:0.9rem;border-top:1px solid 
   </div>
 
   <h2>下載</h2>
-  <p>選你電腦的平台。下載的是單一執行檔，不用安裝；連結指向公開 feed 的最新 stable 版。</p>
+  <p>選你電腦的平台，不用安裝；連結指向公開 feed 的最新 stable 版。Windows 下載後直接雙擊；macOS／Linux 是 zip，先解壓縮。</p>
   <div class="detect" id="detect" aria-live="polite"></div>
   <p id="all-platforms">全部平台：</p>
   <div class="downloads">
@@ -80,26 +80,22 @@ footer{margin-top:48px;color:var(--muted);font-size:0.9rem;border-top:1px solid 
       <span class="os">Windows</span> <span class="arch">64 位元（amd64）</span>
       <span class="file">kmvpn-installer-windows-amd64.exe</span>
     </a>
-    <a class="dl" href="https://raw.githubusercontent.com/p84183/km-openwrt-feed/main/installer/kmvpn-installer-darwin-arm64">
-      <span class="os">macOS</span> <span class="arch">Apple Silicon（arm64）</span>
-      <span class="file">kmvpn-installer-darwin-arm64</span>
+    <a class="dl" href="https://raw.githubusercontent.com/p84183/km-openwrt-feed/main/installer/kmvpn-installer-macos.command.zip">
+      <span class="os">macOS</span> <span class="arch">Apple Silicon／Intel 通用啟動器</span>
+      <span class="file">kmvpn-installer-macos.command.zip</span>
     </a>
-    <a class="dl" href="https://raw.githubusercontent.com/p84183/km-openwrt-feed/main/installer/kmvpn-installer-darwin-amd64">
-      <span class="os">macOS</span> <span class="arch">Intel（amd64）</span>
-      <span class="file">kmvpn-installer-darwin-amd64</span>
-    </a>
-    <a class="dl" href="https://raw.githubusercontent.com/p84183/km-openwrt-feed/main/installer/kmvpn-installer-linux-amd64">
+    <a class="dl" href="https://raw.githubusercontent.com/p84183/km-openwrt-feed/main/installer/kmvpn-installer-linux-amd64.zip">
       <span class="os">Linux</span> <span class="arch">amd64</span>
-      <span class="file">kmvpn-installer-linux-amd64</span>
+      <span class="file">kmvpn-installer-linux-amd64.zip</span>
     </a>
-    <a class="dl" href="https://raw.githubusercontent.com/p84183/km-openwrt-feed/main/installer/kmvpn-installer-linux-arm64">
+    <a class="dl" href="https://raw.githubusercontent.com/p84183/km-openwrt-feed/main/installer/kmvpn-installer-linux-arm64.zip">
       <span class="os">Linux</span> <span class="arch">arm64</span>
-      <span class="file">kmvpn-installer-linux-arm64</span>
+      <span class="file">kmvpn-installer-linux-arm64.zip</span>
     </a>
   </div>
-  <p>macOS／Linux 下載後先加執行權限：<code>chmod +x kmvpn-installer-*</code></p>
+  <p>macOS 解壓後雙擊 <code>kmvpn-installer-macos.command</code>：它會開 Terminal 視窗、自動下載對應 CPU（Apple Silicon／Intel）的安裝器並啟動表單；使用期間不要關掉那個 Terminal 視窗。Linux 解壓後雙擊裡面的執行檔（執行權限已保留，不用再 <code>chmod +x</code>）。</p>
   <p>安裝器沒有 Windows 簽章、也未經 Apple 公證，第一次開啟時系統可能攔截，屬正常現象：
-  macOS 被 Gatekeeper 擋下（「無法驗證開發者」）時，對執行檔按右鍵（或 Control＋點按）
+  macOS 被 Gatekeeper 擋下（「無法驗證開發者」）時，對 .command 啟動器按右鍵（或 Control＋點按）
   選「開啟」再確認一次；若還是被擋，到「系統設定 → 隱私權與安全性」按「仍要開啟」。
   Windows 跳 SmartScreen 時按「其他資訊 → 仍要執行」。
   只對從本站連結下載的檔案這樣放行，來源不明的執行檔不要比照辦理。</p>
@@ -194,10 +190,10 @@ footer{margin-top:48px;color:var(--muted);font-size:0.9rem;border-top:1px solid 
 (function () {
   var FILES = {
     'windows-amd64': ['Windows 64 位元', 'kmvpn-installer-windows-amd64.exe'],
-    'darwin-arm64': ['macOS（Apple Silicon）', 'kmvpn-installer-darwin-arm64'],
-    'darwin-amd64': ['macOS（Intel）', 'kmvpn-installer-darwin-amd64'],
-    'linux-amd64': ['Linux（amd64）', 'kmvpn-installer-linux-amd64'],
-    'linux-arm64': ['Linux（arm64）', 'kmvpn-installer-linux-arm64']
+    'darwin-arm64': ['macOS（Apple Silicon）', 'kmvpn-installer-macos.command.zip'],
+    'darwin-amd64': ['macOS（Intel）', 'kmvpn-installer-macos.command.zip'],
+    'linux-amd64': ['Linux（amd64）', 'kmvpn-installer-linux-amd64.zip'],
+    'linux-arm64': ['Linux（arm64）', 'kmvpn-installer-linux-arm64.zip']
   };
   var BASE = 'https://raw.githubusercontent.com/p84183/km-openwrt-feed/main/installer/';
   var box = document.getElementById('detect');

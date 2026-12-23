@@ -1,7 +1,8 @@
 #!/bin/sh
 # publish-feed.sh channel handling, against a local bare repository:
 # publishing test keeps stable and vice versa, a stable publish puts
-# the five installers in installer/ and a test publish never touches
+# the installers in installer/ (Linux and the macOS .command
+# launcher as zips keeping mode 0755), and a test publish never touches
 # them, the repository stays a single orphan commit, an older version
 # never overwrites a channel, a lease rejection retries, and a bad
 # channel / unsigned feed / stable without all installers is refused.
@@ -11,7 +12,7 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/repo/scripts" "$work/repo/dist/feed/ipk/armv7" "$work/repo/dist/feed/apk/armv7"
-cp "$root/scripts/publish-feed.sh" "$work/repo/scripts/"
+cp "$root/scripts/publish-feed.sh" "$root/scripts/kmvpn-installer-macos.command" "$work/repo/scripts/"
 git init -q --bare -b main "$work/feed.git"
 export FEED_REMOTE="$work/feed.git"
 cd "$work/repo"
@@ -29,16 +30,48 @@ mkfeed() { # version marker (mkfeed.sh rebuilds dist/feed from scratch)
 }
 publish() { CHANNEL=$1 sh scripts/publish-feed.sh >/dev/null; }
 show() { git --git-dir="$work/feed.git" show "main:$1" 2>/dev/null; }
+# installer zips: print the single entry's content, checking its name
+# and that the entry mode is 0755 (the point of zipping at all)
+showzip() { # binary name
+	git --git-dir="$work/feed.git" show "main:installer/$1.zip" |
+	python3 -c 'import io, sys, zipfile
+z = zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read()))
+(name,) = z.namelist()
+assert name == sys.argv[1], name
+info = z.getinfo(name)
+assert info.create_system == 3, info.create_system
+mode = info.external_attr >> 16
+assert mode == 0o100755, oct(mode)
+sys.stdout.write(z.read(name).decode())' "$1"
+}
 fail() { echo "FAIL $1"; exit 1; }
 
 # first publish ever: stable into an empty repository
 mkfeed 0.3.9 stable1
 publish stable
 [ "$(show VERSION)" = 0.3.9 ] || fail "stable VERSION"
-for f in $installers; do
+for f in kmvpn-installer-windows-amd64.exe kmvpn-installer-darwin-arm64 \
+	kmvpn-installer-darwin-amd64; do
 	[ "$(show "installer/$f")" = stable1 ] || fail "installer/$f not published"
 done
+for f in kmvpn-installer-linux-amd64 kmvpn-installer-linux-arm64; do
+	[ "$(showzip "$f")" = stable1 ] || fail "installer/$f.zip not published"
+done
+showzip kmvpn-installer-macos.command | grep -q 'uname -m' ||
+	fail "macOS launcher not published as zip"
+[ "$(git --git-dir="$work/feed.git" ls-tree --name-only main installer/ | sort)" = "installer/kmvpn-installer-darwin-amd64
+installer/kmvpn-installer-darwin-arm64
+installer/kmvpn-installer-linux-amd64.zip
+installer/kmvpn-installer-linux-arm64.zip
+installer/kmvpn-installer-macos.command.zip
+installer/kmvpn-installer-windows-amd64.exe" ] ||
+	fail "installer/ file list is not exactly the six expected files"
 show test/VERSION >/dev/null && fail "test channel appeared" || true
+for f in kmvpn-installer-linux-amd64 kmvpn-installer-linux-arm64 \
+	kmvpn-installer-macos.command; do
+	show "installer/$f" >/dev/null &&
+		fail "bare installer/$f published alongside the zip" || true
+done
 echo "ok   first stable publish"
 
 # test publish keeps stable
@@ -48,7 +81,7 @@ publish test
 [ "$(show test/VERSION)" = 0.3.9-5-gabc1234 ] || fail "test VERSION"
 [ "$(show test/kmvpn-0.3.9-5-gabc1234.txt)" = test1 ] || fail "test files"
 [ "$(show kmvpn-0.3.9.txt)" = stable1 ] || fail "stable files lost"
-[ "$(show installer/kmvpn-installer-linux-amd64)" = stable1 ] ||
+[ "$(showzip kmvpn-installer-linux-amd64)" = stable1 ] ||
 	fail "test publish overwrote the stable installer"
 echo "ok   test publish keeps stable"
 
@@ -86,7 +119,7 @@ echo "ok   older publish refused, same version republishes"
 # push, so the first push is rejected; the retry must keep the
 # winner's stable and still land our test
 mkdir -p "$work/race/scripts" "$work/race/dist/feed/ipk/armv7" "$work/race/dist/feed/apk/armv7" "$work/bin"
-cp "$root/scripts/publish-feed.sh" "$work/race/scripts/"
+cp "$root/scripts/publish-feed.sh" "$root/scripts/kmvpn-installer-macos.command" "$work/race/scripts/"
 echo 0.4.1 > "$work/race/dist/feed/VERSION"
 echo stable3 > "$work/race/dist/feed/ipk/armv7/Packages.sig"
 echo stable3 > "$work/race/dist/feed/apk/armv7/packages.adb"
@@ -127,7 +160,7 @@ rm dist/kmvpn-installer-linux-arm64
 CHANNEL=stable sh scripts/publish-feed.sh 2>/dev/null &&
 	fail "stable without all installers published" || true
 [ "$(show VERSION)" = 0.4.1 ] || fail "refused stable still published"
-[ "$(show installer/kmvpn-installer-linux-arm64)" = stable3 ] ||
+[ "$(showzip kmvpn-installer-linux-arm64)" = stable3 ] ||
 	fail "refused stable dropped an installer"
 echo "ok   stable without all five installers refused"
 

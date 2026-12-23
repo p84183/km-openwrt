@@ -2,9 +2,14 @@
 # Push dist/feed/ (made by scripts/mkfeed.sh) to one channel of the feed
 # repository: CHANNEL=stable (default) is the repository root, tag
 # builds; CHANNEL=test is the test/ subdirectory, main builds (see
-# docs/FEED.md). A stable publish also puts the five PC installers
-# from dist/ in installer/ at the root, where the download page
-# links them; a test publish carries installer/ over untouched, so
+# docs/FEED.md). A stable publish also puts the PC installers from
+# dist/ in installer/ at the root, where the download page links
+# them: Windows as the bare .exe, Linux as .zip files (a bare
+# extensionless binary loses its execute bit on download), macOS
+# as a .command launcher in a .zip (the launcher needs +x to be
+# double-clickable, which only the zip preserves; it downloads the
+# darwin binary for the Mac's CPU, kept bare beside it for curl,
+# chmod +x'es it and starts it); a test publish carries installer/ over untouched, so
 # the page always gets the latest stable installer. The other
 # channel is carried over from the current feed, and the push is a
 # single orphan commit that replaces everything, so the repository
@@ -42,9 +47,12 @@ installers="kmvpn-installer-windows-amd64.exe kmvpn-installer-darwin-arm64
 kmvpn-installer-darwin-amd64 kmvpn-installer-linux-amd64
 kmvpn-installer-linux-arm64"
 if [ "$channel" = stable ]; then
+	command -v python3 >/dev/null || { echo "::error::python3 missing: cannot zip the Linux installers and macOS launcher"; exit 1; }
 	for f in $installers; do
 		[ -s "dist/$f" ] || { echo "::error::dist/$f missing or empty: refusing to publish stable without all five installers"; exit 1; }
 	done
+	[ -s scripts/kmvpn-installer-macos.command ] ||
+		{ echo "::error::scripts/kmvpn-installer-macos.command missing: refusing to publish stable without the macOS launcher"; exit 1; }
 fi
 # apk signing is gated by the CI job, which refuses to build without
 # APK_SIGN_KEY; the pinned public key is always in the feed, so its
@@ -115,7 +123,23 @@ while :; do
 	else
 		cp -a "$feed"/. "$tmp/tree/"
 		mkdir -p "$tmp/tree/installer"
-		for f in $installers; do cp -a "dist/$f" "$tmp/tree/installer/"; done
+		cp -a dist/kmvpn-installer-windows-amd64.exe \
+			dist/kmvpn-installer-darwin-arm64 dist/kmvpn-installer-darwin-amd64 \
+			"$tmp/tree/installer/"
+		python3 - "$tmp/tree/installer" dist/kmvpn-installer-linux-amd64 \
+			dist/kmvpn-installer-linux-arm64 scripts/kmvpn-installer-macos.command <<'PYEOF'
+import os, sys, zipfile
+dest, paths = sys.argv[1], sys.argv[2:]
+for path in paths:
+    name = os.path.basename(path)
+    info = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
+    info.create_system = 3  # unix, so external_attr carries the mode
+    info.external_attr = 0o100755 << 16  # regular file, 0755
+    info.compress_type = zipfile.ZIP_DEFLATED
+    with open(path, "rb") as fh, \
+            zipfile.ZipFile(os.path.join(dest, name + ".zip"), "w") as z:
+        z.writestr(info, fh.read())
+PYEOF
 		# keep the test channel, if one was ever published
 		if [ -n "$head" ] && [ -d "$tmp/old/test" ]; then
 			cp -a "$tmp/old/test" "$tmp/tree/test"
@@ -129,7 +153,8 @@ channel (tag builds$( [ -f "$tmp/tree/VERSION" ] && echo ", $(cat "$tmp/tree/VER
 test/ is the test channel (main builds$( [ -f "$tmp/tree/test/VERSION" ] && echo ", $(cat "$tmp/tree/test/VERSION")" )).
 Every publish replaces its channel and keeps the other; the repository
 holds only the latest of each. installer/ holds the PC installers of
-the latest stable, linked by the download page. Do not edit by hand.
+the latest stable (macOS via a .command launcher), linked by the
+download page. Do not edit by hand.
 Routers use it through \`kmvpn-upgrade\` (see docs/FEED.md in km-openwrt).
 EOF
 	git -C "$tmp/tree" init -q -b main
