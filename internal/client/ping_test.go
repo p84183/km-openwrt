@@ -2,6 +2,7 @@ package client
 
 import (
 	"net"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -155,5 +156,34 @@ func TestPingLinesTotalCap(t *testing.T) {
 		if got[id] != -1 {
 			t.Errorf("%s measured past the total cap: %v", id, got)
 		}
+	}
+}
+
+// A feeder blocked on slots wakes at the budget and spawns nothing
+// past it: with every slot busy past the budget, the rest stay -1 and
+// no second wave is measured.
+func TestPingLinesBudgetFeeder(t *testing.T) {
+	oldTimeout, oldBudget := pingTimeout, pingBudget
+	defer func() { pingTimeout, pingBudget = oldTimeout, oldBudget }()
+	pingTimeout, pingBudget = 250*time.Millisecond, 50*time.Millisecond
+	u, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)}) // silent
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer u.Close()
+	port := u.LocalAddr().(*net.UDPAddr).Port
+	var servers []api.Server
+	for i := 1; i <= pingAtOnce+8; i++ {
+		servers = append(servers, api.Server{LineServerID: i, ServerIP: "127.0.0.1", UDPPort: port, TCPPort: port})
+	}
+	start := time.Now()
+	got := pingLines(nil, []api.Line{{LineID: 1, Servers: servers}})
+	// one wave of silent servers: two UDP tries (2*250ms) then a
+	// refused TCP connect; a second wave would double it
+	if d := time.Since(start); d > 800*time.Millisecond {
+		t.Errorf("pingLines took %s, a wave past the budget was measured", d)
+	}
+	if got["s"+strconv.Itoa(pingAtOnce+1)] != -1 {
+		t.Errorf("server past the budget measured: %v", got)
 	}
 }

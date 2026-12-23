@@ -51,31 +51,43 @@ type Proxy struct {
 	conn    *net.UDPConn
 	sem     chan struct{} // maxInFlight tokens, made in Start
 
-	logMu       sync.Mutex
-	lastLog     string
-	lastLogKind string
-	lastLogAt   time.Time
-	logSkip     int
+	logMu sync.Mutex
+	logs  map[string]*logState // per failure kind, see logf
+}
+
+type logState struct {
+	msg  string
+	at   time.Time
+	skip int
 }
 
 // logf is log.Printf with repeats of the same failure kind suppressed
-// for logEvery (the count is reported with the next one that gets
-// through). The kind, not the message: the message carries the queried
-// name, so per-message dedup would let a stream of different names
-// flood the log one line per query.
+// for logEvery (the count is reported with the next one of that kind
+// that gets through). Per kind, not per message and not just the last
+// kind: the message carries the queried name, so per-message dedup
+// would let a stream of different names flood the log, and A/AAAA
+// queries failing in alternation (vpn+foreign / vpn) would each look
+// like a new kind to a single last-kind slot.
 func (p *Proxy) logf(kind, format string, a ...any) {
 	msg := fmt.Sprintf(format, a...)
 	p.logMu.Lock()
 	defer p.logMu.Unlock()
-	if kind == p.lastLogKind && time.Since(p.lastLogAt) < logEvery {
-		p.logSkip++
+	if p.logs == nil {
+		p.logs = map[string]*logState{}
+	}
+	s := p.logs[kind]
+	if s == nil {
+		s = &logState{}
+		p.logs[kind] = s
+	}
+	if time.Since(s.at) < logEvery {
+		s.skip++
 		return
 	}
-	if p.logSkip > 0 {
-		log.Printf("%s (repeated %d times)", p.lastLog, p.logSkip)
-		p.logSkip = 0
+	if s.skip > 0 {
+		log.Printf("%s (repeated %d times)", s.msg, s.skip)
 	}
-	p.lastLog, p.lastLogKind, p.lastLogAt = msg, kind, time.Now()
+	s.msg, s.at, s.skip = msg, time.Now(), 0
 	log.Print(msg)
 }
 

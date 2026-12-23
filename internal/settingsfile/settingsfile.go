@@ -15,6 +15,7 @@ import (
 	"unicode"
 
 	"github.com/p84183/km-openwrt/internal/httpx"
+	"github.com/p84183/km-openwrt/internal/netcfg"
 )
 
 const (
@@ -257,7 +258,7 @@ func (f *File) Validate() error {
 		// loopback or the router's own address would ask dnsmasq,
 		// which asks kmvpn's forwarder, which asks dnsmasq again: a
 		// recursion, not a resolver
-		if ip.IsLoopback() || ip.IsUnspecified() || isLocalAddr(ip) {
+		if ip.IsLoopback() || ip.IsUnspecified() || netcfg.IsLocalAddr(ip) {
 			return fmt.Errorf("vpn.foreign_dns 不能是本機位址（會和 dnsmasq 互相遞迴查詢）")
 		}
 	}
@@ -342,21 +343,4 @@ func (f *File) Marshal() ([]byte, error) {
 		return nil, err
 	}
 	return append(b, '\n'), nil
-}
-
-// isLocalAddr reports whether ip is one of this machine's own addresses
-// (the router's LAN address, say): asking it for DNS is asking dnsmasq,
-// the same recursion as loopback. A private address that is not ours
-// (a Pi-hole on the LAN) stays allowed.
-func isLocalAddr(ip net.IP) bool {
-	addrs, err := net.InterfaceAddrs()
-	if err != nil {
-		return false
-	}
-	for _, a := range addrs {
-		if n, ok := a.(*net.IPNet); ok && n.IP.Equal(ip) {
-			return true
-		}
-	}
-	return false
 }

@@ -13,6 +13,7 @@ import (
 
 	"github.com/p84183/km-openwrt/internal/api"
 	"github.com/p84183/km-openwrt/internal/cnip"
+	"github.com/p84183/km-openwrt/internal/dnsproxy"
 	"github.com/p84183/km-openwrt/internal/netcfg"
 )
 
@@ -470,5 +471,50 @@ func TestRunExternalKillsGroup(t *testing.T) {
 	time.Sleep(1500 * time.Millisecond)
 	if _, err := os.Stat(marker); err == nil {
 		t.Fatal("child ignoring SIGTERM survived the timeout")
+	}
+}
+
+// The removal budget is extended only once shutdownGuard holds the
+// flock and guardMu: extending it in Run would re-arm in-flight work
+// the join gave up on, still holding those locks, and the removal
+// itself would run out of budget. keep does not extend it at all.
+func TestShutdownBudgetExtendedAfterLocks(t *testing.T) {
+	dir, nftLog := statefulNft(t)
+	hook, _ := hookScript(t, dir)
+	c := testClient()
+	c.cfg.StateDir, c.cfg.Hook = dir, hook
+	c.status = newStatusWriter(dir)
+	c.dns.Store(&dnsproxy.Proxy{})
+	c.takeOver()
+	defer clearExtDeadline()
+	c.beginShutdown()
+	// join phase already over, removal phase still has time
+	start := time.Now().Add(-shutdownJoinBudget - time.Second)
+	c.shutdownStart.Store(start.UnixNano())
+	joinDeadline := start.Add(shutdownJoinBudget)
+	setExtDeadline(joinDeadline)
+
+	c.shutdownGuard(true) // keep: no extension
+	if got := extDeadline.Load(); got != joinDeadline.UnixNano() {
+		t.Fatalf("keep extended the budget to %v", time.Unix(0, got))
+	}
+	// abandoned in-flight work still holds guardMu
+	c.guardMu.Lock()
+	done := make(chan error, 1)
+	go func() { done <- c.shutdownGuard(false) }()
+	time.Sleep(150 * time.Millisecond)
+	if got := extDeadline.Load(); got != joinDeadline.UnixNano() {
+		c.guardMu.Unlock()
+		t.Fatalf("budget extended to %v while guardMu was still held by in-flight work", time.Unix(0, got))
+	}
+	c.guardMu.Unlock()
+	if err := <-done; err != nil {
+		t.Fatalf("shutdownGuard: %v", err)
+	}
+	if got := time.Unix(0, extDeadline.Load()); !got.Equal(start.Add(shutdownBudget)) {
+		t.Fatalf("removal deadline %v, want %v", got, start.Add(shutdownBudget))
+	}
+	if chunks := nftChunks(readFile(t, nftLog)); len(chunks) == 0 || !isGuardRemove(chunks[len(chunks)-1]) {
+		t.Fatalf("guard not removed with the removal budget: %q", chunks)
 	}
 }

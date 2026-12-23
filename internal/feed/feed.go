@@ -241,15 +241,16 @@ func (c *Client) Sync(ctx context.Context, sub, dir string, logf func(string, ..
 	for _, e := range list {
 		keep[e.name] = true
 	}
-	// unlisted files go even on failure; listed ones stay for the retry
-	defer func() {
-		old, _ := os.ReadDir(dir)
+	// unlisted files go first, even if the sync then fails (listed
+	// ones stay for the retry): counting a stale package toward the
+	// total would fail this sync and only succeed on the next one
+	if old, err := os.ReadDir(dir); err == nil {
 		for _, f := range old {
 			if !keep[f.Name()] {
 				os.RemoveAll(filepath.Join(dir, f.Name()))
 			}
 		}
-	}()
+	}
 	// files.txt itself lands in dir too: the PC installer uploads the
 	// whole directory and the router-side script re-checks every file
 	// against it there (it was missing, so that check could never pass)

@@ -748,20 +748,23 @@ func (c *Client) RestoreFirewall() {
 func (c *Client) fwWatch(ctx context.Context) {
 	t := time.NewTicker(fwWatchEvery)
 	defer t.Stop()
-	for tick := 1; ; tick++ {
-		why := "check"
+	tick := 0
+	for {
+		why, minute := "check", false
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
+			tick++ // kicks do not advance the minute retry alignment
+			minute = tick%guardRetryTicks == 0
 		case <-c.fwKick:
 			why = "firewall reloaded"
 		}
 		if ctx.Err() != nil || c.stopped.Load() {
 			return
 		}
-		c.fwTick(why, tick%guardRetryTicks == 0 || why != "check")
-		if tick%guardRetryTicks == 0 {
+		c.fwTick(why, minute || why != "check")
+		if minute {
 			// a pending mainland-route change retries on its minute
 			// tick, outside fwTick's flock section: it takes cnMu ->
 			// guardMu (setCNRouteErr) and installs no guard/DNS, so

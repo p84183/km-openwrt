@@ -236,7 +236,10 @@ func TestSyncTotalCapAndFailureCleanup(t *testing.T) {
 	srv := server(t, files)
 	c := &Client{URL: srv.URL + "/base/", Token: "secret", HTTP: srv.Client()}
 	dir := t.TempDir()
-	os.WriteFile(filepath.Join(dir, "stale.apk"), []byte("x"), 0o644)
+	// a stale unlisted file bigger than the headroom must not eat the
+	// budget: it is removed before the total is counted, so the first
+	// sync already gets as far as a.apk
+	os.WriteFile(filepath.Join(dir, "stale.apk"), []byte(strings.Repeat("x", 100)), 0o644)
 	// a.apk (20) fits next to files.txt, b.apk would pass the total:
 	// refused from Content-Length before a byte is written
 	err := c.Sync(context.Background(), "apk/x", dir, func(string, ...any) {})

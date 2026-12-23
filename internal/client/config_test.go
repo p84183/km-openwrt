@@ -3,6 +3,8 @@ package client
 import (
 	"net"
 	"testing"
+
+	"github.com/p84183/km-openwrt/internal/netcfg"
 )
 
 func TestValidateHTTPSURLs(t *testing.T) {
@@ -64,10 +66,10 @@ func TestIsLocalAddr(t *testing.T) {
 	if own == nil {
 		t.Skip("no non-loopback IPv4 address")
 	}
-	if !isLocalAddr(own) {
+	if !netcfg.IsLocalAddr(own) {
 		t.Errorf("own address %s not recognised", own)
 	}
-	if isLocalAddr(net.IPv4(192, 0, 2, 53)) {
+	if netcfg.IsLocalAddr(net.IPv4(192, 0, 2, 53)) {
 		t.Error("TEST-NET address reported as local")
 	}
 	c := &Config{Account: 1, Token: "t", ForeignDNS: own.String()}

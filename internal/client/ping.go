@@ -77,19 +77,36 @@ func pingLines(bind control, lines []api.Line) map[string]int {
 	}
 	slots := make(chan struct{}, pingAtOnce)
 	deadline := time.Now().Add(pingBudget)
+	timer := time.NewTimer(pingBudget)
+	defer timer.Stop()
 	measured := 0
+	stopping := func() {
+		log.Printf("ping: stopping at %d servers (cap %d, budget %s), the rest stay unmeasured", measured, pingMaxTotal, pingBudget)
+	}
 feed:
 	for _, l := range lines {
 		id := strconv.Itoa(l.LineID)
 		for _, s := range l.Servers {
 			if measured >= pingMaxTotal || time.Now().After(deadline) {
-				log.Printf("ping: stopping at %d servers (cap %d, budget %s), the rest stay unmeasured", measured, pingMaxTotal, pingBudget)
+				stopping()
+				break feed
+			}
+			// the slot first, then the goroutine: a huge server list
+			// must not spawn a goroutine per server just to wait.
+			// The timer wakes a feeder blocked on slots at the
+			// budget, so it does not spawn one more past it.
+			select {
+			case slots <- struct{}{}:
+			case <-timer.C:
+				stopping()
+				break feed
+			}
+			if time.Now().After(deadline) { // slot and timer both ready
+				<-slots
+				stopping()
 				break feed
 			}
 			measured++
-			// the slot first, then the goroutine: a huge server list
-			// must not spawn a goroutine per server just to wait
-			slots <- struct{}{}
 			wg.Add(1)
 			go func() {
 				defer wg.Done()

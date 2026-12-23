@@ -305,9 +305,8 @@ func (c *Client) Run(ctx context.Context) (err error) {
 	if !c.waitBg(max(joinLeft, 0)) { // fwWatch / list updater / status
 		log.Printf("background work did not stop within the shutdown budget; removing the guard anyway")
 	}
-	// removal phase: the rest of the budget, for the unpin hook and the
-	// guard commands in shutdownGuard's flock section
-	setExtDeadline(time.Unix(0, c.shutdownStart.Load()).Add(shutdownBudget))
+	// removal phase: shutdownGuard extends the budget once it holds
+	// the flock and guardMu (see there)
 	shutdownErr := c.shutdownGuard(err != nil)
 	if p := c.dns.Load(); p != nil { // switchMode may start or stop it
 		p.Close()
@@ -553,6 +552,15 @@ func (c *Client) shutdownGuard(keep bool) error {
 	}
 	c.guardMu.Lock()
 	defer c.guardMu.Unlock()
+	// Only now extend the budget to the removal phase: extending it
+	// before the flock/guardMu would re-arm the in-flight work the
+	// join just gave up on (a fwTick/switchMode still in its command
+	// sequence would run on to the full budget holding the flock,
+	// and this removal would be the one to run out). Work still
+	// holding either lock keeps the join deadline and finishes fast.
+	if start := c.shutdownStart.Load(); start != 0 {
+		setExtDeadline(time.Unix(0, start).Add(shutdownBudget))
+	}
 	var errs []error
 	if lockErr != nil {
 		errs = append(errs, lockErr) // removed without the lock: say so

@@ -212,15 +212,23 @@ func TestInFlightCapAndLogDedup(t *testing.T) {
 	var out bytes.Buffer
 	log.SetOutput(&out)
 	defer log.SetOutput(os.Stderr)
-	// dedup is by failure kind, not message: different names with the
-	// same failure must not each get a line
-	p.logf("vpn", "dns example.com.: vpn: timeout")
-	p.logf("vpn", "dns other.example.: vpn: timeout")
-	p.logf("vpn", "dns third.example.: vpn: timeout")
-	if n := strings.Count(out.String(), "timeout"); n != 1 {
-		t.Errorf("same failure kind logged %d times:\n%s", n, out.String())
+	// dedup is per failure kind, not per message and not just the
+	// last kind: different names with the same failure must not each
+	// get a line, and A/AAAA failures alternating between kinds
+	// (vpn+foreign / vpn) must not either
+	for i := 0; i < 3; i++ {
+		p.logf("vpn", "dns example.com.: vpn: timeout")
+		p.logf("vpn+foreign", "dns other.example.: vpn: refused, foreign: refused")
 	}
-	p.logf("vpn+foreign", "dns other.example.: vpn: refused, foreign: refused")
+	if n := strings.Count(out.String(), "timeout"); n != 1 {
+		t.Errorf("vpn kind logged %d times:\n%s", n, out.String())
+	}
+	if n := strings.Count(out.String(), "foreign: refused"); n != 1 {
+		t.Errorf("vpn+foreign kind logged %d times:\n%s", n, out.String())
+	}
+	// the suppressed count is reported with the next line of that kind
+	p.logs["vpn"].at = time.Now().Add(-2 * logEvery)
+	p.logf("vpn", "dns example.com.: vpn: timeout")
 	if !strings.Contains(out.String(), "repeated 2 times") {
 		t.Errorf("suppressed count not reported:\n%s", out.String())
 	}
