@@ -102,7 +102,7 @@ logread -e kmvpn
 
 ```
 cmd/kmvpn/               主程式
-cmd/kmvpn-installer/     電腦端安裝器（Windows/macOS/Linux，SSH 安裝到路由器）
+cmd/kmvpn-installer/     電腦端安裝器（Windows/macOS/Linux，雙擊網頁表單或 -config，SSH 安裝到路由器）
 internal/proto/          封包格式
 internal/api/            HTTP API 與網域備援
 internal/tunnel/         UDP / TCP 傳輸

@@ -1,0 +1,456 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+func formValues() url.Values {
+	return url.Values{
+		"router": {"192.168.1.1"}, "ssh_port": {"22"},
+		"root_password": {"rootpw"}, "feed_token": {"feedtok"},
+		"account": {"12345"}, "password": {"acctpw"},
+		"line_id": {"7"}, "mode": {"smart"}, "enabled": {"on"},
+		"kill_switch": {"on"}, "block_ipv6": {"on"}, "ntp_direct": {"on"},
+	}
+}
+
+func TestFormConfig(t *testing.T) {
+	c, err := formConfig(formValues(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Router != "192.168.1.1" || c.SSHPort != 22 || c.RootPassword != "rootpw" || c.FeedToken != "feedtok" {
+		t.Fatalf("config: %+v", c)
+	}
+	f := parseSettings(c.Settings)
+	if !f.Enabled || f.Account != "12345" || f.Password != "acctpw" || f.LineID != 7 || f.Mode != "smart" ||
+		!f.KillSwitch || f.DNSRedirect || !f.BlockIPv6 || !f.NTPDirect {
+		t.Fatalf("settings: %+v", f)
+	}
+	var doc struct {
+		Format          string `json:"format"`
+		Version         int    `json:"version"`
+		SecretsIncluded bool   `json:"secrets_included"`
+		Settings        struct {
+			Update struct {
+				Token string `json:"token"`
+			} `json:"update"`
+		} `json:"settings"`
+	}
+	if err := json.Unmarshal(c.Settings, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if doc.Format != "kmvpn-settings" || doc.Version != 1 || !doc.SecretsIncluded || doc.Settings.Update.Token != "feedtok" {
+		t.Fatalf("settings doc: %+v", doc)
+	}
+	for name, mutate := range map[string]func(url.Values){
+		"bad port":        func(v url.Values) { v.Set("ssh_port", "x") },
+		"port range":      func(v url.Values) { v.Set("ssh_port", "70000") },
+		"bad line":        func(v url.Values) { v.Set("line_id", "-1") },
+		"bad mode":        func(v url.Values) { v.Set("mode", "bogus") },
+		"no root":         func(v url.Values) { v.Set("root_password", "") },
+		"no feed token":   func(v url.Values) { v.Set("feed_token", "") },
+		"enabled no acct": func(v url.Values) { v.Set("account", "") },
+		"enabled no pw":   func(v url.Values) { v.Set("password", "") },
+		"no router":       func(v url.Values) { v.Set("router", "") },
+	} {
+		v := formValues()
+		mutate(v)
+		if _, err := formConfig(v, nil); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	// Disabled VPN needs no account.
+	v := formValues()
+	v.Del("enabled")
+	v.Set("account", "")
+	v.Set("password", "")
+	if _, err := formConfig(v, nil); err != nil {
+		t.Errorf("disabled without account: %v", err)
+	}
+}
+
+func TestFormConfigSecretReuse(t *testing.T) {
+	saved, err := formConfig(formValues(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	blank := formValues()
+	blank.Set("root_password", "")
+	blank.Set("feed_token", "")
+	blank.Set("password", "")
+	c, err := formConfig(blank, saved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.RootPassword != "rootpw" || c.FeedToken != "feedtok" || parseSettings(c.Settings).Password != "acctpw" {
+		t.Fatalf("reuse: %+v", c)
+	}
+	// A different router or account must not inherit the old secret.
+	other := formValues()
+	other.Set("router", "192.168.2.1")
+	other.Set("root_password", "")
+	if _, err := formConfig(other, saved); err == nil {
+		t.Error("root password reused for another router")
+	}
+	other = formValues()
+	other.Set("account", "99999")
+	other.Set("password", "")
+	if _, err := formConfig(other, saved); err == nil {
+		t.Error("account password reused for another account")
+	}
+}
+
+func TestConfigBytesSecrets(t *testing.T) {
+	c, err := formConfig(formValues(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	with, err := configBytes(c, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, secret := range []string{"rootpw", "acctpw", "feedtok"} {
+		if !strings.Contains(string(with), secret) {
+			t.Errorf("with-secrets file missing %s", secret)
+		}
+	}
+	// The saved file is a CLI config: loadConfig accepts it.
+	path := writeConfig(t, string(with))
+	loaded, err := loadConfig(path)
+	if err != nil {
+		t.Fatalf("saved config does not load: %v", err)
+	}
+	if loaded.FeedToken != "feedtok" || loaded.RootPassword != "rootpw" {
+		t.Fatalf("loaded: %+v", loaded)
+	}
+	without, err := configBytes(c, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, secret := range []string{"rootpw", "acctpw", "feedtok"} {
+		if strings.Contains(string(without), secret) {
+			t.Errorf("without-secrets file contains %s", secret)
+		}
+	}
+	if !strings.Contains(string(without), `"secrets_included": false`) {
+		t.Errorf("without-secrets file: %s", without)
+	}
+}
+
+func TestSaveConfigPerms(t *testing.T) {
+	c, err := formConfig(formValues(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "kmvpn-installer.json")
+	if err := os.WriteFile(path, []byte("old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveConfig(path, c, true); err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS != "windows" {
+		st, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st.Mode().Perm() != 0o600 {
+			t.Fatalf("mode %o, want 600", st.Mode().Perm())
+		}
+	}
+	if _, err := loadConfig(path); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func stubInstall(c *config, password, knownHosts string, out io.Writer, confirm func(string, string) bool) error {
+	fmt.Fprintln(out, "stub install")
+	if confirm != nil && !confirm("192.168.1.1:22", "SHA256:stubfingerprint") {
+		return fmt.Errorf("rejected")
+	}
+	fmt.Fprintln(out, "VPN 已連線")
+	return nil
+}
+
+func newTestWeb(t *testing.T, configPath string) (*webServer, *httptest.Server) {
+	t.Helper()
+	w, err := newWebServer(filepath.Join(t.TempDir(), "known-hosts"), configPath, stubInstall)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(w.handler())
+	t.Cleanup(srv.Close)
+	return w, srv
+}
+
+func postForm(t *testing.T, url string, v url.Values) (int, map[string]any) {
+	t.Helper()
+	resp, err := http.PostForm(url, v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var body map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&body)
+	return resp.StatusCode, body
+}
+
+func TestWebTokenAndHostGuards(t *testing.T) {
+	w, srv := newTestWeb(t, filepath.Join(t.TempDir(), "kmvpn-installer.json"))
+	for _, path := range []string{"/", "/wrongtoken/", "/" + w.token + "x/"} {
+		resp, err := http.Get(srv.URL + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusNotFound {
+			t.Errorf("GET %s: %d, want 404", path, resp.StatusCode)
+		}
+	}
+	req, _ := http.NewRequest("GET", srv.URL+"/"+w.token+"/", nil)
+	req.Host = "evil.example.com"
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Errorf("foreign Host: %d, want 403", resp.StatusCode)
+	}
+	// Cross-site POST (Origin mismatch) is refused even with the token.
+	req, _ = http.NewRequest("POST", srv.URL+"/"+w.token+"/install", strings.NewReader(formValues().Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Origin", "http://evil.example.com")
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Errorf("cross-origin POST: %d, want 403", resp.StatusCode)
+	}
+}
+
+func TestWebInstallFlowAndHostKey(t *testing.T) {
+	w, srv := newTestWeb(t, filepath.Join(t.TempDir(), "kmvpn-installer.json"))
+	base := srv.URL + "/" + w.token + "/"
+	if code, _ := postForm(t, base+"install", formValues()); code != http.StatusAccepted {
+		t.Fatalf("install: %d", code)
+	}
+	// Wait for the host-key confirmation to be pending, then confirm.
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		resp, err := http.Get(base + "status")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var st map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&st)
+		resp.Body.Close()
+		if hk, ok := st["host_key"].(map[string]any); ok {
+			if hk["fingerprint"] != "SHA256:stubfingerprint" {
+				t.Fatalf("host_key: %v", hk)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("host key never pending: %v", st)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if code, _ := postForm(t, base+"hostkey", url.Values{"confirm": {"1"}}); code != http.StatusOK {
+		t.Fatalf("hostkey confirm: %d", code)
+	}
+	deadline = time.Now().Add(5 * time.Second)
+	for {
+		resp, _ := http.Get(base + "status")
+		var st map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&st)
+		resp.Body.Close()
+		if st["done"] == true {
+			if st["success"] != true {
+				t.Fatalf("status: %v", st)
+			}
+			log := fmt.Sprint(st["log"])
+			if !strings.Contains(log, "SHA256:stubfingerprint") || !strings.Contains(log, "VPN 已連線") {
+				t.Fatalf("log: %s", log)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("install never done: %v", st)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	// Validation errors come back as JSON, not a crash.
+	bad := formValues()
+	bad.Set("mode", "bogus")
+	if code, body := postForm(t, base+"install", bad); code != http.StatusBadRequest || body["error"] == nil {
+		t.Fatalf("bad form: %d %v", code, body)
+	}
+}
+
+func TestWebPrefillSaveOverwriteAndCorrupt(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "kmvpn-installer.json")
+	c, err := formConfig(formValues(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := saveConfig(path, c, true); err != nil {
+		t.Fatal(err)
+	}
+	w, srv := newTestWeb(t, path)
+	base := srv.URL + "/" + w.token + "/"
+
+	// The page itself never contains the saved secrets.
+	resp, err := http.Get(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	// Prefill returns non-secrets and flags only.
+	resp, err = http.Get(base + "prefill")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	for _, secret := range []string{"rootpw", "acctpw", "feedtok"} {
+		if strings.Contains(string(page), secret) || strings.Contains(string(raw), secret) {
+			t.Errorf("secret %s leaked to the page/prefill", secret)
+		}
+	}
+	var pre map[string]any
+	if err := json.Unmarshal(raw, &pre); err != nil {
+		t.Fatal(err)
+	}
+	if pre["router"] != "192.168.1.1" || pre["account"] != "12345" || pre["mode"] != "smart" ||
+		pre["has_root_password"] != true || pre["has_password"] != true || pre["has_feed_token"] != true ||
+		pre["config_exists"] != true {
+		t.Fatalf("prefill: %v", pre)
+	}
+
+	// Saving over the existing file needs explicit overwrite.
+	v := formValues()
+	v.Set("secrets", "1")
+	if code, body := postForm(t, base+"save", v); code != http.StatusConflict || body["exists"] != true {
+		t.Fatalf("save without overwrite: %d %v", code, body)
+	}
+	v.Set("overwrite", "1")
+	if code, _ := postForm(t, base+"save", v); code != http.StatusOK {
+		t.Fatalf("save with overwrite: %d", code)
+	}
+
+	// A corrupt config is reported, and the form can overwrite it.
+	if err := os.WriteFile(path, []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	w2, srv2 := newTestWeb(t, path)
+	base2 := srv2.URL + "/" + w2.token + "/"
+	resp, err = http.Get(base2 + "prefill")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ = io.ReadAll(resp.Body)
+	resp.Body.Close()
+	pre = nil
+	if err := json.Unmarshal(raw, &pre); err != nil {
+		t.Fatal(err)
+	}
+	if pre["load_error"] == "" || pre["load_error"] == nil || pre["config_exists"] != true {
+		t.Fatalf("corrupt prefill: %v", pre)
+	}
+	v2 := formValues()
+	v2.Set("secrets", "0")
+	v2.Set("overwrite", "1")
+	if code, _ := postForm(t, base2+"save", v2); code != http.StatusOK {
+		t.Fatalf("overwrite corrupt: %d", code)
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b), "rootpw") {
+		t.Fatal("no-secrets save kept the root password")
+	}
+}
+
+// runWeb binds loopback only and the close endpoint stops it.
+func TestRunWebLoopbackAndClose(t *testing.T) {
+	t.Chdir(t.TempDir())
+	out := &lockedBuffer{}
+	done := make(chan error, 1)
+	go func() { done <- runWeb(filepath.Join(t.TempDir(), "known-hosts"), out) }()
+	deadline := time.Now().Add(5 * time.Second)
+	var base string
+	for base == "" {
+		for _, field := range strings.Fields(out.String()) {
+			if strings.HasPrefix(field, "http://") {
+				base = field
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no URL printed: %q", out.String())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	u, err := url.Parse(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if host, _, _ := net.SplitHostPort(u.Host); host != "127.0.0.1" {
+		t.Fatalf("bound to %s, want 127.0.0.1", u.Host)
+	}
+	resp, err := http.Get(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("form: %d", resp.StatusCode)
+	}
+	if code, _ := postForm(t, base+"close", url.Values{}); code != http.StatusOK {
+		t.Fatalf("close: %d", code)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("runWeb did not stop after close")
+	}
+}
+
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf strings.Builder
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}

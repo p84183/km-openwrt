@@ -110,7 +110,7 @@ func TestHostKeys(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := filepath.Join(t.TempDir(), "known-hosts")
-	cb := (&hostKeys{path}).callback("192.168.1.1:22")
+	cb := (&hostKeys{path: path}).callback("192.168.1.1:22")
 	if err := cb("", nil, signer.PublicKey()); err != nil {
 		t.Fatalf("first sight: %v", err)
 	}
@@ -128,7 +128,7 @@ func TestHostKeysUnreadableAndPerms(t *testing.T) {
 	_, priv, _ := ed25519.GenerateKey(rand.Reader)
 	signer, _ := ssh.NewSignerFromKey(priv)
 	dir := t.TempDir() // a directory where the file should be: read error, no TOFU
-	if err := (&hostKeys{dir}).callback("192.168.1.1:22")("", nil, signer.PublicKey()); err == nil {
+	if err := (&hostKeys{path: dir}).callback("192.168.1.1:22")("", nil, signer.PublicKey()); err == nil {
 		t.Fatal("unreadable known-hosts accepted")
 	}
 	if runtime.GOOS == "windows" {
@@ -138,7 +138,7 @@ func TestHostKeysUnreadableAndPerms(t *testing.T) {
 	if err := os.WriteFile(path, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := (&hostKeys{path}).callback("192.168.1.1:22")("", nil, signer.PublicKey()); err != nil {
+	if err := (&hostKeys{path: path}).callback("192.168.1.1:22")("", nil, signer.PublicKey()); err != nil {
 		t.Fatal(err)
 	}
 	if st, _ := os.Stat(path); st.Mode().Perm() != 0o600 {
@@ -148,7 +148,7 @@ func TestHostKeysUnreadableAndPerms(t *testing.T) {
 	if err := os.WriteFile(path, []byte("garbage line here\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := (&hostKeys{path}).callback("192.168.1.1:22")("", nil, signer.PublicKey()); err == nil {
+	if err := (&hostKeys{path: path}).callback("192.168.1.1:22")("", nil, signer.PublicKey()); err == nil {
 		t.Fatal("corrupt known-hosts accepted")
 	}
 }

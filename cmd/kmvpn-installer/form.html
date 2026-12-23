@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>kmvpn 安裝器</title>
+<link rel="icon" href="data:,">
+<style>
+  * { box-sizing: border-box; }
+  body { font-family: system-ui, sans-serif; margin: 0; padding: 16px; background: #f6f6f6; color: #222; }
+  main { max-width: 640px; margin: 0 auto; background: #fff; border: 1px solid #ddd; border-radius: 8px; padding: 20px; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  p.sub { color: #666; margin: 0 0 16px; font-size: 14px; }
+  label { display: block; font-size: 14px; margin: 12px 0 4px; }
+  input[type=text], input[type=password], input[type=number], select {
+    width: 100%; padding: 9px; font-size: 16px; border: 1px solid #bbb; border-radius: 6px; }
+  .row { display: flex; gap: 12px; }
+  .row > div { flex: 1; min-width: 0; }
+  .hint { color: #777; font-size: 12px; margin-top: 2px; }
+  fieldset { border: 1px solid #ddd; border-radius: 6px; margin: 16px 0 0; padding: 8px 14px 14px; }
+  legend { font-size: 14px; padding: 0 4px; }
+  .check { display: flex; align-items: flex-start; gap: 8px; margin: 10px 0 0; font-size: 14px; }
+  .check input { margin-top: 2px; flex: none; }
+  .buttons { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 20px; }
+  button { padding: 10px 18px; font-size: 15px; border: 1px solid #999; border-radius: 6px; background: #fff; cursor: pointer; }
+  button.primary { background: #1a73e8; border-color: #1a73e8; color: #fff; }
+  button:disabled { opacity: .5; cursor: default; }
+  #error { display: none; background: #fdecea; border: 1px solid #e0a49e; color: #7a1f16;
+           border-radius: 6px; padding: 10px 12px; margin-top: 16px; font-size: 14px; white-space: pre-wrap; word-break: break-word; }
+  #notice { display: none; background: #e8f5e9; border: 1px solid #a5c4a7; color: #1e4620;
+            border-radius: 6px; padding: 10px 12px; margin-top: 16px; font-size: 14px; white-space: pre-wrap; word-break: break-word; }
+  #hostkey { display: none; background: #fff8e1; border: 1px solid #e0c97e; border-radius: 6px;
+             padding: 12px; margin-top: 16px; font-size: 14px; }
+  #hostkey code { display: block; word-break: break-all; background: #fff; border: 1px solid #ddd;
+                  border-radius: 4px; padding: 8px; margin: 8px 0; }
+  #log { display: none; background: #111; color: #ddd; border-radius: 6px; padding: 12px;
+         margin-top: 16px; font-size: 13px; white-space: pre-wrap; word-break: break-word;
+         max-height: 320px; overflow-y: auto; }
+  .warn { color: #b3261e; }
+</style>
+</head>
+<body>
+<main>
+  <h1>kmvpn 安裝器</h1>
+  <p class="sub">把 kmvpn 裝到 OpenWrt 路由器並套用設定。這個頁面只在本機開啟。</p>
+  <div id="loaderror" class="hint warn"></div>
+  <form id="form" autocomplete="off">
+    <div class="row">
+      <div>
+        <label for="router">路由器位址</label>
+        <input type="text" id="router" name="router" value="192.168.1.1" autocomplete="off">
+      </div>
+      <div>
+        <label for="ssh_port">SSH port</label>
+        <input type="number" id="ssh_port" name="ssh_port" value="22" min="1" max="65535" autocomplete="off">
+      </div>
+    </div>
+    <label for="root_password">路由器 root 密碼</label>
+    <input type="password" id="root_password" name="root_password" autocomplete="off">
+    <div class="hint" id="hint_root_password"></div>
+    <label for="feed_token">feed token</label>
+    <input type="password" id="feed_token" name="feed_token" autocomplete="off">
+    <div class="hint" id="hint_feed_token">私有 feed 的唯讀 token，必填（除非已儲存）。</div>
+    <div class="row">
+      <div>
+        <label for="account">KM 帳號</label>
+        <input type="text" id="account" name="account" inputmode="numeric" autocomplete="off">
+      </div>
+      <div>
+        <label for="password">KM 密碼</label>
+        <input type="password" id="password" name="password" autocomplete="off">
+        <div class="hint" id="hint_password"></div>
+      </div>
+    </div>
+    <div class="row">
+      <div>
+        <label for="line_id">線路 ID（0 = 自動）</label>
+        <input type="number" id="line_id" name="line_id" value="0" min="0" autocomplete="off">
+      </div>
+      <div>
+        <label for="mode">模式</label>
+        <select id="mode" name="mode">
+          <option value="global" selected>全域（全部流量走 VPN）</option>
+          <option value="smart">智能（只有大陸 IP 走 VPN）</option>
+        </select>
+      </div>
+    </div>
+    <fieldset>
+      <legend>防護（預設同 LuCI）</legend>
+      <label class="check"><input type="checkbox" name="kill_switch" checked> kill switch（VPN 斷線時擋住該走 VPN 的流量）</label>
+      <label class="check"><input type="checkbox" name="dns_redirect"> DNS 轉向（強制區網 DNS）</label>
+      <label class="check"><input type="checkbox" name="block_ipv6" checked> IPv6 阻擋（只在全域模式生效）</label>
+      <label class="check"><input type="checkbox" name="ntp_direct" checked> NTP 直連（校時不走 VPN）</label>
+    </fieldset>
+    <label class="check"><input type="checkbox" name="enabled"> 安裝後開啟 VPN</label>
+    <fieldset>
+      <legend>儲存設定檔</legend>
+      <label class="check"><input type="checkbox" id="save_secrets" checked>
+        <span>儲存時包含秘密（root 密碼、帳號密碼、feed token）<br>
+        <span class="warn">含秘密的檔案等同鑰匙：拿到的人能登入帳號與路由器、下載私有 feed。檔案權限 0600，不要外流。</span></span></label>
+      <div class="hint">「儲存設定檔」寫到 <span id="config_path">./kmvpn-installer.json</span>，下次開啟自動預填；不含秘密的檔案要用 CLI 前需先補回秘密。</div>
+    </fieldset>
+    <div class="buttons">
+      <button type="submit" class="primary" id="install_btn">安裝</button>
+      <button type="button" id="save_btn">儲存設定檔</button>
+      <button type="button" id="close_btn">關閉</button>
+    </div>
+  </form>
+  <div id="hostkey">
+    <strong>第一次連線這台路由器</strong>
+    <div>SSH host key 指紋（<span id="hostkey_addr"></span>）：</div>
+    <code id="hostkey_fp"></code>
+    <div>確認這是你的路由器才按確認；確認前密碼不會送出。不確定就按拒絕。</div>
+    <div class="buttons">
+      <button type="button" class="primary" id="hostkey_yes">確認，繼續安裝</button>
+      <button type="button" id="hostkey_no">拒絕</button>
+    </div>
+  </div>
+  <div id="error"></div>
+  <div id="notice"></div>
+  <pre id="log"></pre>
+</main>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+let configExists = false, polling = null;
+
+function show(id, text) { const e = $(id); e.textContent = text || ""; e.style.display = text ? "block" : "none"; }
+function formData(extra) {
+  const d = new URLSearchParams(new FormData($("form")));
+  for (const [k, v] of Object.entries(extra || {})) d.set(k, v);
+  return d;
+}
+async function post(path, data) {
+  const r = await fetch(path, {method: "POST", body: data});
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) { const e = new Error(j.error || ("HTTP " + r.status)); e.body = j; throw e; }
+  return j;
+}
+
+async function prefill() {
+  try {
+    const p = await (await fetch("prefill")).json();
+    configExists = !!p.config_exists;
+    if (p.config_path) $("config_path").textContent = p.config_path.includes("/") ? p.config_path : "./" + p.config_path;
+    if (p.load_error) $("loaderror").textContent =
+      "既有設定檔讀取失敗：" + p.load_error + "。可以直接重新填寫，儲存時會覆蓋它。";
+    if (p.router === undefined) return;
+    for (const k of ["router", "ssh_port", "account", "line_id", "mode"])
+      if (p[k] !== undefined) $(k).value = p[k];
+    for (const k of ["enabled", "kill_switch", "dns_redirect", "block_ipv6", "ntp_direct"])
+      document.querySelector(`input[name="${k}"]`).checked = !!p[k];
+    // Secrets are never sent to the page; blank reuses the saved one.
+    if (p.has_root_password) $("hint_root_password").textContent = "已儲存，留空沿用。";
+    if (p.has_password) $("hint_password").textContent = "已儲存，留空沿用。";
+    if (p.has_feed_token) $("hint_feed_token").textContent = "已儲存，留空沿用。";
+  } catch (e) { /* defaults stay */ }
+}
+
+async function poll() {
+  let s;
+  try { s = await (await fetch("status")).json(); } catch (e) { return; }
+  if (s.log && s.log.length) { show("log", s.log.join("\n")); $("log").scrollTop = $("log").scrollHeight; }
+  if (s.host_key) {
+    $("hostkey_addr").textContent = s.host_key.addr;
+    $("hostkey_fp").textContent = s.host_key.fingerprint;
+    $("hostkey").style.display = "block";
+  } else {
+    $("hostkey").style.display = "none";
+  }
+  if (s.done) {
+    clearInterval(polling); polling = null;
+    $("install_btn").disabled = false;
+    if (s.success) show("notice", "安裝成功。可以按「儲存設定檔」把這次的設定存起來，下次開啟自動預填。");
+    else show("error", "安裝失敗：" + (s.error || "不明錯誤"));
+  }
+}
+
+$("form").addEventListener("submit", async ev => {
+  ev.preventDefault();
+  show("error", ""); show("notice", "");
+  $("install_btn").disabled = true;
+  try {
+    await post("install", formData());
+    show("log", "安裝中…");
+    if (!polling) polling = setInterval(poll, 500);
+    poll();
+  } catch (e) {
+    $("install_btn").disabled = false;
+    show("error", e.message);
+  }
+});
+
+$("save_btn").addEventListener("click", async () => {
+  show("error", ""); show("notice", "");
+  const secrets = $("save_secrets").checked ? "1" : "0";
+  if (secrets === "1" && !confirm("儲存的檔案將包含 root 密碼、帳號密碼與 feed token，等同鑰匙。確定要含秘密儲存嗎？")) return;
+  const overwrite = configExists &&
+    confirm("設定檔已存在，覆蓋後舊內容會遺失（表單以外的設定不會保留）。確定覆蓋嗎？");
+  if (configExists && !overwrite) return;
+  try {
+    let r;
+    try {
+      r = await post("save", formData(overwrite ? {secrets, overwrite: "1"} : {secrets}));
+    } catch (e) {
+      if (!e.body || !e.body.exists) throw e;
+      if (!confirm("設定檔已存在，覆蓋後舊內容會遺失（表單以外的設定不會保留）。確定覆蓋嗎？")) return;
+      r = await post("save", formData({secrets, overwrite: "1"}));
+    }
+    configExists = true;
+    show("notice", "已儲存到 " + r.path + (r.secrets ? "（含秘密，權限 0600）" : "（不含秘密）"));
+  } catch (e) { show("error", e.message); }
+});
+
+$("hostkey_yes").addEventListener("click", () => post("hostkey", new URLSearchParams({confirm: "1"})).then(poll).catch(e => show("error", e.message)));
+$("hostkey_no").addEventListener("click", () => post("hostkey", new URLSearchParams({confirm: "0"})).then(poll).catch(e => show("error", e.message)));
+
+$("close_btn").addEventListener("click", async () => {
+  try {
+    await post("close", new URLSearchParams());
+    document.body.innerHTML = "<main><h1>已關閉</h1><p class='sub'>安裝器已結束，可以關掉這個分頁。</p></main>";
+  } catch (e) { show("error", e.message); }
+});
+
+prefill();
+</script>
+</body>
+</html>
