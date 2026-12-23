@@ -68,12 +68,11 @@ footer{margin-top:48px;color:var(--muted);font-size:0.9rem;border-top:1px solid 
 
   <div class="warn">
     <p><strong>安裝器本身不含任何秘密，可以公開下載、公開轉傳。</strong></p>
-    <p>實際安裝需要你的 KM 帳號。更新來源（feed）是公開的，
-    <strong>feed token 欄位留空即可</strong>（自架私有來源才填）。</p>
+    <p>實際安裝需要你的 KM 帳號。</p>
   </div>
 
   <h2>下載</h2>
-  <p>選你電腦的平台。下載的是單一執行檔，不用安裝；連結指向公開 feed 的最新 stable 版，免 token。</p>
+  <p>選你電腦的平台。下載的是單一執行檔，不用安裝；連結指向公開 feed 的最新 stable 版。</p>
   <div class="detect" id="detect" aria-live="polite"></div>
   <p id="all-platforms">全部平台：</p>
   <div class="downloads">
@@ -108,7 +107,6 @@ footer{margin-top:48px;color:var(--muted);font-size:0.9rem;border-top:1px solid 
   <h2>開始之前</h2>
   <ul>
     <li>一台 OpenWrt 路由器，能 SSH 登入（root 密碼登入，不支援 SSH 金鑰），而且路由器能上網。</li>
-    <li>feed token：不用，欄位留空（自架私有來源才填）。</li>
     <li>你的 KM 帳號與密碼。</li>
   </ul>
   <p>安裝器會自動偵測路由器的 CPU 架構與套件管理員（apk／opkg），
@@ -134,13 +132,13 @@ footer{margin-top:48px;color:var(--muted);font-size:0.9rem;border-top:1px solid 
     <h3>方式一：網頁表單（雙擊，推薦）</h3>
     <ol>
       <li>雙擊執行檔（或直接執行、不給參數）。它只在本機 <code>127.0.0.1</code> 開一個帶隨機
-      token 的網頁表單，並自動開瀏覽器；開不了會印出網址，自己貼上即可。</li>
-      <li>填路由器位址、root 密碼、KM 帳號密碼，選線路／模式／防護選項（feed token 留空）。</li>
+      路徑的網頁表單，並自動開瀏覽器；開不了會印出網址，自己貼上即可。</li>
+      <li>填路由器位址、root 密碼、KM 帳號密碼，選線路／模式／防護選項。</li>
       <li>第一次連線時頁面會顯示路由器的 SSH host key 指紋，確認後才會送出密碼。</li>
       <li>按「安裝」，等頁面顯示完成；裝完按「關閉」結束安裝器。</li>
     </ol>
     <p>表單可以「儲存設定檔」到目前目錄的 <code>kmvpn-installer.json</code>，下次開啟自動預填
-    （root 密碼直接預填、眼睛可切換顯示，帳號密碼與 feed token 留空沿用已儲存的值；秘密不會出現在頁面原始碼裡）。</p>
+    （root 密碼直接預填、眼睛可切換顯示，帳號密碼留空沿用已儲存的值；秘密不會出現在頁面原始碼裡）。</p>
   </div>
 
   <div class="card">
@@ -156,20 +154,20 @@ footer{margin-top:48px;color:var(--muted);font-size:0.9rem;border-top:1px solid 
     <p>不想用電腦端安裝器的話，可以只在路由器上裝 LuCI 套件
     <code>luci-app-kmvpn</code>，再打開 LuCI 的「服務 → KM VPN」按「安裝」，
     頁面會依 CPU 從 feed 下載主程式並安裝，之後填帳號、選線路即可。</p>
-    <p>LuCI 套件在公開 feed 就能下載、免 token：
+    <p>LuCI 套件在公開 feed 就能下載：
     <a href="https://github.com/p84183/km-openwrt-feed">km-openwrt-feed</a>
     的 <code>ipk/</code> 或 <code>apk/</code> 任一架構目錄裡的
     <code>luci-app-kmvpn</code>（架構無關，各目錄是同一份）。
     OpenWrt 25.12 以後用 <code>.apk</code>，第一次安裝前要先把 feed 根目錄的
     <a href="https://raw.githubusercontent.com/p84183/km-openwrt-feed/main/km-openwrt.pem"><code>km-openwrt.pem</code></a>
     放進路由器的 <code>/etc/apk/keys/</code>（之後升級不用再放）；24.10 以前用 <code>.ipk</code>。
-    不要混用版本，安裝時 token 欄留空即可。</p>
+    不要混用版本。</p>
   </div>
 
   <h2>安全須知</h2>
   <div class="warn">
     <p><strong>含秘密的設定檔等同鑰匙。</strong><code>kmvpn-installer.json</code> 裡有 KM
-    帳號密碼、feed token，可能還有路由器 root 密碼。不要外流、不要進版控；
+    帳號密碼，可能還有路由器 root 密碼。不要外流、不要進版控；
     macOS／Linux 上 <code>chmod 600</code>；寫了 root 密碼的話，裝完就刪掉那個檔案。
     表單儲存設定檔時一律包含秘密。</p>
   </div>
@@ -187,7 +185,7 @@ footer{margin-top:48px;color:var(--muted);font-size:0.9rem;border-top:1px solid 
   安裝期間 kill switch 維持封鎖，VPN 會中斷幾秒，屬正常現象。</p>
 
   <footer>
-    <p>本站是靜態頁面，不做追蹤；下載檔都在公開 feed，免 token。</p>
+    <p>本站是靜態頁面，不做追蹤；下載檔都在公開 feed。</p>
   </footer>
 </main>
 <script>
