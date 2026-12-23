@@ -278,7 +278,11 @@ $("hostkey_no").addEventListener("click", () => post("hostkey", new URLSearchPar
 $("close_btn").addEventListener("click", async () => {
   try {
     await post("close", new URLSearchParams());
-    document.body.innerHTML = "<main><h1>已關閉</h1><p class='sub'>安裝器已結束，可以關掉這個分頁。</p></main>";
+    // Browsers only let a script close a tab it opened, or one
+    // with a single history entry (the tab the installer opened);
+    // otherwise window.close() is ignored and this text stays.
+    document.body.innerHTML = "<main><h1>已關閉</h1><p class='sub'>安裝器已結束，可以關閉此分頁。</p></main>";
+    window.close();
   } catch (e) { show("error", e.message); }
 });
 
