@@ -45,6 +45,9 @@ func (r *stubRunner) run(name, stdin string, args []string) (string, string, int
 	case "get":
 		// like real uci: staged changes shadow the committed value
 		if v, ok := r.changes[args[1]]; ok {
+			if v == "\x00delete" {
+				return "", "uci: Entry not found", 1, nil
+			}
 			return v + "\n", "", 0, nil
 		}
 		if v, ok := r.state[args[1]]; ok {
@@ -62,6 +65,10 @@ func (r *stubRunner) run(name, stdin string, args []string) (string, string, int
 	case "batch":
 		r.batchStdin = append(r.batchStdin, stdin)
 		for _, line := range strings.Split(strings.TrimSpace(stdin), "\n") {
+			if key, ok := strings.CutPrefix(line, "delete "); ok {
+				r.changes[key] = "\x00delete"
+				continue
+			}
 			kv := strings.TrimPrefix(line, "set ")
 			i := strings.Index(kv, "=")
 			key, val := kv[:i], kv[i+1:]
@@ -76,7 +83,11 @@ func (r *stubRunner) run(name, stdin string, args []string) (string, string, int
 		}
 		for k, v := range r.changes {
 			if strings.HasPrefix(k, args[1]+".") {
-				r.state[k] = v
+				if v == "\x00delete" {
+					delete(r.state, k)
+				} else {
+					r.state[k] = v
+				}
 				delete(r.changes, k)
 			}
 		}
@@ -312,5 +323,114 @@ func TestExportDefaultsForAbsentOptions(t *testing.T) {
 	if *f.Settings.VPN.Mode != "global" || !*f.Settings.VPN.KillSwitch ||
 		*f.Settings.Update.AutoUpgrade || *f.Settings.Update.UpgradeTime != "03:00" {
 		t.Fatalf("defaults wrong: %+v / %+v", f.Settings.VPN, f.Settings.Update)
+	}
+}
+
+func TestImportUpdateURLChangeClearsFeedToken(t *testing.T) {
+	cases := []struct {
+		name, body, wantToken string
+	}{
+		{"url changed, token absent",
+			`{"format":"kmvpn-settings","version":1,"settings":{"update":{"url":"https://new.example/feed"}}}`, ""},
+		{"url changed, token empty",
+			`{"format":"kmvpn-settings","version":1,"secrets_included":true,"settings":{"update":{"url":"https://new.example/feed","token":""}}}`, ""},
+		{"url changed, new token",
+			`{"format":"kmvpn-settings","version":1,"secrets_included":true,"settings":{"update":{"url":"https://new.example/feed","token":"new-token"}}}`, "new-token"},
+		{"url unchanged, token absent",
+			`{"format":"kmvpn-settings","version":1,"settings":{"update":{"url":"https://old.example/feed"}}}`, "feed-secret"},
+	}
+	for _, c := range cases {
+		r := newStub()
+		seed(r)
+		r.state["kmvpn_feed.feed.url"] = "https://old.example/feed"
+		m := testManager(t, r)
+		res, err := m.Import([]byte(c.body))
+		if err != nil {
+			t.Errorf("%s: %v", c.name, err)
+			continue
+		}
+		if got := r.state["kmvpn_feed.feed.token"]; got != c.wantToken {
+			t.Errorf("%s: token = %q, want %q", c.name, got, c.wantToken)
+		}
+		preserved := false
+		for _, n := range res.SecretsPreserved {
+			preserved = preserved || n == "update.token"
+		}
+		if preserved != (c.wantToken == "feed-secret") {
+			t.Errorf("%s: preserved list = %v", c.name, res.SecretsPreserved)
+		}
+	}
+}
+
+func TestPrepareAndReadImportFile(t *testing.T) {
+	dir := t.TempDir()
+	victim := filepath.Join(dir, "victim")
+	os.WriteFile(victim, []byte("keep"), 0o600)
+	// pre-planted symlink where the import directory should be
+	imp := filepath.Join(dir, "import")
+	os.Symlink(victim, imp)
+	file, err := PrepareImportDir(imp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi, _ := os.Lstat(imp); !fi.IsDir() || fi.Mode().Perm() != 0o700 {
+		t.Fatalf("import dir not a 0700 directory: %v", fi.Mode())
+	}
+	// pre-planted symlink inside the prepared directory is removed
+	os.Symlink(victim, file)
+	if _, err := PrepareImportDir(imp); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(file); !os.IsNotExist(err) {
+		t.Fatalf("planted symlink survived prepare: %v", err)
+	}
+	if b, _ := os.ReadFile(victim); string(b) != "keep" {
+		t.Fatal("victim file was touched")
+	}
+	// symlink and non-regular inputs are refused; oversized is bounded
+	os.Symlink(victim, file)
+	if _, err := ReadImportFile(file, true); err == nil {
+		t.Fatal("symlink import file accepted")
+	}
+	if _, err := ReadImportFile(dir, false); err == nil {
+		t.Fatal("directory import file accepted")
+	}
+	big := filepath.Join(dir, "big.json")
+	fh, _ := os.Create(big)
+	fh.Truncate(MaxBytes + 100)
+	fh.Close()
+	if b, err := ReadImportFile(big, false); err != nil || len(b) != MaxBytes+1 {
+		t.Fatalf("oversized read = %d bytes, err %v", len(b), err)
+	}
+	// regular file reads and is deleted on request
+	os.WriteFile(file, []byte("{}"), 0o600)
+	if b, err := ReadImportFile(file, true); err != nil || string(b) != "{}" {
+		t.Fatalf("regular read = %q, %v", b, err)
+	}
+	if _, err := os.Lstat(file); !os.IsNotExist(err) {
+		t.Fatal("input not deleted")
+	}
+}
+
+func TestBackupTmpPreplanted(t *testing.T) {
+	r := newStub()
+	seed(r)
+	m := testManager(t, r)
+	os.MkdirAll(m.BackupDir, 0o755)
+	victim := filepath.Join(t.TempDir(), "victim")
+	os.WriteFile(victim, []byte("keep"), 0o600)
+	os.Symlink(victim, filepath.Join(m.BackupDir, "kmvpn.tmp"))
+	os.WriteFile(filepath.Join(m.BackupDir, "kmvpn_feed.tmp"), []byte("old"), 0o644)
+	if err := m.backup(); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(victim); string(b) != "keep" {
+		t.Fatal("backup followed planted symlink")
+	}
+	for _, cfg := range []string{"kmvpn", "kmvpn_feed"} {
+		fi, err := os.Stat(filepath.Join(m.BackupDir, cfg))
+		if err != nil || fi.Mode().Perm() != 0o600 {
+			t.Fatalf("backup %s mode = %v, err %v", cfg, fi.Mode(), err)
+		}
 	}
 }

@@ -543,7 +543,7 @@ function waitUpgrade(node) {
 // validator. Secrets are omitted unless explicitly included; importing
 // a file without secrets leaves this router's secrets untouched.
 
-var SETTINGS_IMPORT = '/tmp/kmvpn-settings-import.json',
+var SETTINGS_IMPORT = '/tmp/kmvpn-settings-import/settings.json',
     SETTINGS_MAX = 64 * 1024;
 
 function downloadSettings(includeSecrets, note) {
@@ -589,7 +589,13 @@ function importSettings(file, note) {
 		return Promise.resolve();
 	}
 	note(_('Importing…'));
-	return uploadBlob(SETTINGS_IMPORT, file).then(function() {
+	// prepare-import makes a root-owned 0700 upload directory, so a
+	// pre-planted symlink at the upload path cannot redirect the file
+	return fs.exec('/usr/bin/kmvpn', [ 'settings', 'prepare-import' ]).then(function(res) {
+		if (res.code)
+			throw new Error(((res.stderr || '') + (res.stdout || '')).trim() || ('exit ' + res.code));
+		return uploadBlob(SETTINGS_IMPORT, file);
+	}).then(function() {
 		return fs.exec('/usr/bin/kmvpn',
 			[ 'settings', 'import', '-file', SETTINGS_IMPORT, '-delete-input' ]);
 	}).then(function(res) {
@@ -609,7 +615,7 @@ function importSettings(file, note) {
 function confirmImport(file, note) {
 	ui.showModal(_('Import settings?'), [
 		E('p', {}, [ _('Import %s (%s)?').format(file.name, fmtBytes(file.size)) ]),
-		E('p', {}, _('The settings in the file replace the current ones (fields the file does not contain, and secrets it does not carry, stay as they are). The current settings are backed up on the router first, and the VPN service is restarted to match the imported on/off state.')),
+		E('p', {}, _('The settings in the file replace the current ones (fields the file does not contain, and secrets it does not carry, stay as they are; changing the update source URL without a token clears the saved update token). The current settings are backed up on the router first, and the VPN service is restarted to match the imported on/off state. Save or discard any unsaved changes on this page first: importing reloads the page and unsaved changes are lost.')),
 		E('div', { 'class': 'right' }, [
 			E('button', { 'class': 'cbi-button cbi-button-neutral', 'click': ui.hideModal }, _('Cancel')),
 			' ',

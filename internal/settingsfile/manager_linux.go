@@ -3,6 +3,7 @@ package settingsfile
 import (
 	"bytes"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -311,11 +312,25 @@ func (m *Manager) Import(b []byte) (*ImportResult, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Changing the update source without carrying a token clears the
+	// stored one, like the LuCI setup flow: a token saved for one
+	// source must never be sent to another.
+	clearFeedToken := f.Settings.Update.URL != nil && cur.Update.URL != nil &&
+		*f.Settings.Update.URL != *cur.Update.URL &&
+		(f.Settings.Update.Token == nil || *f.Settings.Update.Token == "")
 	// merge: absent fields and absent/empty secrets keep current values
 	merged := *cur
 	var changed, preserved []string
 	for _, fd := range fields() {
 		p := fd.get(&f.Settings)
+		if fd.jsonName == "update.token" && clearFeedToken {
+			empty := ""
+			merged.Update.Token = &empty
+			if old := fd.get(cur); old != nil && *old != "" {
+				changed = append(changed, fd.jsonName)
+			}
+			continue
+		}
 		if p == nil {
 			if fd.secret {
 				preserved = append(preserved, fd.jsonName)
@@ -359,7 +374,7 @@ func (m *Manager) Import(b []byte) (*ImportResult, error) {
 		return nil, err
 	}
 	res.Backup = m.BackupDir
-	if err := m.apply(&f.Settings); err != nil {
+	if err := m.apply(&f.Settings, clearFeedToken); err != nil {
 		if rerr := m.rollback(); rerr != nil {
 			return nil, fmt.Errorf("匯入失敗（%v），且還原備份也失敗（%v）；備份在 %s", err, rerr, m.BackupDir)
 		}
@@ -401,6 +416,25 @@ func (m *Manager) lock() (func(), error) {
 	}, nil
 }
 
+// writePrivate replaces path with a fresh 0600 file. A pre-existing
+// .tmp (wide permissions or a symlink) is removed first and the new
+// file is created O_EXCL, so secrets never land in a file someone
+// else prepared.
+func writePrivate(path string, b []byte) error {
+	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	fh, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := fh.Write(b); err != nil {
+		fh.Close()
+		return err
+	}
+	return fh.Close()
+}
+
 func (m *Manager) backup() error {
 	if err := os.MkdirAll(m.BackupDir, 0o700); err != nil {
 		return fmt.Errorf("建立備份目錄失敗: %w", err)
@@ -415,7 +449,7 @@ func (m *Manager) backup() error {
 		b, err := os.ReadFile(src)
 		if os.IsNotExist(err) {
 			os.Remove(dst)
-			if err := os.WriteFile(absent, nil, 0o600); err != nil {
+			if err := writePrivate(absent, nil); err != nil {
 				return fmt.Errorf("備份 %s 失敗: %w", cfg, err)
 			}
 			continue
@@ -425,7 +459,7 @@ func (m *Manager) backup() error {
 		}
 		os.Remove(absent)
 		tmp := dst + ".tmp"
-		if err := os.WriteFile(tmp, b, 0o600); err != nil {
+		if err := writePrivate(tmp, b); err != nil {
 			return fmt.Errorf("備份 %s 失敗: %w", cfg, err)
 		}
 		if err := os.Rename(tmp, dst); err != nil {
@@ -450,7 +484,7 @@ func (m *Manager) rollback() error {
 			return err
 		}
 		tmp := dst + ".restore.tmp"
-		if err := os.WriteFile(tmp, b, 0o600); err != nil {
+		if err := writePrivate(tmp, b); err != nil {
 			return err
 		}
 		if err := os.Rename(tmp, dst); err != nil {
@@ -463,7 +497,7 @@ func (m *Manager) rollback() error {
 
 // apply stages every present field with one uci batch per config
 // (secrets travel on stdin), verifies the staged values, then commits.
-func (m *Manager) apply(s *Settings) error {
+func (m *Manager) apply(s *Settings, clearFeedToken bool) error {
 	for _, cfg := range []struct{ name, section, typ string }{
 		{"kmvpn", "main", "kmvpn"}, {"kmvpn_feed", "feed", "feed"},
 	} {
@@ -487,7 +521,7 @@ func (m *Manager) apply(s *Settings) error {
 			lines = append(lines, fmt.Sprintf("set %s='%s'", key, strings.ReplaceAll(*p, "'", `'\''`)))
 			wants = append(wants, want{key, *p})
 		}
-		if len(wants) == 0 {
+		if len(wants) == 0 && len(deletes) == 0 {
 			continue
 		}
 		if _, stderr, code, err := m.Runner.RunInput("uci", strings.Join(lines, "\n")+"\n", "-q", "batch"); err != nil || code != 0 {
@@ -500,6 +534,12 @@ func (m *Manager) apply(s *Settings) error {
 			if err != nil || !present || got != w.val {
 				m.Runner.Output("uci", "-q", "revert", cfg.name)
 				return fmt.Errorf("寫入 %s 失敗（%s 未生效）", cfg.name, w.key)
+			}
+		}
+		for _, key := range deletes {
+			if _, present, err := m.uciGet(key); err != nil || present {
+				m.Runner.Output("uci", "-q", "revert", cfg.name)
+				return fmt.Errorf("寫入 %s 失敗（%s 未清除）", cfg.name, key)
 			}
 		}
 		if _, stderr, code, err := m.Runner.Output("uci", "-q", "commit", cfg.name); err != nil || code != 0 {
@@ -525,4 +565,69 @@ func (m *Manager) restartServices() error {
 		}
 	}
 	return nil
+}
+
+// The LuCI upload lands in a root-owned 0700 directory prepared by
+// "kmvpn settings prepare-import", never directly at a predictable
+// world-writable path an unprivileged process could pre-plant as a
+// symlink.
+const (
+	ImportDir  = "/tmp/kmvpn-settings-import"
+	ImportFile = ImportDir + "/settings.json"
+)
+
+// PrepareImportDir makes dir safe to receive the LuCI upload and
+// returns the file path to upload to. Anything pre-planted at dir
+// (symlink, file, or a directory owned by someone else, who could
+// swap its contents after the check) is removed and recreated.
+func PrepareImportDir(dir string) (string, error) {
+	if fi, err := os.Lstat(dir); err == nil {
+		owned := false
+		if st, ok := fi.Sys().(*syscall.Stat_t); ok && int(st.Uid) == os.Geteuid() {
+			owned = true
+		}
+		if !fi.IsDir() || !owned {
+			if err := os.RemoveAll(dir); err != nil {
+				return "", err
+			}
+		}
+	} else if !os.IsNotExist(err) {
+		return "", err
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		return "", err
+	}
+	file := filepath.Join(dir, "settings.json")
+	if err := os.RemoveAll(file); err != nil {
+		return "", err
+	}
+	return file, nil
+}
+
+// ReadImportFile reads a settings file without following symlinks,
+// refusing non-regular files, and never buffering more than
+// MaxBytes+1 bytes (Parse then reports the size error).
+func ReadImportFile(path string, deleteAfter bool) ([]byte, error) {
+	fh, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		if deleteAfter {
+			os.Remove(path)
+		}
+		return nil, err
+	}
+	defer fh.Close()
+	if deleteAfter {
+		os.Remove(path)
+	}
+	fi, err := fh.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, fmt.Errorf("設定檔不是一般檔案")
+	}
+	return io.ReadAll(io.LimitReader(fh, MaxBytes+1))
 }

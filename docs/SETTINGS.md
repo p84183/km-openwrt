@@ -99,6 +99,9 @@ JSON，UTF-8，上限 64 KiB。範例（秘密是假值）：
 - 匯入時，秘密欄位不存在或為空字串 = 不動路由器上現有的秘密。
   匯入只能設定秘密，不能清除秘密（要清除請在 LuCI 欄位手動清空）。
   這讓「不含秘密的檔案匯入已設定好的路由器」不會把秘密洗掉。
+- 例外：`update.url` 與現值不同、且檔案沒有帶非空 `update.token`
+  時，匯入會清除已存的 feed token。為某個來源存的 token 不能送到
+  另一個來源（與 LuCI 安裝流程改 URL 不沿用舊 token 一致）。
 
 ## 匯入語意
 
@@ -116,7 +119,8 @@ JSON，UTF-8，上限 64 KiB。範例（秘密是假值）：
 - 套用後重新啟動 `kmvpn`（init script 依 `vpn.enabled` 決定跑不跑，
   關閉時一併清防護規則）與 `kmvpn-feed`（重生自動更新排程）。
 - `kmvpn` 或 `kmvpn_feed` 有未 commit 的 UCI 變更時拒絕匯入，
-  先 commit 或 revert。自動更新設定在待還原狀態
+  先 commit 或 revert。LuCI 頁面上還沒儲存的變更偵測不到：
+  匯入前先儲存或捨棄，匯入完成重新整理頁面後未儲存變更會消失。自動更新設定在待還原狀態
   （`/etc/kmvpn-feed-prev` 記錄存在，見 DECISIONS D6f）時也拒絕，
   先完成更新或重裝套件。
 
@@ -129,3 +133,11 @@ JSON，UTF-8，上限 64 KiB。範例（秘密是假值）：
 - 安裝器若要在設定檔外加自己的資料（路由器位址、root 密碼等），
   放在檔案的另一層，不要塞進 `settings`；`settings` 的內容
   必須能原樣交給 `kmvpn settings import`。
+
+## LuCI 上傳路徑
+
+LuCI 匯入先呼叫 `kmvpn settings prepare-import` 建立 root 擁有、
+0700 的 `/tmp/kmvpn-settings-import/`（預置的 symlink、檔案或
+他人擁有的目錄會被移除重建），再上傳到其中的 `settings.json`。
+讀取端不跟隨 symlink、只接受一般檔案、最多讀 64 KiB + 1 byte，
+讀完即刪，不留秘密在 /tmp。

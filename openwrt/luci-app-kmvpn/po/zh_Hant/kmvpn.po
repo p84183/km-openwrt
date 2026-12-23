@@ -737,8 +737,8 @@ msgid "Import %s (%s)?"
 msgstr "匯入 %s（%s）？"
 
 #: htdocs/luci-static/resources/view/kmvpn/settings.js
-msgid "The settings in the file replace the current ones (fields the file does not contain, and secrets it does not carry, stay as they are). The current settings are backed up on the router first, and the VPN service is restarted to match the imported on/off state."
-msgstr "檔案裡的設定會取代目前的設定（檔案沒有的欄位、以及它沒帶的秘密，維持原樣）。目前的設定會先備份在路由器上，VPN 服務會依匯入的 on/off 狀態重新啟停。"
+msgid "The settings in the file replace the current ones (fields the file does not contain, and secrets it does not carry, stay as they are; changing the update source URL without a token clears the saved update token). The current settings are backed up on the router first, and the VPN service is restarted to match the imported on/off state. Save or discard any unsaved changes on this page first: importing reloads the page and unsaved changes are lost."
+msgstr "檔案裡的設定會取代目前的設定（檔案沒有的欄位、以及它沒帶的秘密，維持原樣；改更新來源網址但沒帶 token 時，會清除已存的更新 token）。目前的設定會先備份在路由器上，VPN 服務會依匯入的 on/off 狀態重新啟停。請先儲存或捨棄本頁還沒儲存的變更：匯入會重新整理頁面，未儲存的變更會消失。"
 
 #: htdocs/luci-static/resources/view/kmvpn/settings.js
 msgid "Import"

@@ -54,6 +54,7 @@ func usage() {
                                   匯出設定（JSON，格式見 docs/SETTINGS.md）；-secrets 才含密碼/token
   kmvpn settings import -file FILE [-delete-input]
                                   匯入設定檔：驗證、備份、套用並依 on/off 啟停服務，失敗還原
+  kmvpn settings prepare-import   準備 LuCI 上傳設定檔的安全目錄（由頁面呼叫）
   kmvpn version
 `, version)
 }
@@ -271,6 +272,10 @@ func settingsCmd(args []string) {
 		fs := flag.NewFlagSet("settings export", flag.ExitOnError)
 		secrets := fs.Bool("secrets", false, "include password/token and feed token")
 		_ = fs.Parse(args[1:])
+		if fs.NArg() != 0 {
+			usage()
+			os.Exit(2)
+		}
 		b, err := m.Export(*secrets)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "匯出設定失敗: %v\n", err)
@@ -282,15 +287,13 @@ func settingsCmd(args []string) {
 		file := fs.String("file", "", "settings file to import")
 		deleteInput := fs.Bool("delete-input", false, "delete the input file after reading it (LuCI upload)")
 		_ = fs.Parse(args[1:])
-		if *file == "" {
+		if *file == "" || fs.NArg() != 0 {
 			usage()
 			os.Exit(2)
 		}
-		b, err := os.ReadFile(*file)
-		if *deleteInput {
-			// the upload may contain secrets: never leave it in /tmp
-			_ = os.Remove(*file)
-		}
+		// bounded, no symlink following; the upload may contain
+		// secrets, so -delete-input removes it before parsing
+		b, err := settingsfile.ReadImportFile(*file, *deleteInput)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "讀取設定檔失敗: %v\n", err)
 			os.Exit(1)
@@ -302,6 +305,15 @@ func settingsCmd(args []string) {
 		}
 		out, _ := json.Marshal(res)
 		fmt.Println(string(out))
+	case "prepare-import":
+		if len(args) != 1 {
+			usage()
+			os.Exit(2)
+		}
+		if _, err := settingsfile.PrepareImportDir(settingsfile.ImportDir); err != nil {
+			fmt.Fprintf(os.Stderr, "準備匯入目錄失敗: %v\n", err)
+			os.Exit(1)
+		}
 	default:
 		usage()
 		os.Exit(2)
