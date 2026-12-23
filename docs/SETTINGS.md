@@ -63,7 +63,7 @@ JSON，UTF-8，上限 64 KiB。範例（秘密是假值）：
 | 欄位 | 值 |
 |---|---|
 | `vpn.enabled` | VPN on/off |
-| `vpn.account` | 數字帳號（字串，1–2147483647；通道協定是 u32，但 kmvpn 在 32 位元路由器上以 int 讀取，取 int32 上限） |
+| `vpn.account` | 數字帳號（字串，1–2147483647，空 = 未設定；server DB 是 MySQL int(11) signed INT，kmvpn 在 32 位元路由器上也以 int 讀取） |
 | `vpn.password`、`vpn.token` | 秘密：登入密碼或 App token，擇一 |
 | `vpn.line_id`、`vpn.server_id` | 線路與指定伺服器，0 = 自動 |
 | `vpn.mode` | `global`（全域）或 `smart`（智能） |
