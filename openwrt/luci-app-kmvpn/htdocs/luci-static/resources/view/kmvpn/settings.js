@@ -935,7 +935,10 @@ return view.extend({
 		s = m.section(form.NamedSection, 'main', 'kmvpn');
 		s.tab('basic', _('Basic settings'));
 		s.tab('advanced', _('Advanced settings'));
-		s.tab('update', _('Updates'));
+		// not plain 'Updates': LuCI merges every catalog of a language into one
+		// table, and the system package manager's 'Updates' (zh-tw: 可升级)
+		// can win over ours
+		s.tab('update', _('KM VPN updates'));
 
 		o = s.taboption('basic', form.Flag, 'enabled', _('Enable'));
 		o.rmempty = false;
