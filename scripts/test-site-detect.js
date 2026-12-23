@@ -39,4 +39,13 @@ const cases = [
 for (const [platform, arch, bitness, ua, want] of cases)
 	assert.strictEqual(detect(platform, arch, bitness, ua), want,
 		JSON.stringify([platform, arch, bitness, ua]));
+// Download links point at the public feed's installer/ (latest
+// stable, no token); the static list and the detect button share it.
+const base = 'https://raw.githubusercontent.com/p84183/km-openwrt-feed/main/installer/';
+assert(src.includes(`var BASE = '${base}';`), 'detect BASE');
+for (const f of ['kmvpn-installer-windows-amd64.exe', 'kmvpn-installer-darwin-arm64',
+	'kmvpn-installer-darwin-amd64', 'kmvpn-installer-linux-amd64',
+	'kmvpn-installer-linux-arm64'])
+	assert(src.includes(`href="${base}${f}"`), f);
+assert(!src.includes('/downloads/'), 'stale /downloads link');
 console.log(`detect: ${cases.length} cases ok`);

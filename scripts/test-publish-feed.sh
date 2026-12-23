@@ -1,8 +1,10 @@
 #!/bin/sh
 # publish-feed.sh channel handling, against a local bare repository:
-# publishing test keeps stable and vice versa, the repository stays a
-# single orphan commit, an older version never overwrites a channel,
-# a lease rejection retries, and a bad channel / unsigned feed is refused.
+# publishing test keeps stable and vice versa, a stable publish puts
+# the five installers in installer/ and a test publish never touches
+# them, the repository stays a single orphan commit, an older version
+# never overwrites a channel, a lease rejection retries, and a bad
+# channel / unsigned feed / stable without all installers is refused.
 #   sh scripts/test-publish-feed.sh
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -14,12 +16,16 @@ git init -q --bare -b main "$work/feed.git"
 export FEED_REMOTE="$work/feed.git"
 cd "$work/repo"
 
+installers="kmvpn-installer-windows-amd64.exe kmvpn-installer-darwin-arm64
+kmvpn-installer-darwin-amd64 kmvpn-installer-linux-amd64
+kmvpn-installer-linux-arm64"
 mkfeed() { # version marker (mkfeed.sh rebuilds dist/feed from scratch)
 	rm -f dist/feed/kmvpn-*.txt
 	echo "$1" > dist/feed/VERSION
 	echo "$2" > dist/feed/ipk/armv7/Packages.sig
 	echo "$2" > dist/feed/apk/armv7/packages.adb
 	echo "$2" > "dist/feed/kmvpn-$1.txt"
+	for f in $installers; do echo "$2" > "dist/$f"; done
 }
 publish() { CHANNEL=$1 sh scripts/publish-feed.sh >/dev/null; }
 show() { git --git-dir="$work/feed.git" show "main:$1" 2>/dev/null; }
@@ -29,6 +35,9 @@ fail() { echo "FAIL $1"; exit 1; }
 mkfeed 0.3.9 stable1
 publish stable
 [ "$(show VERSION)" = 0.3.9 ] || fail "stable VERSION"
+for f in $installers; do
+	[ "$(show "installer/$f")" = stable1 ] || fail "installer/$f not published"
+done
 show test/VERSION >/dev/null && fail "test channel appeared" || true
 echo "ok   first stable publish"
 
@@ -39,6 +48,8 @@ publish test
 [ "$(show test/VERSION)" = 0.3.9-5-gabc1234 ] || fail "test VERSION"
 [ "$(show test/kmvpn-0.3.9-5-gabc1234.txt)" = test1 ] || fail "test files"
 [ "$(show kmvpn-0.3.9.txt)" = stable1 ] || fail "stable files lost"
+[ "$(show installer/kmvpn-installer-linux-amd64)" = stable1 ] ||
+	fail "test publish overwrote the stable installer"
 echo "ok   test publish keeps stable"
 
 # stable publish keeps test, replaces stable files
@@ -47,6 +58,8 @@ publish stable
 [ "$(show VERSION)" = 0.4.0 ] || fail "stable VERSION not replaced"
 [ "$(show test/VERSION)" = 0.3.9-5-gabc1234 ] || fail "test lost on stable publish"
 show kmvpn-0.3.9.txt >/dev/null && fail "old stable file kept" || true
+[ "$(show installer/kmvpn-installer-windows-amd64.exe)" = stable2 ] ||
+	fail "stable publish did not replace the installer"
 show README.md | grep -q "stable" && show README.md | grep -q "0.3.9-5-gabc1234" ||
 	fail "README does not name both channels"
 echo "ok   stable publish keeps test"
@@ -78,6 +91,7 @@ echo 0.4.1 > "$work/race/dist/feed/VERSION"
 echo stable3 > "$work/race/dist/feed/ipk/armv7/Packages.sig"
 echo stable3 > "$work/race/dist/feed/apk/armv7/packages.adb"
 echo stable3 > "$work/race/dist/feed/kmvpn-0.4.1.txt"
+for f in $installers; do echo stable3 > "$work/race/dist/$f"; done
 real_git=$(command -v git)
 cat > "$work/bin/git" <<EOF
 #!/bin/sh
@@ -100,9 +114,22 @@ RACE=1 PATH="$work/bin:$PATH" CHANNEL=test sh scripts/publish-feed.sh >/dev/null
 [ -e "$work/raced" ] || fail "race never happened"
 [ "$(show VERSION)" = 0.4.1 ] || fail "retry clobbered the winning stable"
 [ "$(show test/VERSION)" = 0.3.9-9-gabc1234 ] || fail "retry did not publish test"
+[ "$(show installer/kmvpn-installer-darwin-arm64)" = stable3 ] ||
+	fail "retry lost the winning stable installer"
 [ "$(git --git-dir="$work/feed.git" rev-list --count main)" = 1 ] ||
 	fail "feed history grew after retry"
 echo "ok   lease rejection retries from the winner's head"
+
+# a stable publish missing an installer is refused whole: the feed
+# (and the download page's files) stay at the previous stable
+mkfeed 0.4.2 stable4
+rm dist/kmvpn-installer-linux-arm64
+CHANNEL=stable sh scripts/publish-feed.sh 2>/dev/null &&
+	fail "stable without all installers published" || true
+[ "$(show VERSION)" = 0.4.1 ] || fail "refused stable still published"
+[ "$(show installer/kmvpn-installer-linux-arm64)" = stable3 ] ||
+	fail "refused stable dropped an installer"
+echo "ok   stable without all five installers refused"
 
 # refused: unknown channel, unsigned index
 CHANNEL=beta sh scripts/publish-feed.sh 2>/dev/null && fail "beta channel accepted" || true

@@ -2,11 +2,15 @@
 # Push dist/feed/ (made by scripts/mkfeed.sh) to one channel of the feed
 # repository: CHANNEL=stable (default) is the repository root, tag
 # builds; CHANNEL=test is the test/ subdirectory, main builds (see
-# docs/FEED.md). The other channel is carried over from the current
-# feed, and the push is a single orphan commit that replaces
-# everything, so the repository only ever holds the latest stable and
-# test versions and stays small. Run by CI on v* tags (stable) and on
-# main pushes / dispatch publish=test (test).
+# docs/FEED.md). A stable publish also puts the five PC installers
+# from dist/ in installer/ at the root, where the download page
+# links them; a test publish carries installer/ over untouched, so
+# the page always gets the latest stable installer. The other
+# channel is carried over from the current feed, and the push is a
+# single orphan commit that replaces everything, so the repository
+# only ever holds the latest stable and test versions and stays
+# small. Run by CI on v* tags (stable) and on main pushes /
+# dispatch publish=test (test).
 #   FEED_DEPLOY_KEY  SSH private key of a deploy key with write access to FEED_REPO
 #   FEED_REPO        owner/name, default p84183/km-openwrt-feed
 #   FEED_REMOTE      full git remote, overrides FEED_REPO (tests use a
@@ -32,6 +36,16 @@ fi
 # routers refuse unsigned indexes, so never publish one
 ls "$feed"/ipk/*/Packages.sig >/dev/null 2>&1 || { echo "::error::opkg index is unsigned (secret OPKG_SIGN_KEY missing)"; exit 1; }
 ls "$feed"/apk/*/packages.adb >/dev/null 2>&1 || { echo "::error::no apk feed was built"; exit 1; }
+# a stable publish replaces installer/ wholesale: refuse to publish
+# (and so delete the download page's files) if any platform is missing
+installers="kmvpn-installer-windows-amd64.exe kmvpn-installer-darwin-arm64
+kmvpn-installer-darwin-amd64 kmvpn-installer-linux-amd64
+kmvpn-installer-linux-arm64"
+if [ "$channel" = stable ]; then
+	for f in $installers; do
+		[ -s "dist/$f" ] || { echo "::error::dist/$f missing or empty: refusing to publish stable without all five installers"; exit 1; }
+	done
+fi
 # apk signing is gated by the CI job, which refuses to build without
 # APK_SIGN_KEY; the pinned public key is always in the feed, so its
 # presence here proves nothing about the signatures
@@ -91,7 +105,7 @@ while :; do
 		fi
 	fi
 	if [ "$channel" = test ]; then
-		# keep the stable root, replace test/
+		# keep the stable root (installer/ included), replace test/
 		if [ -n "$head" ]; then
 			(cd "$tmp/old" && tar cf - --exclude .git --exclude ./test .) |
 				(cd "$tmp/tree" && tar xf -)
@@ -100,6 +114,8 @@ while :; do
 		cp -a "$feed"/. "$tmp/tree/test/"
 	else
 		cp -a "$feed"/. "$tmp/tree/"
+		mkdir -p "$tmp/tree/installer"
+		for f in $installers; do cp -a "dist/$f" "$tmp/tree/installer/"; done
 		# keep the test channel, if one was ever published
 		if [ -n "$head" ] && [ -d "$tmp/old/test" ]; then
 			cp -a "$tmp/old/test" "$tmp/tree/test"
@@ -112,7 +128,8 @@ Built automatically from p84183/km-openwrt. The root is the stable
 channel (tag builds$( [ -f "$tmp/tree/VERSION" ] && echo ", $(cat "$tmp/tree/VERSION")" )),
 test/ is the test channel (main builds$( [ -f "$tmp/tree/test/VERSION" ] && echo ", $(cat "$tmp/tree/test/VERSION")" )).
 Every publish replaces its channel and keeps the other; the repository
-holds only the latest of each. Do not edit by hand.
+holds only the latest of each. installer/ holds the PC installers of
+the latest stable, linked by the download page. Do not edit by hand.
 Routers use it through \`kmvpn-upgrade\` (see docs/FEED.md in km-openwrt).
 EOF
 	git -C "$tmp/tree" init -q -b main

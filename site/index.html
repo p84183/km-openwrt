@@ -73,27 +73,27 @@ footer{margin-top:48px;color:var(--muted);font-size:0.9rem;border-top:1px solid 
   </div>
 
   <h2>下載</h2>
-  <p>選你電腦的平台。下載的是單一執行檔，不用安裝，版本以本站目前提供的為準。</p>
+  <p>選你電腦的平台。下載的是單一執行檔，不用安裝；連結指向公開 feed 的最新 stable 版，免 token。</p>
   <div class="detect" id="detect" aria-live="polite"></div>
   <p id="all-platforms">全部平台：</p>
   <div class="downloads">
-    <a class="dl" href="/downloads/kmvpn-installer-windows-amd64.exe" download>
+    <a class="dl" href="https://raw.githubusercontent.com/p84183/km-openwrt-feed/main/installer/kmvpn-installer-windows-amd64.exe">
       <span class="os">Windows</span> <span class="arch">64 位元（amd64）</span>
       <span class="file">kmvpn-installer-windows-amd64.exe</span>
     </a>
-    <a class="dl" href="/downloads/kmvpn-installer-darwin-arm64" download>
+    <a class="dl" href="https://raw.githubusercontent.com/p84183/km-openwrt-feed/main/installer/kmvpn-installer-darwin-arm64">
       <span class="os">macOS</span> <span class="arch">Apple Silicon（arm64）</span>
       <span class="file">kmvpn-installer-darwin-arm64</span>
     </a>
-    <a class="dl" href="/downloads/kmvpn-installer-darwin-amd64" download>
+    <a class="dl" href="https://raw.githubusercontent.com/p84183/km-openwrt-feed/main/installer/kmvpn-installer-darwin-amd64">
       <span class="os">macOS</span> <span class="arch">Intel（amd64）</span>
       <span class="file">kmvpn-installer-darwin-amd64</span>
     </a>
-    <a class="dl" href="/downloads/kmvpn-installer-linux-amd64" download>
+    <a class="dl" href="https://raw.githubusercontent.com/p84183/km-openwrt-feed/main/installer/kmvpn-installer-linux-amd64">
       <span class="os">Linux</span> <span class="arch">amd64</span>
       <span class="file">kmvpn-installer-linux-amd64</span>
     </a>
-    <a class="dl" href="/downloads/kmvpn-installer-linux-arm64" download>
+    <a class="dl" href="https://raw.githubusercontent.com/p84183/km-openwrt-feed/main/installer/kmvpn-installer-linux-arm64">
       <span class="os">Linux</span> <span class="arch">arm64</span>
       <span class="file">kmvpn-installer-linux-arm64</span>
     </a>
@@ -103,7 +103,7 @@ footer{margin-top:48px;color:var(--muted);font-size:0.9rem;border-top:1px solid 
   macOS 被 Gatekeeper 擋下（「無法驗證開發者」）時，對執行檔按右鍵（或 Control＋點按）
   選「開啟」再確認一次；若還是被擋，到「系統設定 → 隱私權與安全性」按「仍要開啟」。
   Windows 跳 SmartScreen 時按「其他資訊 → 仍要執行」。
-  只對本站或管理員給你的檔案這樣放行，來源不明的執行檔不要比照辦理。</p>
+  只對從本站連結下載的檔案這樣放行，來源不明的執行檔不要比照辦理。</p>
 
   <h2>開始之前</h2>
   <ul>
@@ -113,6 +113,20 @@ footer{margin-top:48px;color:var(--muted);font-size:0.9rem;border-top:1px solid 
   </ul>
   <p>安裝器會自動偵測路由器的 CPU 架構與套件管理員（apk／opkg），
   從公開 feed 下載對應的套件並驗證簽章，不用自己挑路由器版本。</p>
+
+  <h2>installer 跟 LuCI 是什麼關係</h2>
+  <div class="card">
+    <ul>
+      <li><code>kmvpn-installer</code> 是電腦端的一次安裝工具：經 SSH 把套件裝到路由器，
+      並把你填的設定寫進去。裝完就可以關掉，不用常駐。</li>
+      <li>日常設定在路由器的 LuCI「服務 → KM VPN」：改帳號、換線路、開關防護、更新都在那裡。
+      installer 寫入的跟 LuCI 讀的是同一份設定，不會各存一份。</li>
+      <li>不用 installer 也可以：手動裝 LuCI 套件（見下方方式三），再到 LuCI 填帳號、選線路，
+      效果一樣。</li>
+      <li>installer 重跑會用表單／設定檔的內容覆寫路由器上的設定；只是改設定用 LuCI 就好，
+      重跑前先確認表單內容是你想要的。</li>
+    </ul>
+  </div>
 
   <h2>三種安裝方式</h2>
 
@@ -142,11 +156,14 @@ footer{margin-top:48px;color:var(--muted);font-size:0.9rem;border-top:1px solid 
     <p>不想用電腦端安裝器的話，可以只在路由器上裝 LuCI 套件
     <code>luci-app-kmvpn</code>，再打開 LuCI 的「服務 → KM VPN」按「安裝」，
     頁面會依 CPU 從 feed 下載主程式並安裝，之後填帳號、選線路即可。</p>
-    <p>套件版本照管理員給的裝，不要混用：OpenWrt 25.12 以後用 <code>.apk</code>，
-    第一次安裝前要先把管理員給的 <code>km-openwrt.pem</code> 放進路由器的
-    <code>/etc/apk/keys/</code>（之後升級不用再放）；24.10 以前用 <code>.ipk</code>。</p>
-    <p>LuCI 套件目前不在本站公開下載，需要的話向管理員索取；
-    feed 是公開的，安裝時 token 欄留空即可。</p>
+    <p>LuCI 套件在公開 feed 就能下載、免 token：
+    <a href="https://github.com/p84183/km-openwrt-feed">km-openwrt-feed</a>
+    的 <code>ipk/</code> 或 <code>apk/</code> 任一架構目錄裡的
+    <code>luci-app-kmvpn</code>（架構無關，各目錄是同一份）。
+    OpenWrt 25.12 以後用 <code>.apk</code>，第一次安裝前要先把 feed 根目錄的
+    <a href="https://raw.githubusercontent.com/p84183/km-openwrt-feed/main/km-openwrt.pem"><code>km-openwrt.pem</code></a>
+    放進路由器的 <code>/etc/apk/keys/</code>（之後升級不用再放）；24.10 以前用 <code>.ipk</code>。
+    不要混用版本，安裝時 token 欄留空即可。</p>
   </div>
 
   <h2>安全須知</h2>
@@ -170,8 +187,7 @@ footer{margin-top:48px;color:var(--muted);font-size:0.9rem;border-top:1px solid 
   安裝期間 kill switch 維持封鎖，VPN 會中斷幾秒，屬正常現象。</p>
 
   <footer>
-    <p>本站是靜態頁面，不載入外部資源、不做追蹤。安裝器公開下載；
-    LuCI 套件請向管理員索取。</p>
+    <p>本站是靜態頁面，不做追蹤；下載檔都在公開 feed，免 token。</p>
   </footer>
 </main>
 <script>
@@ -185,18 +201,19 @@ footer{margin-top:48px;color:var(--muted);font-size:0.9rem;border-top:1px solid 
     'linux-amd64': ['Linux（amd64）', 'kmvpn-installer-linux-amd64'],
     'linux-arm64': ['Linux（arm64）', 'kmvpn-installer-linux-arm64']
   };
+  var BASE = 'https://raw.githubusercontent.com/p84183/km-openwrt-feed/main/installer/';
   var box = document.getElementById('detect');
 
   function show(html) { box.innerHTML = html; }
   function button(key) {
     var f = FILES[key];
-    return '<a class="big" href="/downloads/' + f[1] + '" download>下載 ' + f[0] +
+    return '<a class="big" href="' + BASE + f[1] + '">下載 ' + f[0] +
       ' 版<span class="file">' + f[1] + '</span></a>';
   }
   function found(key) {
     show('<p>偵測到你的系統是 <strong>' + FILES[key][0] + '</strong>：</p>' + button(key) +
       '<p>不是這台電腦要用的話，從下方全部平台選。</p>');
-    var card = document.querySelector('.dl[href="/downloads/' + FILES[key][1] + '"]');
+    var card = document.querySelector('.dl[href="' + BASE + FILES[key][1] + '"]');
     if (card) card.style.borderColor = 'var(--accent)';
   }
   function choose(msg, keys) {
