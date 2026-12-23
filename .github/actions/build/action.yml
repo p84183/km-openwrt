@@ -69,6 +69,9 @@ runs:
     - name: Automatic update default for new installs only
       shell: bash
       run: sh scripts/test-auto-update-default.sh
+    - name: Settings export -> import with the real uci (OpenWrt 25.12 and 24.10)
+      shell: bash
+      run: sh scripts/test-settings-uci.sh
     - name: Kill switch rules in a real kernel (network namespaces)
       shell: bash
       run: |

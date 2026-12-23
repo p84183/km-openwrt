@@ -287,8 +287,8 @@ type ImportResult struct {
 }
 
 // Import validates b, backs up both UCI config files, applies the
-// fields present in the file, restarts the services to match the
-// imported on/off state, and restores the backup if any step fails.
+// fields present in the file, restarts the services whose settings
+// changed, and restores the backup if any step fails.
 func (m *Manager) Import(b []byte) (*ImportResult, error) {
 	m.defaults()
 	f, err := Parse(b)
@@ -414,14 +414,28 @@ func (m *Manager) Import(b []byte) (*ImportResult, error) {
 		return nil, err
 	}
 	res.Backup = m.BackupDir
+	// only the services whose settings changed: an import that only
+	// touches update.* must not drop the VPN
+	var svcs []string
+	for _, svc := range []struct{ name, prefix string }{{"kmvpn", "vpn."}, {"kmvpn-feed", "update."}} {
+		for _, c := range changed {
+			if strings.HasPrefix(c, svc.prefix) {
+				svcs = append(svcs, svc.name)
+				break
+			}
+		}
+	}
 	if err := m.apply(&f.Settings, clear); err != nil {
-		if rerr := m.rollback(); rerr != nil {
+		// nothing was restarted yet and the services still run on the
+		// old settings: putting the files back is enough, restarting
+		// would only cut the VPN for nothing
+		if rerr := m.rollback(nil); rerr != nil {
 			return nil, fmt.Errorf("匯入失敗（%v），且還原備份也失敗（%v）；備份在 %s", err, rerr, m.BackupDir)
 		}
 		return nil, fmt.Errorf("匯入失敗，已還原原本設定: %w", err)
 	}
-	if err := m.restartServices(); err != nil {
-		if rerr := m.rollback(); rerr != nil {
+	if err := m.restartServices(svcs); err != nil {
+		if rerr := m.rollback(svcs); rerr != nil {
 			return nil, fmt.Errorf("套用後啟停服務失敗（%v），且還原備份也失敗（%v）；備份在 %s", err, rerr, m.BackupDir)
 		}
 		return nil, fmt.Errorf("套用後啟停服務失敗，已還原原本設定: %w", err)
@@ -509,7 +523,9 @@ func (m *Manager) backup() error {
 	return nil
 }
 
-func (m *Manager) rollback() error {
+// rollback puts both config files back from the backup and restarts
+// svcs (those already restarted on the imported settings).
+func (m *Manager) rollback(svcs []string) error {
 	for _, cfg := range []string{"kmvpn", "kmvpn_feed"} {
 		m.Runner.Output("uci", "-q", "revert", cfg)
 		dst := filepath.Join(m.ConfigDir, cfg)
@@ -532,7 +548,7 @@ func (m *Manager) rollback() error {
 		}
 		m.Runner.Output("uci", "-q", "revert", cfg)
 	}
-	return m.restartServices()
+	return m.restartServices(svcs)
 }
 
 // apply stages every present field with one uci batch per config
@@ -562,6 +578,20 @@ func (m *Manager) apply(s *Settings, clear map[string]bool) error {
 			}
 			p := fd.get(s)
 			if p == nil || (fd.secret && *p == "") {
+				continue
+			}
+			// "" = not set (the default). uci drops an option set to
+			// '', so writing it and reading it back always failed:
+			// every export (it writes unset fields as "") was refused
+			// on import once anything else had changed. Delete the
+			// option instead, only if it holds something.
+			if *p == "" {
+				if cur, present, err := m.uciGet(key); err != nil {
+					return err
+				} else if present && cur != "" {
+					lines = append(lines, "delete "+key)
+					deletes = append(deletes, key)
+				}
 				continue
 			}
 			lines = append(lines, fmt.Sprintf("set %s='%s'", key, strings.ReplaceAll(*p, "'", `'\''`)))
@@ -604,8 +634,8 @@ func (m *Manager) apply(s *Settings, clear map[string]bool) error {
 // restartServices makes the running state match the config: the kmvpn
 // init script itself honours vpn.enabled (and cleans up guard rules
 // when off); kmvpn-feed regenerates the auto-update cron entry.
-func (m *Manager) restartServices() error {
-	for _, svc := range []string{"kmvpn", "kmvpn-feed"} {
+func (m *Manager) restartServices(svcs []string) error {
+	for _, svc := range svcs {
 		script := filepath.Join(m.InitDir, svc)
 		if _, err := os.Stat(script); err != nil {
 			continue
