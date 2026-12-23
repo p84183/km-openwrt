@@ -312,7 +312,7 @@ msgid "Connection status"
 msgstr "連線狀態"
 
 #: htdocs/luci-static/resources/view/kmvpn/settings.js
-msgid "Updates"
+msgid "KM VPN updates"
 msgstr "更新"
 
 #: htdocs/luci-static/resources/view/kmvpn/settings.js
