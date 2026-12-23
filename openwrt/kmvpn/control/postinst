@@ -24,25 +24,52 @@ fi
 # overwrites these files itself: no .apk-new, nothing to do (DECISIONS D6h).
 kr=${KMVPN_ROOT:-}
 replaced=
+keyswap=
+bdir=$kr/etc/kmvpn/backup
+# backup <file>: copy it to $bdir (name = path + time + pid, so two runs in
+# one second keep both); prints the backup path, fails if it could not
+backup() {
+	mkdir -p "$bdir" && chmod 700 "$bdir" || return 1
+	_b=$bdir/$(echo "${1#$kr/}" | tr / _).$(date +%Y%m%d-%H%M%S).$$
+	cp -P -p "$1" "$_b" || return 1
+	echo "$_b"
+}
 for f in /etc/init.d/kmvpn /etc/init.d/kmvpn-feed /etc/uci-defaults/90-kmvpn \
 	/etc/apk/keys/km-openwrt-kmvpn.pem; do
 	new=$kr$f.apk-new
 	[ -f "$new" ] && [ ! -L "$new" ] || continue
-	bdir=$kr/etc/kmvpn/backup
-	mkdir -p "$bdir" && chmod 700 "$bdir" || continue
 	b=
 	if [ -e "$kr$f" ] || [ -L "$kr$f" ]; then
-		b=$bdir/$(echo "${f#/}" | tr / _).$(date +%Y%m%d-%H%M%S)
-		cp -P -p "$kr$f" "$b" || continue
+		# no backup, no replacement: never lose the edited copy
+		b=$(backup "$kr$f") || continue
 	fi
 	mv -f "$new" "$kr$f" || continue
+	case $f in */km-openwrt-kmvpn.pem) keyswap=1 ;; esac
 	msg="replaced the edited $f with the packaged version${b:+; edited copy saved as ${b#$kr}}"
 	logger -t kmvpn "$msg" 2>/dev/null
 	echo "kmvpn postinst: $msg" >&2
 	replaced="$replaced{\"file\":\"$f\",\"backup\":\"${b#$kr}\"},"
 done
+# the apk key block above copied km-openwrt-kmvpn.pem to km-openwrt.pem
+# only when that was missing: after putting the packaged key back, an
+# edited (or old) km-openwrt.pem would stay trusted next to it
+k=$kr/etc/apk/keys/km-openwrt.pem
+if [ -n "$keyswap" ] && [ -f "$k" ] && ! cmp -s "$k" "$kr/etc/apk/keys/km-openwrt-kmvpn.pem"; then
+	if b=$(backup "$k") && cp "$kr/etc/apk/keys/km-openwrt-kmvpn.pem" "$k"; then
+		msg="replaced /etc/apk/keys/km-openwrt.pem with the packaged key; old copy saved as ${b#$kr}"
+		logger -t kmvpn "$msg" 2>/dev/null
+		echo "kmvpn postinst: $msg" >&2
+		replaced="$replaced{\"file\":\"/etc/apk/keys/km-openwrt.pem\",\"backup\":\"${b#$kr}\"},"
+	fi
+fi
+# the note covers the latest install only: an install that replaced
+# nothing clears it. rm first so a planted symlink is not followed
+note=$kr/etc/kmvpn/replaced.json
+rm -f "$note"
 if [ -n "$replaced" ]; then
-	printf '{"time":%s,"files":[%s]}\n' "$(date +%s)" "${replaced%,}" > "$kr/etc/kmvpn/replaced.json"
+	mkdir -p "$kr/etc/kmvpn" &&
+		printf '{"time":%s,"files":[%s]}\n' "$(date +%s)" "${replaced%,}" > "$note" ||
+		echo "kmvpn postinst: could not write $note (the LuCI Updates tab will not show the replaced files)" >&2
 fi
 # packaged files: end
 if [ -f /etc/uci-defaults/90-kmvpn ]; then

@@ -23,6 +23,8 @@ pkg() {
 	printf '#!/bin/sh /etc/rc.common\n# kmvpn %s\n' "$1" > "$d/etc/init.d/kmvpn"
 	printf '#!/bin/sh /etc/rc.common\n# kmvpn-feed %s\n' "$1" > "$d/etc/init.d/kmvpn-feed"
 	chmod 755 "$d/etc/init.d/kmvpn" "$d/etc/init.d/kmvpn-feed"
+	mkdir -p "$d/etc/apk/keys"
+	echo "packaged key" > "$d/etc/apk/keys/km-openwrt-kmvpn.pem"
 	echo "# defaults $1" > "$d/etc/uci-defaults/90-kmvpn"
 	echo "config kmvpn 'main' # $1" > "$d/etc/config/kmvpn"
 	echo /etc/config/kmvpn > "$d/lib/apk/packages/kmtest.conffiles"
@@ -75,6 +77,23 @@ grep -q 'replaced the edited /etc/init.d/kmvpn' "$W/postinst.err" && ok "message
 if command -v python3 >/dev/null; then
 	python3 -c 'import json,sys; json.load(open(sys.argv[1]))' "$R/etc/kmvpn/replaced.json" && ok "replaced.json is valid JSON" || bad "replaced.json invalid"
 fi
+
+echo "== edited packaged key, then upgrade"
+newroot key
+a add "$W/kmtest-1-r0.apk" >/dev/null || bad "add 1"
+echo "old key" > "$R/etc/apk/keys/km-openwrt-kmvpn.pem"
+cp "$R/etc/apk/keys/km-openwrt-kmvpn.pem" "$R/etc/apk/keys/km-openwrt.pem"   # what the apk key block copied
+a add "$W/kmtest-2-r0.apk" >/dev/null || bad "add 2"
+postinst_files
+grep -q 'packaged key' "$R/etc/apk/keys/km-openwrt-kmvpn.pem" && ok "packaged key put back" || bad "packaged key not replaced"
+cmp -s "$R/etc/apk/keys/km-openwrt.pem" "$R/etc/apk/keys/km-openwrt-kmvpn.pem" && ok "km-openwrt.pem follows the packaged key" || bad "km-openwrt.pem still the old key"
+ls "$R/etc/apk/keys/" | grep -q apk-new && bad ".apk-new left in /etc/apk/keys" || ok "no .apk-new in /etc/apk/keys"
+grep -q '"file":"/etc/apk/keys/km-openwrt.pem"' "$R/etc/kmvpn/replaced.json" && ok "replaced.json names km-openwrt.pem" || bad "replaced.json misses km-openwrt.pem"
+
+echo "== note cleared by an install that replaced nothing"
+R=$W/root-edited
+postinst_files
+[ ! -e "$R/etc/kmvpn/replaced.json" ] && ok "replaced.json cleared" || bad "stale replaced.json kept"
 
 echo "== next upgrade after the replacement"
 a add "$W/kmtest-3-r0.apk" >/dev/null || bad "add 3"

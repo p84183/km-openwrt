@@ -1290,8 +1290,9 @@ return view.extend({
 		o = fs_.option(form.Value, 'upgrade_time', _('Update time'),
 			_('HH:MM, in the router\'s time zone (System → System → Timezone).'));
 		o.depends('auto_upgrade', '1');
-		o.placeholder = '04:00';
-		// a missing option means 03:00 to kmvpn-upgrade too (pre-D6f installs): keep the field in step
+		// a missing option means 03:00 to kmvpn-upgrade too (pre-D6f installs):
+		// keep the field in step (new installs get an explicit 04:00)
+		o.placeholder = '03:00';
 		o.default = '03:00';
 		o.rmempty = false;
 		o.validate = function(section_id, value) {
