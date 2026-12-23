@@ -104,6 +104,23 @@ func TestSync(t *testing.T) {
 	}
 }
 
+func TestAuthorizationHeaderOnlyWithToken(t *testing.T) {
+	var got string
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.Header.Get("Authorization")
+		fmt.Fprint(w, "1.2.3\n")
+	}))
+	t.Cleanup(srv.Close)
+	c := &Client{URL: srv.URL + "/base/", HTTP: srv.Client()}
+	if _, err := c.Version(context.Background()); err != nil || got != "" {
+		t.Errorf("empty token: Authorization %q, err %v", got, err)
+	}
+	c.Token = "secret"
+	if _, err := c.Version(context.Background()); err != nil || got != "Bearer secret" {
+		t.Errorf("set token: Authorization %q, err %v", got, err)
+	}
+}
+
 func TestParseListRejectsPaths(t *testing.T) {
 	for _, l := range []string{
 		sum("a") + "  ../evil",

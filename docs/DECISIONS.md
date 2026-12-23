@@ -141,7 +141,7 @@
 
 - `p84183/km-openwrt`：private。
 
-### D6. 自建更新來源（feed）放在另一個 private repo（2026-12-14）
+### D6. 自建更新來源（feed）放在另一個 private repo（2026-12-14；feed 公開見 D6j）
 
 - 使用者決定 feed 維持私有：`v*` tag 時 CI 把套件推到 `p84183/km-openwrt-feed`，路由器用只能讀這個 repo 的 fine-grained token 下載。不公開是因為程式內含 API 位址與協定；代價是 token 到期要換。
 - `kmvpn feed sync` 帶 `Authorization` 下載再交給 apk/opkg，不寫進套件來源：opkg 的 uclient-fetch 只在 401 後送帳密，GitHub 對私有 repo 回 404。
@@ -160,7 +160,7 @@
 - 路由器端 `/usr/libexec/kmvpn-setup` 跟 kmvpn-upgrade 同樣檢查（SHA256、pin 公鑰簽章、版號），在背景安裝，頁面輪詢結果。feed 上的 `luci-app-kmvpn` 也一起裝，讓兩者版本一致。
 - 架構對應 `DISTRIB_ARCH`：`mipsel_*`、`mips_*`、`aarch64_*`、`x86_64`、`i386_*`、`arm_cortex-a*` → armv7、`arm_arm926ej-s`／`xscale`／`arm1176jzf-s`／`mpcore` → armv5；其他顯示不支援。
 - token 與網址存進 `/etc/config/kmvpn_feed`，由 `kmvpn-setup start` 用 uci 寫入（下載成功後才寫）。不用 rpcd 的 ubus `uci`：LuCI 的 ACL 沒開 `commit`（MBE70 實際遇到 Access denied）。token 不放在指令參數；有未 commit 的 `kmvpn_feed` 變更時拒絕寫入。
-- **token 內建進 LuCI 套件**（2026-12-21 使用者決定），只裝 UI 就好：tag 建置時 CI 注入 `/usr/share/kmvpn-setup/feed-token`，不寫進設定、不顯示。token 欄留空且網址是預設來源時用內建的，填了或自訂網址就用填的。代價：套件等同密鑰，拿到的人能抽出 token 下載 feed，所以用專門的唯讀 token、PR／main 建置不包、套件不外流。25.12 第一次裝 UI 套件仍要先放公鑰（內建公鑰驗不了套件自己）。
+- **token 內建進 LuCI 套件**（2026-12-21 使用者決定；2026-12-23 拿掉，見 D6j），只裝 UI 就好：tag 建置時 CI 注入 `/usr/share/kmvpn-setup/feed-token`，不寫進設定、不顯示。token 欄留空且網址是預設來源時用內建的，填了或自訂網址就用填的。代價：套件等同密鑰，拿到的人能抽出 token 下載 feed，所以用專門的唯讀 token、PR／main 建置不包、套件不外流。25.12 第一次裝 UI 套件仍要先放公鑰（內建公鑰驗不了套件自己）。
 
 ### D6c. 套件自帶的 apk 公鑰改名（2026-12-22）
 
@@ -212,12 +212,20 @@
 
 ### D6i. 更新 channel：stable／test（2026-12-23，使用者決定）
 
-- feed 分兩個 channel：stable 在 feed repo 根目錄（tag push 發佈，舊版路由器照常讀這裡），test 在 `test/` 子目錄（main push、或在 main ref dispatch 選 `publish=test` 發佈；未合併分支拿不到 deploy key、不能發佈，dispatch 選 test 會落回 verify，仍拿到簽章鑰與 feed token 只做檢查）。不用分支或第二個 repo：同一個唯讀 token、同一個 deploy key、同樣的 pin 公鑰簽章，路由器只是多讀一層路徑（`kmvpn feed -channel`，`internal/feed.ChannelURL` 是唯一拼法）。發佈只覆蓋自己的 channel、保留另一個，仍是單一 orphan commit；stable／test 同時發佈用 `--force-with-lease` 擋，輸的從贏家的新 head 重做，不會蓋掉對方的 channel；test 另有 concurrency（只保留最新 pending，latest-wins）；release 不排隊（GitHub concurrency 只留一個 pending，連打三個 tag 中間版會被取消、沒有 Release），靠發佈前版號單調檢查與 lease 保證 feed 不倒退，舊 build／舊 run 重跑不覆寫新版。
-- CI：PR = plain（無 secret、不發佈，D6g 拆分不變）；main push 與 dispatch test = test job（全部 secret，簽章與內嵌 token 比照 release，但不上傳 artifact、沒有 GitHub Release）；dispatch verify = 只檢查；tag push = release（stable）。stable 只能由 tag push 發佈。代價：main push 現在帶 secret 建置，信任等級等同 tag——main 是合併過的程式碼，使用者接受。
+- feed 分兩個 channel：stable 在 feed repo 根目錄（tag push 發佈，舊版路由器照常讀這裡），test 在 `test/` 子目錄（main push、或在 main ref dispatch 選 `publish=test` 發佈；未合併分支拿不到 deploy key、不能發佈，dispatch 選 test 會落回 verify，仍拿到簽章鑰只做檢查）。不用分支或第二個 repo：同一個 deploy key、同樣的 pin 公鑰簽章，路由器只是多讀一層路徑（`kmvpn feed -channel`，`internal/feed.ChannelURL` 是唯一拼法）。發佈只覆蓋自己的 channel、保留另一個，仍是單一 orphan commit；stable／test 同時發佈用 `--force-with-lease` 擋，輸的從贏家的新 head 重做，不會蓋掉對方的 channel；test 另有 concurrency（只保留最新 pending，latest-wins）；release 不排隊（GitHub concurrency 只留一個 pending，連打三個 tag 中間版會被取消、沒有 Release），靠發佈前版號單調檢查與 lease 保證 feed 不倒退，舊 build／舊 run 重跑不覆寫新版。
+- CI：PR = plain（無 secret、不發佈，D6g 拆分不變）；main push 與 dispatch test = test job（全部 secret，簽章比照 release，但不上傳 artifact、沒有 GitHub Release）；dispatch verify = 只檢查；tag push = release（stable）。stable 只能由 tag push 發佈。代價：main push 現在帶 secret 建置，信任等級等同 tag——main 是合併過的程式碼，使用者接受。
 - 路由器：`kmvpn_feed.feed.channel`（預設 stable）。LuCI 更新 tab 切換即儲存並重新檢查該 channel；自動更新跟著所選 channel。驗證不放寬：pin 公鑰、白名單、套件內部名稱／版號檢查與 stable 完全相同。test 版號是 `git describe` 的 `X.Y.Z-N-g<hash>`（apk `_pN`），跨 channel 直接可比；切回 stable 且目前較新時提示、不靜默降版，`-f` 才強制（D6g 降版防護原樣）。同 N 不同 hash 視為相等，不互相更新。
 - 設定檔升 version 2 加 `update.channel`（D8 的升版規則）：匯出寫 2 並帶 channel；version 1 檔案匯入視同 stable（切回 stable，降版防護仍在），帶 channel 的 version 1 與未知 channel 值一律拒絕。安裝器讀 `settings.update.channel` 從該 channel 下載，同一份 settings 把 channel 存進路由器。LuCI 首次安裝（D6b）維持只裝 stable，裝完再切 channel 更新。
 - 升級不蓋 channel：`kmvpn_feed` 是 conffile，改過 channel 的檔案升級時保留；沒改過的換上新預設 stable，正是原意，所以不進 D6f 的還原記錄。
 - 驗證：Go 測試（ChannelURL、settings 相容、安裝器 channel）、shell 測試（跨 channel 版號、降版防護、channel 傳到下載、publish 保留另一 channel）、headless Chromium 點更新 tab 切換。未實測：真路由器、真的 publish 到 feed repo。
+
+### D6j. feed 公開，拿掉內建 token（2026-12-23，使用者決定）
+
+- feed repo `p84183/km-openwrt-feed` 改公開，LuCI 套件不再內建唯讀 token（D6b 的內建做法退場）：`build.sh` 不再嵌入（`FEED_TOKEN_FILE` 移除）、CI 不再需要 `FEED_TOKEN` secret（發佈 feed 的 `FEED_DEPLOY_KEY` 不變）、`kmvpn-setup token` 子命令與 ACL 一併移除、`kmvpn-upgrade` 與安裝頁面沒有內建 fallback。token 欄位保留給自架私有來源：填了照送 `Authorization` 並存進 `kmvpn_feed`，留空就不送；手動存的 token、換網址清 token 的行為不變。電腦端安裝器的 `feed_token`／`settings.update.token` 改選填（`settings` 本身仍必填），token-only 設定檔預填（D9）不變。
+- 順序不可反：先合併本變更、發版，之後才把 feed 轉公開。發版與轉公開之間的空窗裡，新版在預設來源沒填 token 會 404，所以兩步要接著做；舊版路由器靠內建／手動 token 更新到新版不受影響。手動存過 token 的路由器更新後照樣送出舊 token，公開 feed 不受影響；舊唯讀 token 撤銷前要先清掉那些存著的 token，否則 401（見 FEED.md）。
+- 本 repo 維持 private（內有簽章私鑰，使用者決定保留、不刪不換），公開的只有 feed。套件從此不含秘密，Release／feed 的 LuCI 套件可以公開下載。
+- 代價：feed 內容公開（套件本來就簽章驗證，feed 不是信任根，D6g）；未帶 token 的 GitHub API 下載受未驗證速率限制（每 IP 每小時 60 次），更新檢查加下載一份約用個位數次，正常使用不會碰到；真的碰到時錯誤訊息會顯示 HTTP 狀態，稍後再試即可。
+- 驗證：Go 測試（安裝器空 token 設定檔／表單、feed client 空 token 不送 Authorization、有 token 照送）、shell 測試（`feed_config` 空 token 不匯出、存了照匯出）、settings.js 測試（tokenDecision 空 token 不取內建）、CI 檢查 LuCI 套件不含 feed-token。未實測：feed 轉公開後的真路由器首次安裝與自動更新。
 
 ### D7. IPv6：全域模式擋住（2026-12-15）
 

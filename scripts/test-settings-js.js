@@ -205,26 +205,28 @@ assert.strictEqual(normalizeFeedUrl('https://example.com'),
 	'https://example.com');
 // typed token: used and saved, whatever was saved before
 assert.deepStrictEqual(tokenDecision('tok', 'https://a', 'https://b', 'saved'),
-	{ token: 'tok', write: { url: 'https://a', token: 'tok' }, builtin: false });
+	{ token: 'tok', write: { url: 'https://a', token: 'tok' } });
 assert.deepStrictEqual(tokenDecision('tok', '', '', ''),
-	{ token: 'tok', write: { url: '', token: 'tok' }, builtin: false });
+	{ token: 'tok', write: { url: '', token: 'tok' } });
 // empty, same URL, saved token: used as-is, nothing written
 assert.deepStrictEqual(tokenDecision('', 'https://a', 'https://a', 'saved'),
-	{ token: 'saved', write: null, builtin: false });
+	{ token: 'saved', write: null });
 assert.deepStrictEqual(tokenDecision('', '', '', 'saved'),
-	{ token: 'saved', write: null, builtin: false });
-// empty, default source, nothing saved: the built-in token
+	{ token: 'saved', write: null });
+// empty, default source, nothing saved: no token at all (the
+// default source is public; there is no built-in token to fetch)
 assert.deepStrictEqual(tokenDecision('', '', '', ''),
-	{ token: '', write: null, builtin: true });
+	{ token: '', write: null });
+assert(!src.includes("SETUP, [ 'token' ]"), 'setup must not fetch a built-in token');
 // empty, URL changed: the saved token is dropped, never sent to the
-// new source; back to the default source the built-in one serves
+// new source, including back to the default source
 assert.deepStrictEqual(tokenDecision('', 'https://new', 'https://old', 'saved'),
-	{ token: '', write: { url: 'https://new', token: '' }, builtin: false });
+	{ token: '', write: { url: 'https://new', token: '' } });
 assert.deepStrictEqual(tokenDecision('', '', 'https://old', 'saved'),
-	{ token: '', write: { url: '', token: '' }, builtin: true });
+	{ token: '', write: { url: '', token: '' } });
 // empty, same custom URL, nothing saved: a public source, no token
 assert.deepStrictEqual(tokenDecision('', 'https://a', 'https://a', ''),
-	{ token: '', write: null, builtin: false });
+	{ token: '', write: null });
 
 // paragraphs set their own line-height instead of trusting the
 // theme (a small theme line-height overlaps wrapped lines)

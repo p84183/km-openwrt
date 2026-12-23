@@ -48,7 +48,6 @@ func TestLoadConfig(t *testing.T) {
 		"no router":     `{"settings":` + settingsDoc + `}`,
 		"bad port":      `{"router":"192.168.1.1","ssh_port":70000,"feed_token":"t","settings":` + settingsDoc + `}`,
 		"no settings":   `{"router":"192.168.1.1","feed_token":"t"}`,
-		"no token":      `{"router":"192.168.1.1","settings":{"format":"kmvpn-settings","version":1,"secrets_included":false,"settings":{}}}`,
 		"http feed":     `{"router":"192.168.1.1","feed_url":"http://example.com/feed","feed_token":"t","settings":` + settingsDoc + `}`,
 		"feed userinfo": `{"router":"192.168.1.1","feed_url":"https://user:pass@example.com/feed","feed_token":"t","settings":` + settingsDoc + `}`,
 		"feed no host":  `{"router":"192.168.1.1","feed_url":"https:///feed","feed_token":"t","settings":` + settingsDoc + `}`,
@@ -56,6 +55,16 @@ func TestLoadConfig(t *testing.T) {
 		if _, err := loadConfig(writeConfig(t, body)); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
+	}
+}
+
+func TestLoadConfigNoFeedToken(t *testing.T) {
+	// the default feed is public: no feed_token and no
+	// settings.update.token is a usable config (settings still
+	// required, see "no settings" above)
+	c, err := loadConfig(writeConfig(t, `{"router":"192.168.1.1","settings":{"format":"kmvpn-settings","version":1,"secrets_included":false,"settings":{}}}`))
+	if err != nil || c.FeedToken != "" {
+		t.Fatalf("no-token config: %+v, %v", c, err)
 	}
 }
 

@@ -171,7 +171,7 @@ func perm(m fs.FileMode) int64 {
 	if m&0o111 != 0 {
 		return 0o755
 	}
-	if m&0o077 == 0 { // private file, e.g. the embedded feed token
+	if m&0o077 == 0 { // private file, e.g. a config holding a password
 		return 0o600
 	}
 	return 0o644

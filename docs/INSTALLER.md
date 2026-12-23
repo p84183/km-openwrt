@@ -40,8 +40,8 @@
 | `router` | 路由器位址（必填） |
 | `ssh_port` | 預設 22 |
 | `root_password` | 選填；沒寫就執行時輸入（不回顯） |
-| `feed_url` | 空 = 預設私有 feed；自訂必須是 `https://` |
-| `feed_token` | 私有 feed 的唯讀 token；沒寫用 `settings.update.token` |
+| `feed_url` | 空 = 預設公開 feed；自訂必須是 `https://` |
+| `feed_token` | 選填：自架私有 feed 的唯讀 token，預設公開 feed 不用寫；沒寫用 `settings.update.token`（同樣選填） |
 | `settings` | 共用設定；欄位不存在 = 不動路由器現有值（version 1 檔案的 channel 除外，視同 stable） |
 
 更新 channel 放在 `settings.update.channel`（`stable`／`test`，沒寫 = stable）：安裝器從該 channel 下載套件，同一份 settings 也會把 channel 存到路由器，之後的線上／自動更新跟著它。未知值直接拒絕。網頁表單沒有 channel 欄位，表單安裝用 stable（同其他進階欄位，覆蓋儲存時不保留）。
@@ -52,9 +52,9 @@
 
 ### 網頁表單（雙擊）
 
-不給 `-config` 直接執行（雙擊執行檔）會在本機開網頁表單：只綁 `127.0.0.1` 的隨機 port、網址帶隨機 token，自動開瀏覽器（開不了就印出網址自己貼）。填路由器位址、root 密碼、feed token、帳號密碼、線路／模式／四項防護／on-off（預設同 LuCI）後按「安裝」。線路選單開啟時直接抓最新清單（`GetLines` 不需帳號，`Account=0`，同 App 登入前與 `scripts/update-lines.sh`；官方 https 位址，表單不能改），依國家分組：選國家 = 任一線路（`server_id` 0）、選指定伺服器 = 只用那台，語意同 LuCI；抓不到顯示原因並可手動填 `line_id`／`server_id`，頁面顯示進度與成敗；第一次連線的 SSH host key 指紋會顯示在頁面，確認後才送出密碼。裝完按「關閉」結束安裝器。
+不給 `-config` 直接執行（雙擊執行檔）會在本機開網頁表單：只綁 `127.0.0.1` 的隨機 port、網址帶隨機 token，自動開瀏覽器（開不了就印出網址自己貼）。填路由器位址、root 密碼、feed token（選填，預設公開 feed 留空）、帳號密碼、線路／模式／四項防護／on-off（預設同 LuCI）後按「安裝」。線路選單開啟時直接抓最新清單（`GetLines` 不需帳號，`Account=0`，同 App 登入前與 `scripts/update-lines.sh`；官方 https 位址，表單不能改），依國家分組：選國家 = 任一線路（`server_id` 0）、選指定伺服器 = 只用那台，語意同 LuCI；抓不到顯示原因並可手動填 `line_id`／`server_id`，頁面顯示進度與成敗；第一次連線的 SSH host key 指紋會顯示在頁面，確認後才送出密碼。裝完按「關閉」結束安裝器。
 
-「儲存設定檔」把表單寫到 `./kmvpn-installer.json`（權限 0600，Windows 盡力；覆蓋既有檔案前會先問）。可選含不含秘密：含秘密的檔案等同鑰匙；不含秘密時秘密欄位省略（`secrets_included: false`），要用 CLI 前需補回。下次開啟表單會自動讀取預填：非秘密欄位直接填好，密碼欄留空並提示「已儲存，留空沿用」——秘密不進頁面原始碼，留空時由安裝器沿用已儲存的值（root 密碼只沿用給同一台路由器、帳號密碼只沿用給同一帳號）。只有 `router`／`feed_token`、沒有 `settings` 的手寫檔案也能預填（設定由表單補上；CLI 仍需要 `settings`）。設定檔損壞時頁面顯示錯誤，可重新填寫覆蓋。表單只管理上面列的欄位，覆蓋時檔案裡其他設定（例如進階欄位）不會保留；`feed_url` 例外，會沿用已儲存的值。
+「儲存設定檔」把表單寫到 `./kmvpn-installer.json`（權限 0600，Windows 盡力；覆蓋既有檔案前會先問）。可選含不含秘密：含秘密的檔案等同鑰匙；不含秘密時秘密欄位省略（`secrets_included: false`）；CLI 照樣能讀，root 密碼執行時輸入、帳號密碼沿用路由器現值（新路由器沒有現值時要先補回）。下次開啟表單會自動讀取預填：非秘密欄位直接填好，密碼欄留空並提示「已儲存，留空沿用」——秘密不進頁面原始碼，留空時由安裝器沿用已儲存的值（root 密碼只沿用給同一台路由器、帳號密碼只沿用給同一帳號）。只有 `router`／`feed_token`、沒有 `settings` 的手寫檔案也能預填（設定由表單補上；CLI 仍需要 `settings`）。設定檔損壞時頁面顯示錯誤，可重新填寫覆蓋。表單只管理上面列的欄位，覆蓋時檔案裡其他設定（例如進階欄位）不會保留；`feed_url` 例外，會沿用已儲存的值。
 
 ### CLI 設定檔
 

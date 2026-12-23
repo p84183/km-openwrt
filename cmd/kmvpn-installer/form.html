@@ -60,7 +60,7 @@
     <div class="hint" id="hint_root_password"></div>
     <label for="feed_token">feed token</label>
     <input type="password" id="feed_token" name="feed_token" autocomplete="off">
-    <div class="hint" id="hint_feed_token">私有 feed 的唯讀 token，必填（除非已儲存，或已儲存自訂 feed_url）。</div>
+    <div class="hint" id="hint_feed_token">選填。預設的公開 feed 不用填；自架的私有 feed 才填唯讀 token。</div>
     <div class="row">
       <div>
         <label for="account">KM 帳號</label>
@@ -109,8 +109,8 @@
       <legend>儲存設定檔</legend>
       <label class="check"><input type="checkbox" id="save_secrets" checked>
         <span>儲存時包含秘密（root 密碼、帳號密碼、feed token）<br>
-        <span class="warn">含秘密的檔案等同鑰匙：拿到的人能登入帳號與路由器、下載私有 feed。檔案權限 0600，不要外流。</span></span></label>
-      <div class="hint">「儲存設定檔」寫到 <span id="config_path">./kmvpn-installer.json</span>，下次開啟自動預填；不含秘密的檔案要用 CLI 前需先補回秘密。</div>
+        <span class="warn">含秘密的檔案等同鑰匙：拿到的人能登入帳號與路由器。檔案權限 0600，不要外流。</span></span></label>
+      <div class="hint">「儲存設定檔」寫到 <span id="config_path">./kmvpn-installer.json</span>，下次開啟自動預填；不含秘密的檔案 CLI 照樣能讀，root 密碼執行時輸入。</div>
     </fieldset>
     <div class="buttons">
       <button type="submit" class="primary" id="install_btn">安裝</button>

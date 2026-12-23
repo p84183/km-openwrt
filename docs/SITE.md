@@ -9,8 +9,9 @@
 裡面只留頁面與 `downloads/.gitignore`（下載檔部署時放入），
 部署細節與 private repo 名稱不隨站公開。
 
-頁面公開是刻意的：`kmvpn-installer` 本身不含秘密。真正需要保護的是
-feed token 與內建 token 的 LuCI 套件，兩者都不放在本站，頁面只註明向管理員索取。
+頁面公開是刻意的：`kmvpn-installer` 與 LuCI 套件都不含秘密（feed 公開、
+不需 token，DECISIONS D6j）。LuCI 套件目前不在本站提供下載，頁面只註明
+向管理員索取；改連公開 Release 是之後的步驟。
 
 ## 下載連結與檔案
 

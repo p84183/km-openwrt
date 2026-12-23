@@ -65,9 +65,6 @@
 				"/usr/libexec/kmvpn-setup info": [
 					"exec"
 				],
-				"/usr/libexec/kmvpn-setup token": [
-					"exec"
-				],
 				"/usr/libexec/kmvpn-setup prepare": [
 					"exec"
 				],
