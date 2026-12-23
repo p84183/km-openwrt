@@ -287,6 +287,21 @@ func (c *Client) switchMode(mode string) (err error) {
 	if oldDNS != nil {
 		_ = c.setupDNS() // already running: cannot fail
 	}
+	if c.up == nil {
+		// tunnel down: dnsWant is still recomputed for the new mode
+		// and reconciled before the old forwarder is closed below,
+		// or dnsmasq would keep pointing at a forwarder that no
+		// longer runs (split -> vpn with the kill switch off), with
+		// want/have agreeing and no red text. A failure here is red
+		// and fwWatch retries it.
+		want := ""
+		if c.pinWanted() {
+			want = c.dnsListenServer()
+		}
+		c.setDNSWant(want)
+		c.reconcilePinLocked()
+		_ = c.runHook("flush", nil) // answers cached for the old mode
+	}
 	if c.up != nil {
 		c.up.pointDNSGuardLocked()
 		_ = c.runHook("flush", nil) // answers cached for the old mode

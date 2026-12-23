@@ -292,9 +292,10 @@ func (c *Client) retryGuard() {
 		return
 	}
 	c.guardMu.Lock()
-	defer c.guardMu.Unlock()
 	c.retryGuardLocked()
 	c.reconcilePinLocked()
+	c.guardMu.Unlock()
+	c.retryOtherFirewall() // the guard may have just loaded: leftovers can go now
 }
 
 func (c *Client) retryGuardLocked() {
@@ -309,10 +310,11 @@ func (c *Client) retryGuardLocked() {
 	c.guard, c.guardErr, c.guardPending = g, "", nil
 	log.Printf("guard loaded on a later try")
 	text := c.guardErrorTextLocked()
-	c.guardErrShown = text
-	c.status.update(func(s *Status) {
+	if c.status.update(func(s *Status) {
 		s.KillSwitch, s.DNSRedirect, s.BlockIPv6, s.GuardError = g.KillSwitch, g.DNSRedirect, g.BlockIPv6, text
-	})
+	}) {
+		c.guardErrShown = text
+	}
 	c.flushAccel("guard loaded")
 	c.maybeReleaseHoldLocked()
 }
@@ -355,7 +357,15 @@ func Cleanup(cfg *Config) error {
 	c := &Client{cfg: cfg, pid: os.Getpid(), status: newStatusWriter(cfg.StateDir), dnsWait: dnsRestartWait}
 	unlock, err := c.lockGuard()
 	if err != nil {
-		return fmt.Errorf("cleanup: %w", err) // without the lock, removing could take a new owner's guard
+		// without the lock, removing could take a new owner's guard;
+		// with no kmvpn running, the failure still goes red in the
+		// stopped status instead of leaving the old status standing
+		err = fmt.Errorf("cleanup: %w", err)
+		// rechecked by the status writer right before the rename:
+		// a kmvpn that starts meanwhile owns the status, not cleanup
+		c.status.allow = func() bool { _, alive := c.ownerAlive(); return !alive }
+		c.status.update(func(s *Status) { s.State, s.GuardError = StateStopped, err.Error() })
+		return err
 	}
 	defer unlock()
 	if pid, alive := c.ownerAlive(); alive {
@@ -378,7 +388,15 @@ func Cleanup(cfg *Config) error {
 	}
 	ntpRouteDown()
 	if cfg.shuttingDown() {
-		return ntpErr // guard and DNS stay until the very end (see below)
+		// guard and DNS stay until the very end; an NTP removal
+		// failure still goes red in the stopped status (LuCI does
+		// not show ntp_error while stopped, so it rides GuardError)
+		if ntpErr != nil {
+			c.status.update(func(s *Status) {
+				s.State, s.GuardError, s.NTPError = StateStopped, ntpErr.Error(), ""
+			})
+		}
+		return ntpErr
 	}
 	errs = append(errs, ntpErr)
 	dnsErr := c.restoreDNS()
@@ -392,25 +410,27 @@ func Cleanup(cfg *Config) error {
 		}
 	}
 	errs = append(errs, guardErr)
+	var accelErr error
 	if err := restoreAccel(cfg); err != nil {
-		errs = append(errs, fmt.Errorf("hardware acceleration not restored: %w", err))
+		accelErr = fmt.Errorf("hardware acceleration not restored: %w", err)
+		errs = append(errs, accelErr)
 	}
 	_ = os.Remove(c.fwBackendFile())
 	err = errors.Join(errs...)
+	// each failure shown once: dns in DNSError (shown while stopped),
+	// guard/NTP/accel in GuardError (ntp_error/accel_error are not)
+	guardText := ""
+	if e := errors.Join(guardErr, ntpErr, accelErr); e != nil {
+		guardText = e.Error()
+	}
 	c.status.update(func(s *Status) {
 		s.State, s.KillSwitchPaused = StateStopped, false
 		if guardErr == nil {
 			s.KillSwitch, s.DNSRedirect, s.BlockIPv6 = false, false, false
 		}
-		s.GuardError, s.DNSError, s.NTPError = "", "", ""
-		if err != nil {
-			s.GuardError = err.Error()
-		}
+		s.GuardError, s.DNSError, s.NTPError = guardText, "", ""
 		if dnsErr != nil {
 			s.DNSError = dnsErr.Error()
-		}
-		if ntpErr != nil {
-			s.NTPError = ntpErr.Error()
 		}
 	})
 	if err != nil {
@@ -526,6 +546,10 @@ func (c *Client) takeOver() {
 	c.cnMu.Unlock()
 	unlock, _ := c.lockGuard()
 	defer unlock()
+	if b, err := os.ReadFile(c.ownerFile()); err == nil {
+		pid, _ := strconv.Atoi(strings.TrimSpace(string(b)))
+		c.prevOwner.Store(int64(pid))
+	}
 	_ = c.claimOwner() // a failure is red (claimErr) and retried by fwWatch
 	c.chooseFirewall()
 	c.guardMu.Lock()
@@ -536,7 +560,7 @@ func (c *Client) takeOver() {
 	// the other backend's rules go only once this one's are in place: if
 	// they failed, whatever an older kmvpn left keeps blocking
 	c.guardMu.Lock()
-	guardOK := c.guardErr == ""
+	guardOK := c.guardErr == "" && c.guardPending == nil
 	c.guardMu.Unlock()
 	if err := c.removeOtherFirewall(guardOK); err != nil {
 		// leftovers of the other backend keep blocking (fail-closed)
@@ -568,11 +592,12 @@ func (c *Client) maybeReleaseHoldLocked() {
 		return
 	}
 	c.dnsMu.Lock()
-	known := c.dnsKnown
+	known, dnsErr := c.dnsKnown, c.dnsErr
 	c.dnsMu.Unlock()
-	if !known {
-		return // dnsmasq not confirmed where it should point (a stale
-		// pin to a dead forwarder is not a completed takeover)
+	if !known || dnsErr != "" {
+		return // dnsmasq not confirmed where it should point, or not
+		// answering there (a stale pin to a dead forwarder, or a dead
+		// dnsmasq, is not a completed takeover)
 	}
 	if c.wantKS && !c.guard.KillSwitch {
 		return
@@ -614,9 +639,10 @@ func (c *Client) ownerAlive() (int, bool) {
 }
 
 // procIsKmvpn checks /proc/<pid>/comm and that the command line is the
-// daemon ("kmvpn run ..."), so a stale pid file never makes cleanup
-// skip (or fw-restore signal) an unrelated program, or a kmvpn
-// subcommand (lines, cnip update) that reused the pid.
+// daemon ("kmvpn run ...": argv[1] is "run", not just some later
+// argument), so a stale pid file never makes cleanup skip (or
+// fw-restore signal) an unrelated program, or a kmvpn subcommand
+// (lines, cnip update) that reused the pid.
 func procIsKmvpn(pid int) bool {
 	comm, err := os.ReadFile(fmt.Sprintf("/proc/%d/comm", pid))
 	if err != nil || strings.TrimSpace(string(comm)) != "kmvpn" {
@@ -626,10 +652,6 @@ func procIsKmvpn(pid int) bool {
 	if err != nil {
 		return false
 	}
-	for _, arg := range strings.Split(string(cmdline), "\x00") {
-		if arg == "run" {
-			return true
-		}
-	}
-	return false
+	args := strings.Split(strings.TrimRight(string(cmdline), "\x00"), "\x00")
+	return len(args) >= 2 && args[1] == "run"
 }

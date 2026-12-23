@@ -77,18 +77,24 @@ func blockingHook(t *testing.T, dir, hook, hookLog string) {
 	}
 }
 
-// TestHelperProcess is the fake daemon for owner tests: re-executed
-// through a symlink named kmvpn with a "run" argument, so comm and
-// cmdline look like the real daemon's. It only sleeps.
-func TestHelperProcess(t *testing.T) {
+// The fake daemon for owner tests: re-executed through a symlink named
+// kmvpn with argv[1] "run" (or a subcommand), so comm and cmdline look
+// like the real thing. init sleeps before the test framework can parse
+// "run" as a positional argument and run the whole suite recursively.
+func init() {
 	if os.Getenv("KMVPN_TEST_HELPER") == "1" {
 		time.Sleep(30 * time.Second)
+		os.Exit(0)
 	}
 }
 
-// startHelperKmvpn starts a process procIsKmvpn accepts as the daemon.
-func startHelperKmvpn(t *testing.T, dir string) *exec.Cmd {
+// startHelperKmvpn starts a process with comm kmvpn and the given
+// arguments ("run" by default: what procIsKmvpn accepts as the daemon).
+func startHelperKmvpn(t *testing.T, dir string, args ...string) *exec.Cmd {
 	t.Helper()
+	if len(args) == 0 {
+		args = []string{"run"}
+	}
 	sub, err := os.MkdirTemp(dir, "helper")
 	if err != nil {
 		t.Fatal(err)
@@ -97,13 +103,16 @@ func startHelperKmvpn(t *testing.T, dir string) *exec.Cmd {
 	if err := os.Symlink(os.Args[0], link); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command(link, "-test.run=TestHelperProcess", "--", "run")
+	cmd := exec.Command(link, args...)
 	cmd.Env = append(os.Environ(), "KMVPN_TEST_HELPER=1")
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
-	waitFor(t, "helper kmvpn running", func() bool { return procIsKmvpn(cmd.Process.Pid) })
+	waitFor(t, "helper kmvpn running", func() bool {
+		b, err := os.ReadFile(fmt.Sprintf("/proc/%d/comm", cmd.Process.Pid))
+		return err == nil && strings.TrimSpace(string(b)) == "kmvpn"
+	})
 	return cmd
 }
 
@@ -814,9 +823,14 @@ func TestDeadDnsmasqForcedRestart(t *testing.T) {
 	dnsmasqAddr = hold.LocalAddr().String()
 	_ = hold.Close()
 	defer func() { dnsmasqAddr = oldAddr }()
+	marker := filepath.Join(dir, "shutdown")
+	_ = os.WriteFile(marker, nil, 0o644)
 	c.takeOver()
 	if st := statusOf(t, dir); !strings.Contains(st.DNSError, "does not answer") {
 		t.Fatalf("dead dnsmasq not red: %+v", st)
+	}
+	if !fileExists(marker) {
+		t.Fatal("marker released although dnsmasq does not answer")
 	}
 	c.fwTick("check", false)
 	if h := readFile(t, hookLog); !strings.Contains(h, "force=1") {
@@ -825,10 +839,23 @@ func TestDeadDnsmasqForcedRestart(t *testing.T) {
 	if st := statusOf(t, dir); !strings.Contains(st.DNSError, "does not answer") {
 		t.Fatalf("dns_error cleared while dnsmasq still dead: %+v", st)
 	}
-	c.dnsWait = 0 // dnsmasq answers again (the wait is what checks)
+	if !fileExists(marker) {
+		t.Fatal("marker released while dnsmasq is still dead")
+	}
+	// dnsmasq answers again: reconcile's dead branch clears dnsErr
+	// when dnsAnswers succeeds (that check is TestWaitDNS; UDP echo
+	// is blocked in some sandboxes, so clear it as that branch does)
+	c.setDNSError("")
+	_ = os.Remove(hookLog)
 	c.fwTick("check", false)
+	if h := readFile(t, hookLog); h != "" {
+		t.Fatalf("dnsmasq restarted although it answers again:\n%s", h)
+	}
 	if st := statusOf(t, dir); st.DNSError != "" {
 		t.Fatalf("dns_error left after dnsmasq came back: %+v", st)
+	}
+	if fileExists(marker) {
+		t.Fatal("marker held after dnsmasq came back")
 	}
 }
 
@@ -906,6 +933,11 @@ func TestOwnerPidReuse(t *testing.T) {
 	daemon := startHelperKmvpn(t, dir)
 	if !procIsKmvpn(daemon.Process.Pid) {
 		t.Fatal("daemon (kmvpn run) not recognized")
+	}
+	// a subcommand whose later argument happens to be "run" is not it
+	fake := startHelperKmvpn(t, dir, "lines", "run")
+	if procIsKmvpn(fake.Process.Pid) {
+		t.Fatal("kmvpn subcommand with a run argument counted as the daemon")
 	}
 }
 
@@ -1026,6 +1058,8 @@ func TestStopAndCleanupRemoveFailure(t *testing.T) {
 	}
 	if st := statusOf(t, dir); st.State != StateStopped || st.GuardError == "" || st.DNSError == "" {
 		t.Fatalf("cleanup failure not red in the stopped status: %+v", st)
+	} else if strings.Contains(st.GuardError, st.DNSError) {
+		t.Fatalf("cleanup dns failure shown twice: %+v", st)
 	}
 	_ = os.Remove(filepath.Join(dir, "fail"))
 	_ = os.Remove(filepath.Join(dir, "fail-hook"))
@@ -1034,5 +1068,303 @@ func TestStopAndCleanupRemoveFailure(t *testing.T) {
 	}
 	if st := statusOf(t, dir); st.GuardError != "" || st.DNSError != "" || st.KillSwitch {
 		t.Fatalf("stopped red text left after cleanup succeeded: %+v", st)
+	}
+}
+
+// A claim that keeps failing must not steal ownership back from a newer
+// kmvpn that claimed meanwhile, and while it fails (previous owner dead)
+// ensure and the DNS reconcile still keep the block in place, red.
+func TestClaimRetryYieldsToNewerOwner(t *testing.T) {
+	dir, _ := statefulNft(t)
+	hook, hookLog := hookScript(t, dir)
+	c := testClient()
+	c.cfg.StateDir, c.cfg.Hook, c.pid = dir, hook, 424242
+	c.status = newStatusWriter(dir)
+	c.dns.Store(&dnsproxy.Proxy{})
+	_ = os.WriteFile(filepath.Join(dir, "owner.pid"), []byte("999999"), 0o644) // previous owner, dead
+	_ = os.MkdirAll(filepath.Join(dir, "owner.pid.tmp.424242", "x"), 0o755)    // claim cannot be written
+	marker := filepath.Join(dir, "shutdown")
+	_ = os.WriteFile(marker, nil, 0o644)
+	_ = os.WriteFile(filepath.Join(dir, "fail-hook"), nil, 0o644) // pin fails too
+	c.takeOver()
+	if st := statusOf(t, dir); !strings.Contains(st.GuardError, "owner claim") {
+		t.Fatalf("claim failure not red: %+v", st)
+	}
+
+	// claim still failing: ensure puts the guard back and the pin is
+	// reconciled anyway; the marker stays held and the red text stays
+	_ = os.Remove(filepath.Join(dir, "fail-hook"))
+	_ = os.Remove(filepath.Join(dir, "table-"+guardNftTable)) // fw4 reload
+	_ = os.Remove(hookLog)
+	c.fwTick("check", false)
+	if !fileExists(filepath.Join(dir, "table-"+guardNftTable)) {
+		t.Fatal("ensure did not run while the claim was failing")
+	}
+	if h := readFile(t, hookLog); !strings.Contains(h, "hook dns "+c.dnsListenServer()) || !c.dnsPinned.Load() {
+		t.Fatalf("DNS not reconciled while the claim was failing:\n%s", h)
+	}
+	if st := statusOf(t, dir); !strings.Contains(st.GuardError, "owner claim") {
+		t.Fatalf("claim red text gone while still failing: %+v", st)
+	}
+	if !fileExists(marker) {
+		t.Fatal("marker released although the claim failed")
+	}
+
+	// a newer kmvpn claims and writes its status: the retry must yield,
+	// not steal ownership or overwrite the status back
+	daemon := startHelperKmvpn(t, dir)
+	_ = os.WriteFile(filepath.Join(dir, "owner.pid"), []byte(strconv.Itoa(daemon.Process.Pid)), 0o644)
+	_ = os.WriteFile(filepath.Join(dir, "status.json"), []byte(`{"state":"connected","updated":1}`), 0o644)
+	c.fwTick("check", false)
+	if b := readFile(t, filepath.Join(dir, "owner.pid")); b != strconv.Itoa(daemon.Process.Pid) {
+		t.Fatalf("claim retry stole ownership back: owner.pid=%s", b)
+	}
+	if errText(&c.claimErr) != "" {
+		t.Fatal("claimErr not cleared on yielding to the newer owner")
+	}
+	if st := statusOf(t, dir); st.State != StateConnected || st.GuardError != "" {
+		t.Fatalf("newer kmvpn's status overwritten: %+v", st)
+	}
+	if err := c.init(context.Background()); !errors.Is(err, errSuperseded) {
+		t.Fatalf("init after yielding: %v, want errSuperseded", err)
+	}
+}
+
+// The previous owner still exiting is not a newer one: a claim retry may
+// overwrite it (that is the takeover), once the write works again.
+func TestClaimRetryOverwritesPreviousOwner(t *testing.T) {
+	dir, _ := statefulNft(t)
+	hook, _ := hookScript(t, dir)
+	daemon := startHelperKmvpn(t, dir) // the previous kmvpn, still running
+	_ = os.WriteFile(filepath.Join(dir, "owner.pid"), []byte(strconv.Itoa(daemon.Process.Pid)), 0o644)
+	c := testClient()
+	c.cfg.StateDir, c.cfg.Hook, c.pid = dir, hook, 424243
+	c.status = newStatusWriter(dir)
+	c.dns.Store(&dnsproxy.Proxy{})
+	_ = os.MkdirAll(filepath.Join(dir, "owner.pid.tmp.424243", "x"), 0o755)
+	marker := filepath.Join(dir, "shutdown")
+	_ = os.WriteFile(marker, nil, 0o644)
+	c.takeOver()
+	_ = os.Remove(filepath.Join(dir, "table-"+guardNftTable))
+	c.fwTick("check", false) // claim still blocked, ensure still runs
+	if c.tookOver.Load() || errText(&c.claimErr) == "" {
+		t.Fatal("yielded to the previous owner instead of retrying the claim")
+	}
+	if !fileExists(filepath.Join(dir, "table-"+guardNftTable)) {
+		t.Fatal("ensure did not run while the claim was failing")
+	}
+	_ = os.RemoveAll(filepath.Join(dir, "owner.pid.tmp.424243"))
+	c.fwTick("check", false)
+	if !c.isOwner() || errText(&c.claimErr) != "" {
+		t.Fatal("claim retry did not take over from the previous owner")
+	}
+	if st := statusOf(t, dir); st.GuardError != "" {
+		t.Fatalf("claim red text left after the claim succeeded: %+v", st)
+	}
+	if fileExists(marker) {
+		t.Fatal("marker held after the claim succeeded")
+	}
+}
+
+// The other backend's guard is only removed once the chosen guard is
+// loaded; until then otherErr stays red (a pause is not silently blocked
+// by the stale kill switch) and fwWatch retries the removal.
+func TestOtherBackendLeftoverWaitsForGuard(t *testing.T) {
+	f := withFakeIpt(t)
+	f.save[false] = savedGuard // iptables leftovers: guard + NTP chains
+	dir, _ := statefulNft(t)
+	hook, _ := hookScript(t, dir)
+	c := testClient()
+	c.cfg.StateDir, c.cfg.Hook = dir, hook
+	c.status = newStatusWriter(dir)
+	c.dns.Store(&dnsproxy.Proxy{})
+	_ = os.WriteFile(filepath.Join(dir, "fail"), nil, 0o644) // chosen guard cannot load
+	c.takeOver()
+	if st := statusOf(t, dir); !strings.Contains(st.GuardError, "other firewall backend") {
+		t.Fatalf("other backend leftover not red while the guard is not loaded: %+v", st)
+	}
+	if strings.Contains(strings.Join(f.calls, "\n"), "-D FORWARD") {
+		t.Fatal("other guard removed before the chosen guard was loaded")
+	}
+	c.fwTick("check", false) // guard still not loaded: not cleared, not removed
+	if c.otherErr == "" || strings.Contains(strings.Join(f.calls, "\n"), "-D FORWARD") {
+		t.Fatalf("otherErr cleared while the guard is not loaded: %q", c.otherErr)
+	}
+	c.pauseKillSwitch() // paused, but the stale guard may still block: say so
+	if st := statusOf(t, dir); !st.KillSwitchPaused || !strings.Contains(st.GuardError, "other firewall backend") {
+		t.Fatalf("pause blocked by the leftover without red text: %+v", st)
+	}
+
+	_ = os.Remove(filepath.Join(dir, "fail"))
+	f.calls = nil
+	c.fwTick("check", true) // guard loads (paused), then the leftover goes
+	if !strings.Contains(strings.Join(f.calls, "\n"), "-D FORWARD -i br-lan -j kmvpn_guard") {
+		t.Fatalf("other guard not removed once the chosen guard loaded:\n%s", strings.Join(f.calls, "\n"))
+	}
+	if c.otherErr != "" {
+		t.Fatalf("otherErr left after the removal succeeded: %q", c.otherErr)
+	}
+	if st := statusOf(t, dir); st.GuardError != "" {
+		t.Fatalf("other backend red text left after removal: %+v", st)
+	}
+}
+
+// Switching mode with the tunnel down recomputes dnsWant and reconciles
+// it before the forwarder is closed: dnsmasq must not be left pointing
+// at a dead forwarder with want/have agreeing and no red text.
+func TestSwitchModeTunnelDownDNS(t *testing.T) {
+	dir, _ := statefulNft(t)
+	hook, hookLog := hookScript(t, dir)
+	cn := filepath.Join(dir, "cn.txt")
+	_ = os.WriteFile(cn, []byte("1.0.1.0/24\n"), 0o644)
+	off := false
+	c := testClient()
+	c.cfg.StateDir, c.cfg.Hook = dir, hook
+	c.cfg.Mode, c.cfg.ChosenMode = "smart", "smart"
+	c.cfg.KillSwitch, c.cfg.BlockIPv6 = &off, &off
+	c.cfg.CNRouteFile, c.cfg.CNUpdateFile = cn, cn+".none"
+	c.cfg.DNSListen = "127.0.0.1:0"
+	c.status = newStatusWriter(dir)
+	if err := c.loadCN(); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.setupDNS(); err != nil { // split DNS forwarder
+		t.Fatal(err)
+	}
+	c.guard, c.wantKS = c.guardOptions(), false
+	c.armKillSwitch()
+	// as after a connected session: dnsmasq on the forwarder, confirmed
+	listen := c.dnsListenServer()
+	c.setDNSWant(listen)
+	c.dnsMu.Lock()
+	c.dnsHave, c.dnsKnown = listen, true
+	c.dnsMu.Unlock()
+	c.dnsPinned.Store(true)
+
+	// smart -> global, tunnel down: the forwarder goes away, so
+	// dnsmasq must be moved off it first; a hook failure is red
+	_ = os.WriteFile(filepath.Join(dir, "fail-hook"), nil, 0o644)
+	_ = os.Remove(hookLog)
+	if err := c.chooseMode("global", "global"); err != nil {
+		t.Fatal(err)
+	}
+	if c.dns.Load() != nil {
+		t.Fatal("forwarder still running in global mode without the kill switch")
+	}
+	c.dnsMu.Lock()
+	want := c.dnsWant
+	c.dnsMu.Unlock()
+	if want != "" {
+		t.Fatalf("dnsWant %q after switching down, want \"\"", want)
+	}
+	if h := readFile(t, hookLog); !strings.Contains(h, "hook dns \n") {
+		t.Fatalf("dnsmasq not moved off the closing forwarder:\n%s", h)
+	}
+	if st := statusOf(t, dir); !strings.Contains(st.DNSError, "not restored") {
+		t.Fatalf("failed unpin on mode switch not red: %+v", st)
+	}
+	_ = os.Remove(filepath.Join(dir, "fail-hook"))
+	_ = os.Remove(hookLog)
+	c.fwTick("check", false) // fwWatch retries the unpin
+	if h := readFile(t, hookLog); !strings.Contains(h, "hook dns \n") || c.dnsPinned.Load() {
+		t.Fatalf("unpin not retried by fwWatch:\n%s", h)
+	}
+	if st := statusOf(t, dir); st.DNSError != "" {
+		t.Fatalf("dns_error left after the unpin succeeded: %+v", st)
+	}
+
+	// global -> smart, tunnel down, kill switch off: the forwarder
+	// starts but dnsmasq stays on the normal upstream until the
+	// tunnel is up (down state), then pointDNS pins it for split DNS
+	if err := c.chooseMode("smart", "smart"); err != nil {
+		t.Fatal(err)
+	}
+	defer c.dns.Load().Close()
+	c.dnsMu.Lock()
+	want = c.dnsWant
+	c.dnsMu.Unlock()
+	if c.dns.Load() == nil || want != "" {
+		t.Fatalf("smart down: forwarder %v dnsWant %q", c.dns.Load(), want)
+	}
+	up := &upState{c: c, vpnDNS: net.IPv4(8, 8, 8, 8)}
+	up.pointDNSLocked()
+	if !c.dnsPinned.Load() {
+		t.Fatal("split DNS not pinned when the tunnel came up")
+	}
+}
+
+// guardErrShown dedups only on a status write that really landed: a
+// failed write (disk full, the same cause as claim/lock failures) must
+// not mark the red text as shown, or it would never come back.
+func TestGuardErrorShownOnlyWhenWritten(t *testing.T) {
+	dir, _ := statefulNft(t)
+	hook, _ := hookScript(t, dir)
+	c := testClient()
+	c.cfg.StateDir, c.cfg.Hook = dir, hook
+	c.status = newStatusWriter(dir)
+	c.dns.Store(&dnsproxy.Proxy{})
+	c.takeOver()
+
+	blocker := filepath.Join(dir, "status.json.tmp."+strconv.Itoa(os.Getpid()))
+	_ = os.MkdirAll(filepath.Join(blocker, "x"), 0o755) // status writes fail
+	c.guardMu.Lock()
+	c.ensureErr = "ensure failed for test"
+	c.guardMu.Unlock()
+	c.armKillSwitch() // rewrites GuardError, but the write fails
+	if strings.Contains(c.guardErrShown, "ensure failed") {
+		t.Fatal("arm marked the red text shown although the status write failed")
+	}
+	c.publishGuardError()
+	if strings.Contains(c.guardErrShown, "ensure failed") {
+		t.Fatal("publish marked the red text shown although the status write failed")
+	}
+	_ = os.RemoveAll(blocker)
+	c.publishGuardError() // fwWatch does this every tick
+	if st := statusOf(t, dir); !strings.Contains(st.GuardError, "ensure failed") {
+		t.Fatalf("red text not republished after the status write recovered: %+v", st)
+	}
+
+	// pause has the same dedup path
+	_ = os.MkdirAll(filepath.Join(blocker, "x"), 0o755)
+	c.guardMu.Lock()
+	c.ensureErr, c.guardErr = "", "guard failed for test"
+	c.guardMu.Unlock()
+	c.pauseKillSwitch()
+	if strings.Contains(c.guardErrShown, "guard failed") {
+		t.Fatal("pause marked the red text shown although the status write failed")
+	}
+	_ = os.RemoveAll(blocker)
+	c.publishGuardError()
+	if st := statusOf(t, dir); !strings.Contains(st.GuardError, "guard failed") {
+		t.Fatalf("pause red text not republished after recovery: %+v", st)
+	}
+}
+
+// Cleanup failures that return early still go red in the stopped
+// status: no flock, and NTP removal failing while shutting down.
+func TestCleanupFailureRedStopped(t *testing.T) {
+	dir := t.TempDir()
+	_ = os.Mkdir(filepath.Join(dir, "guard.lock"), 0o755) // flock cannot be taken
+	_ = os.WriteFile(filepath.Join(dir, "status.json"), []byte(`{"state":"connected","updated":1}`), 0o644)
+	cfg := testClient().cfg
+	cfg.StateDir, cfg.Hook = dir, ""
+	if err := Cleanup(cfg); err == nil || !strings.Contains(err.Error(), "guard lock") {
+		t.Fatalf("cleanup flock failure: %v", err)
+	}
+	if st := statusOf(t, dir); st.State != StateStopped || !strings.Contains(st.GuardError, "guard lock") {
+		t.Fatalf("cleanup flock failure not red in the stopped status: %+v", st)
+	}
+
+	dir2, _ := statefulNft(t)
+	_ = os.WriteFile(filepath.Join(dir2, "fail"), nil, 0o644)     // NTP removal fails
+	_ = os.WriteFile(filepath.Join(dir2, "shutdown"), nil, 0o644) // shutting down
+	cfg2 := testClient().cfg
+	cfg2.StateDir, cfg2.Hook = dir2, ""
+	if err := Cleanup(cfg2); err == nil || !strings.Contains(err.Error(), "NTP bypass not removed") {
+		t.Fatalf("cleanup NTP failure while shutting down: %v", err)
+	}
+	if st := statusOf(t, dir2); st.State != StateStopped ||
+		!strings.Contains(st.GuardError, "NTP bypass not removed") || st.NTPError != "" || st.DNSError != "" {
+		t.Fatalf("cleanup NTP failure not red (once) in the stopped status: %+v", st)
 	}
 }

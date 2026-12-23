@@ -92,14 +92,18 @@ func newStatusWriter(dir string) *statusWriter {
 	return w
 }
 
-func (w *statusWriter) update(f func(*Status)) {
+// update writes the status and reports whether it really landed: a
+// caller that dedups on "already shown" (guardErrShown) must not mark
+// text as published when the write failed or a newer kmvpn owns the
+// file, or the red text would never come back once the disk recovers.
+func (w *statusWriter) update(f func(*Status)) bool {
 	if w == nil {
-		return
+		return false
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.allow != nil && !w.allow() {
-		return // a newer kmvpn writes the status now
+		return false // a newer kmvpn writes the status now
 	}
 	f(&w.s)
 	w.s.Updated = time.Now().Unix()
@@ -114,7 +118,7 @@ func (w *statusWriter) update(f func(*Status)) {
 	err := os.WriteFile(tmp, b, 0o644)
 	if err == nil && w.allow != nil && !w.allow() {
 		_ = os.Remove(tmp)
-		return
+		return false
 	}
 	if err == nil {
 		err = os.Rename(tmp, w.path)
@@ -125,9 +129,10 @@ func (w *statusWriter) update(f func(*Status)) {
 			w.lastErr = msg
 			log.Printf("status not written: %v", err)
 		}
-	} else {
-		w.lastErr = ""
+		return false
 	}
+	w.lastErr = ""
+	return true
 }
 
 func ReadStatus(dir string) ([]byte, error) {

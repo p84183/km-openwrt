@@ -754,6 +754,16 @@ func (c *Client) fwTick(why string, retry bool) {
 		return
 	}
 	if errText(&c.claimErr) != "" {
+		if pid, alive := c.ownerAlive(); alive && int64(pid) != c.prevOwner.Load() {
+			// a newer kmvpn claimed while this one's claim kept
+			// failing: yield instead of stealing ownership back
+			// (its guard and status are the current ones). Clearing
+			// claimErr lets init/cycle exit as superseded.
+			log.Printf("a newer kmvpn (pid %d) took over while the owner claim was failing; yielding", pid)
+			c.claimErr.Store("")
+			c.tookOver.Store(true) // stop writing the status it owns
+			return
+		}
 		if err := c.claimOwner(); err == nil {
 			// the takeover is only now really ours: the old owner
 			// or cleanup may have moved dnsmasq meanwhile
@@ -763,10 +773,14 @@ func (c *Client) fwTick(why string, retry bool) {
 			c.dnsPinned.Store(false)
 		}
 	}
-	if !c.isOwner() {
+	if !c.isOwner() && errText(&c.claimErr) == "" {
 		c.publishGuardError()
 		return
 	}
+	// A claim that still fails falls through: this kmvpn armed the guard
+	// in takeOver and the previous owner is dead or on its way out, so
+	// ensure / DNS reconcile keep the block in place while claimErr
+	// stays red and the shutdown marker stays held.
 	c.guardMu.Lock()
 	if retry {
 		c.retryGuardLocked()
@@ -796,28 +810,11 @@ func (c *Client) fwTick(why string, retry bool) {
 			c.ensureErr = ""
 		}
 	}
-	otherRetry := c.otherErr != ""
-	guardOK := c.guardErr == "" && c.guardPending == nil
 	c.publishGuardErrorLocked()
 	c.maybeReleaseHoldLocked()
 	c.guardMu.Unlock()
 	if fixed {
 		c.flushAccel("firewall rules restored")
 	}
-	if otherRetry {
-		err := c.removeOtherFirewall(guardOK)
-		c.guardMu.Lock()
-		old := c.otherErr
-		if err != nil {
-			c.otherErr = "other firewall backend leftovers not removed: " + err.Error()
-		} else {
-			c.otherErr = ""
-		}
-		if c.otherErr != old {
-			log.Printf("other firewall backend leftovers: %v", err)
-		}
-		c.publishGuardErrorLocked()
-		c.maybeReleaseHoldLocked()
-		c.guardMu.Unlock()
-	}
+	c.retryOtherFirewall()
 }

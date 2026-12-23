@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -77,15 +78,31 @@ func TestStatusWriterAllowRecheck(t *testing.T) {
 	w := newStatusWriter(dir)
 	calls := 0
 	w.allow = func() bool { calls++; return calls == 1 } // claimed mid-write
-	w.update(func(s *Status) { s.State = StateConnected })
+	if w.update(func(s *Status) { s.State = StateConnected }) {
+		t.Fatal("superseded status update reported as written")
+	}
 	if _, err := ReadStatus(dir); err == nil {
 		t.Fatal("superseded status update was renamed into place")
 	}
 	if tmp, _ := filepath.Glob(filepath.Join(dir, "status.json.tmp.*")); len(tmp) != 0 {
 		t.Fatalf("tmp files left behind: %v", tmp)
 	}
+	w.allow = func() bool { return false }
+	if w.update(func(s *Status) { s.State = StateConnected }) {
+		t.Fatal("status update with allow=false reported as written")
+	}
 	w.allow = func() bool { return true }
-	w.update(func(s *Status) { s.State = StateConnected })
+	blocker := filepath.Join(dir, "status.json.tmp."+strconv.Itoa(os.Getpid()))
+	if err := os.Mkdir(blocker, 0o755); err != nil { // the write itself fails
+		t.Fatal(err)
+	}
+	if w.update(func(s *Status) { s.State = StateConnected }) {
+		t.Fatal("failed status write reported as written")
+	}
+	_ = os.Remove(blocker)
+	if !w.update(func(s *Status) { s.State = StateConnected }) {
+		t.Fatal("status update not reported as written")
+	}
 	if _, err := ReadStatus(dir); err != nil {
 		t.Fatal(err)
 	}

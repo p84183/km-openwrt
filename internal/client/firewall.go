@@ -173,7 +173,10 @@ func (c *Client) fwBackendFile() string { return filepath.Join(c.cfg.StateDir, "
 
 // removeOtherFirewall removes the other backend's rules once the chosen one
 // is in place (guard: only if it is): both at once only block more, never
-// less.
+// less. With the chosen guard not in place yet the other guard is left
+// blocking on purpose, but that is not "removed": it returns an error so
+// otherErr stays red and fwWatch retries once the chosen guard loads,
+// instead of a stale kill switch blocking a pause with no red text.
 func (c *Client) removeOtherFirewall(guard bool) error {
 	o := otherFirewall(c.firewall())
 	if o == nil {
@@ -184,11 +187,43 @@ func (c *Client) removeOtherFirewall(guard bool) error {
 		if err := o.guardRemove(); err != nil {
 			errs = append(errs, fmt.Errorf("%s guard not removed: %w", o.name(), err))
 		}
+	} else {
+		errs = append(errs, fmt.Errorf("%s guard not removed yet: the chosen guard is not in place", o.name()))
 	}
 	if err := o.ntpRemove(); err != nil {
 		errs = append(errs, fmt.Errorf("%s NTP bypass not removed: %w", o.name(), err))
 	}
 	return errors.Join(errs...)
+}
+
+// retryOtherFirewall retries the other backend's leftover removal when
+// otherErr says it is still outstanding, and clears the red text only
+// when it really succeeds. The caller holds the guard flock, not
+// guardMu (the removal runs firewall commands). Called by fwWatch and
+// whenever the chosen guard has just loaded (retryGuard, arm), so a
+// leftover left waiting for the guard does not outlive it.
+func (c *Client) retryOtherFirewall() {
+	c.guardMu.Lock()
+	retry := c.otherErr != ""
+	guardOK := c.guardErr == "" && c.guardPending == nil && c.ensureErr == ""
+	c.guardMu.Unlock()
+	if !retry {
+		return
+	}
+	err := c.removeOtherFirewall(guardOK)
+	c.guardMu.Lock()
+	defer c.guardMu.Unlock()
+	old := c.otherErr
+	if err != nil {
+		c.otherErr = "other firewall backend leftovers not removed: " + err.Error()
+	} else {
+		c.otherErr = ""
+	}
+	if c.otherErr != old {
+		log.Printf("other firewall backend leftovers: %v", err)
+	}
+	c.publishGuardErrorLocked()
+	c.maybeReleaseHoldLocked()
 }
 
 // ---- nftables ---------------------------------------------------------------

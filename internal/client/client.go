@@ -135,6 +135,10 @@ type Client struct {
 	// the red text and hold the shutdown marker.
 	lockErr  atomic.Value // string
 	claimErr atomic.Value // string
+	// prevOwner is the pid in the owner file when takeOver started: a
+	// claim retry may overwrite that (previous) kmvpn, but never a
+	// newer one that claimed after this one's claim failed.
+	prevOwner atomic.Int64
 	// stopped: shutdownGuard has run (or is running); background
 	// goroutines that were queued on the flock must not arm the guard
 	// or move dnsmasq again after it.
@@ -313,7 +317,7 @@ func (c *Client) init(ctx context.Context) error {
 				// exiting as if a newer kmvpn had taken over
 				msg := "startup not finished: " + claim
 				log.Printf("%s (retry in %s)", msg, initRetry)
-				c.setInitError(msg)
+				c.setInitError("startup not finished") // claimErr carries the reason; don't show it twice
 				c.status.update(func(s *Status) { s.State, s.Message = StateError, msg })
 				if sleep(ctx, initRetry); ctx.Err() != nil {
 					return nil
@@ -425,9 +429,8 @@ func (c *Client) publishGuardError() {
 
 func (c *Client) publishGuardErrorLocked() string {
 	text := c.guardErrorTextLocked()
-	if text != c.guardErrShown {
-		c.guardErrShown = text
-		c.status.update(func(s *Status) { s.GuardError = text })
+	if text != c.guardErrShown && c.status.update(func(s *Status) { s.GuardError = text }) {
+		c.guardErrShown = text // only once it really landed; fwWatch retries otherwise
 	}
 	return text
 }
@@ -1156,6 +1159,7 @@ func (c *Client) armKillSwitch() {
 		return // a newer kmvpn owns the guard now, or this one stopped
 	}
 	c.armLocked()
+	c.retryOtherFirewall()
 }
 
 // armLocked is armKillSwitch with the guard flock held (takeOver).
@@ -1199,14 +1203,16 @@ func (c *Client) armLocked() {
 		}
 	}
 	c.reconcilePinLocked()
-	c.status.update(func(s *Status) {
+	text := c.guardErrorTextLocked()
+	if c.status.update(func(s *Status) {
 		s.ChosenMode = c.cfg.ChosenMode
 		s.Mode, s.KillSwitch, s.DNSRedirect, s.KillSwitchPaused = c.cfg.Mode, c.guard.KillSwitch, c.guard.DNSRedirect, false
 		s.BlockIPv6 = c.guard.BlockIPv6
-		s.GuardError = c.guardErrorTextLocked()
-		c.guardErrShown = s.GuardError
+		s.GuardError = text
 		s.DNSError = c.dnsError()
-	})
+	}) {
+		c.guardErrShown = text
+	}
 }
 
 // reconcilePinLocked moves dnsmasq to dnsWant when it is not confirmed
@@ -1301,10 +1307,12 @@ func (c *Client) pauseKillSwitch() {
 	c.pinPaused.Store(true)
 	c.setDNSWant("")
 	c.reconcilePinLocked() // unpins only once the guard above really lifted
-	c.status.update(func(s *Status) {
+	text := c.guardErrorTextLocked()
+	if c.status.update(func(s *Status) {
 		s.KillSwitch, s.KillSwitchPaused = c.guard.KillSwitch, true
-		s.GuardError = c.guardErrorTextLocked()
-		c.guardErrShown = s.GuardError
+		s.GuardError = text
 		s.DNSError = c.dnsError()
-	})
+	}) {
+		c.guardErrShown = text
+	}
 }
