@@ -7,7 +7,7 @@ import (
 )
 
 // dnsRestartWait is the longest we wait for dnsmasq to answer again.
-const dnsRestartWait = 10 * time.Second
+var dnsRestartWait = 10 * time.Second // a variable for the tests
 
 var dnsmasqAddr = "127.0.0.1:53"
 

@@ -69,3 +69,27 @@ func TestSyncCountersWritesOnlyOnChange(t *testing.T) {
 		t.Errorf("status.json not rewritten after counter change")
 	}
 }
+
+// A claim landing while an update is being written wins: allow is
+// checked again right before the rename, and no tmp file is left.
+func TestStatusWriterAllowRecheck(t *testing.T) {
+	dir := t.TempDir()
+	w := newStatusWriter(dir)
+	calls := 0
+	w.allow = func() bool { calls++; return calls == 1 } // claimed mid-write
+	w.update(func(s *Status) { s.State = StateConnected })
+	if _, err := ReadStatus(dir); err == nil {
+		t.Fatal("superseded status update was renamed into place")
+	}
+	if tmp, _ := filepath.Glob(filepath.Join(dir, "status.json.tmp.*")); len(tmp) != 0 {
+		t.Fatalf("tmp files left behind: %v", tmp)
+	}
+	w.allow = func() bool { return true }
+	w.update(func(s *Status) { s.State = StateConnected })
+	if _, err := ReadStatus(dir); err != nil {
+		t.Fatal(err)
+	}
+	if tmp, _ := filepath.Glob(filepath.Join(dir, "status.json.tmp.*")); len(tmp) != 0 {
+		t.Fatalf("tmp files left behind: %v", tmp)
+	}
+}

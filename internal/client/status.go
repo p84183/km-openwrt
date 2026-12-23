@@ -2,10 +2,12 @@ package client
 
 import (
 	"encoding/json"
+	"log"
 	"os"
 	"path/filepath"
 	"runtime"
 	"runtime/metrics"
+	"strconv"
 	"sync"
 	"time"
 )
@@ -71,34 +73,60 @@ func heapKB() uint64 {
 }
 
 type statusWriter struct {
-	mu    sync.Mutex
-	path  string
-	s     Status
-	allow func() bool // false once a newer kmvpn owns the status file
+	mu      sync.Mutex
+	path    string
+	s       Status
+	allow   func() bool // false once a newer kmvpn owns the status file
+	lastErr string      // last write failure logged (not every counter sync)
 }
 
 func newStatusWriter(dir string) *statusWriter {
 	_ = os.MkdirAll(dir, 0o755)
-	return &statusWriter{path: filepath.Join(dir, "status.json")}
+	w := &statusWriter{path: filepath.Join(dir, "status.json")}
+	// keep what a previous kmvpn published: cleanup updates the stopped
+	// status (clearing or setting the red text) without wiping the rest;
+	// Run resets it when a daemon starts
+	if b, err := os.ReadFile(w.path); err == nil {
+		_ = json.Unmarshal(b, &w.s)
+	}
+	return w
 }
 
 func (w *statusWriter) update(f func(*Status)) {
 	if w == nil {
 		return
 	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	if w.allow != nil && !w.allow() {
 		return // a newer kmvpn writes the status now
 	}
-	w.mu.Lock()
-	defer w.mu.Unlock()
 	f(&w.s)
 	w.s.Updated = time.Now().Unix()
 	w.s.Goroutines = runtime.NumGoroutine()
 	w.s.HeapKB = heapKB()
 	b, _ := json.MarshalIndent(w.s, "", "  ")
-	tmp := w.path + ".tmp"
-	if os.WriteFile(tmp, b, 0o644) == nil {
-		_ = os.Rename(tmp, w.path)
+	// the tmp name carries the pid: the old and new kmvpn of a restart
+	// must not write the same tmp file, and allow is checked again
+	// right before the rename, so a claim that lands while this update
+	// is being written still wins
+	tmp := w.path + ".tmp." + strconv.Itoa(os.Getpid())
+	err := os.WriteFile(tmp, b, 0o644)
+	if err == nil && w.allow != nil && !w.allow() {
+		_ = os.Remove(tmp)
+		return
+	}
+	if err == nil {
+		err = os.Rename(tmp, w.path)
+	}
+	if err != nil {
+		_ = os.Remove(tmp)
+		if msg := err.Error(); msg != w.lastErr {
+			w.lastErr = msg
+			log.Printf("status not written: %v", err)
+		}
+	} else {
+		w.lastErr = ""
 	}
 }
 

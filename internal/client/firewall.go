@@ -1,6 +1,7 @@
 package client
 
 import (
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -26,9 +27,9 @@ type firewall interface {
 	// guardApply installs o, replacing what was there; with nothing
 	// enabled in o it removes the guard.
 	guardApply(o guardOptions) error
-	guardRemove()
+	guardRemove() error
 	ntpApply(wanDev, tunDev string) error
-	ntpRemove()
+	ntpRemove() error
 	// ensure puts back what something else removed (fw3 reload, a manual
 	// nft delete); it reports whether it had to.
 	ensure() (bool, error)
@@ -145,10 +146,14 @@ func otherFirewall(fw firewall) firewall {
 	return &nftFirewall{}
 }
 
+// fwHolder wraps the chosen backend: atomic.Value panics when the
+// concrete type stored changes (nft, then iptables), the holder's does not.
+type fwHolder struct{ fw firewall }
+
 // firewall is the backend in use; nftables until takeOver has chosen.
 func (c *Client) firewall() firewall {
-	if fw := c.fw.Load(); fw != nil {
-		return fw.(firewall)
+	if h := c.fw.Load(); h != nil {
+		return h.(*fwHolder).fw
 	}
 	return &nftFirewall{}
 }
@@ -157,7 +162,7 @@ func (c *Client) firewall() firewall {
 // "kmvpn fw-restore" (the fw3 include).
 func (c *Client) chooseFirewall() {
 	fw, why := chooseFirewall(c.cfg.FWBackend)
-	c.fw.Store(fw)
+	c.fw.Store(&fwHolder{fw})
 	log.Printf("firewall: %s (%s)", fw.name(), why)
 	_ = os.MkdirAll(c.cfg.StateDir, 0o755)
 	_ = os.WriteFile(c.fwBackendFile(), []byte(fw.name()+"\n"), 0o644)
@@ -169,13 +174,21 @@ func (c *Client) fwBackendFile() string { return filepath.Join(c.cfg.StateDir, "
 // removeOtherFirewall removes the other backend's rules once the chosen one
 // is in place (guard: only if it is): both at once only block more, never
 // less.
-func (c *Client) removeOtherFirewall(guard bool) {
-	if o := otherFirewall(c.firewall()); o != nil {
-		if guard {
-			o.guardRemove()
-		}
-		o.ntpRemove()
+func (c *Client) removeOtherFirewall(guard bool) error {
+	o := otherFirewall(c.firewall())
+	if o == nil {
+		return nil
 	}
+	var errs []error
+	if guard {
+		if err := o.guardRemove(); err != nil {
+			errs = append(errs, fmt.Errorf("%s guard not removed: %w", o.name(), err))
+		}
+	}
+	if err := o.ntpRemove(); err != nil {
+		errs = append(errs, fmt.Errorf("%s NTP bypass not removed: %w", o.name(), err))
+	}
+	return errors.Join(errs...)
 }
 
 // ---- nftables ---------------------------------------------------------------
@@ -201,8 +214,7 @@ func (f *nftFirewall) guardApply(o guardOptions) error {
 
 func (f *nftFirewall) guardApplyLocked(o guardOptions) error {
 	if !o.any() {
-		f.guardRemoveLocked()
-		return nil
+		return f.guardRemoveLocked()
 	}
 	if err := nft(guardRuleset(o)); err != nil {
 		return err
@@ -211,15 +223,21 @@ func (f *nftFirewall) guardApplyLocked(o guardOptions) error {
 	return nil
 }
 
-func (f *nftFirewall) guardRemove() {
+func (f *nftFirewall) guardRemove() error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.guardRemoveLocked()
+	return f.guardRemoveLocked()
 }
 
-func (f *nftFirewall) guardRemoveLocked() {
+func (f *nftFirewall) guardRemoveLocked() error {
+	// f.guard stays until the tables are really gone: ensure must not
+	// resurrect a guard that was removed on purpose, but a removal that
+	// failed is reported, not believed
+	if err := nft(fmt.Sprintf("table ip %[1]s\ndelete table ip %[1]s\ntable ip6 %[2]s\ndelete table ip6 %[2]s\n", guardNftTable, guard6NftTable)); err != nil {
+		return err
+	}
 	f.guard = nil
-	_ = nft(fmt.Sprintf("table ip %[1]s\ndelete table ip %[1]s\ntable ip6 %[2]s\ndelete table ip6 %[2]s\n", guardNftTable, guard6NftTable))
+	return nil
 }
 
 func (f *nftFirewall) ntpApply(wanDev, tunDev string) error {
@@ -236,11 +254,14 @@ func (f *nftFirewall) ntpApplyLocked(wanDev, tunDev string) error {
 	return nil
 }
 
-func (f *nftFirewall) ntpRemove() {
+func (f *nftFirewall) ntpRemove() error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if err := nft(fmt.Sprintf("table ip %[1]s\ndelete table ip %[1]s\n", ntpNftTable)); err != nil {
+		return err
+	}
 	f.ntp = nil
-	_ = nft(fmt.Sprintf("table ip %[1]s\ndelete table ip %[1]s\n", ntpNftTable))
+	return nil
 }
 
 // ensure reloads the guard / NTP tables when they are gone or no longer

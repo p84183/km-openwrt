@@ -67,6 +67,9 @@ func (c *Client) ReloadCN() {
 // forwarder gets the new list, and in smart mode the tunnel routes are
 // changed by the difference.
 func (c *Client) applyCN(l *cnip.List) {
+	if c.stopped.Load() {
+		return // shutdown already removed the guard; do not arm it again
+	}
 	c.cnMu.Lock()
 	defer c.cnMu.Unlock()
 	old := c.cn

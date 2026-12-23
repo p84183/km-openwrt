@@ -213,9 +213,9 @@ func (c *Client) switchMode(mode string) (err error) {
 	if mode == c.cfg.Mode {
 		return nil
 	}
-	unlock := c.lockGuard()
+	unlock, _ := c.lockGuard()
 	defer unlock()
-	if !c.isOwner() {
+	if !c.isOwner() || c.stopped.Load() {
 		return errSuperseded
 	}
 	c.guardMu.Lock()
@@ -277,8 +277,7 @@ func (c *Client) switchMode(mode string) (err error) {
 	if c.guardPending != nil || c.guardErr != "" {
 		// what failed to load before is replaced by this mode's guard
 		c.guardPending, c.guardErr = nil, ""
-		text := c.guardErrorTextLocked()
-		c.status.update(func(s *Status) { s.GuardError = text })
+		c.publishGuardErrorLocked()
 	}
 	c.flushAccel("mode switched")
 	if mode != "smart" && c.cfg.DNSMode() != "split" {
@@ -289,7 +288,7 @@ func (c *Client) switchMode(mode string) (err error) {
 		_ = c.setupDNS() // already running: cannot fail
 	}
 	if c.up != nil {
-		c.up.pointDNSLocked()
+		c.up.pointDNSGuardLocked()
 		_ = c.runHook("flush", nil) // answers cached for the old mode
 		// what is left over still goes through the tunnel: slower, not a leak
 		msg := ""

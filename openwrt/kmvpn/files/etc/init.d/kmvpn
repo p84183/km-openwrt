@@ -131,8 +131,12 @@ start_service() {
 	procd_set_param respawn 3600 5 0
 	# on stop kmvpn restarts dnsmasq before it lifts the kill switch, which
 	# takes 4 s or more on slow routers; procd's default is SIGKILL after 5 s.
-	# Longer than hookTimeout (30 s) in Go, so kmvpn can end a stuck hook.
-	procd_set_param term_timeout 40
+	# Worst case the stop queues behind an fwWatch round that is itself
+	# stuck in a hook (30 s) plus the dnsmasq wait (10 s), then runs its
+	# own unpin hook (30 s): 90 s covers that, so kmvpn ends a stuck hook
+	# itself instead of procd SIGKILLing it mid-cleanup (DECISIONS D4i).
+	# The kill switch stays up the whole time; a normal stop takes seconds.
+	procd_set_param term_timeout 90
 	procd_set_param stdout 1
 	procd_set_param stderr 1
 	procd_close_instance
