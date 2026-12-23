@@ -238,6 +238,8 @@
 - 驗證：單元測試、CI 交叉編譯五個目標。未實測：真路由器（TODO）。
 - 0.3.9 修正（2026-12-23）：雲端 OpenWrt 25.12／24.10 容器實跑，release 版每台都裝不了：feed 目錄裡的 `packages.adb`、`Packages.gz` 被當成不認識的檔案拒絕；`apk --keys-dir keys` 相對路徑被 apk 當成 `/keys`，簽章永遠不過；opkg 路由器下載 `opkg/<arch>`，feed 是 `ipk/<arch>`。單元測試用假 apk/opkg 和手做的檔案，四個都沒抓到。現在 CI 在建好 feed 後，用安裝器的下載流程抓實際 feed、跑真的 `apk verify`／`adbdump`（只假裝 add；PR 建置沒有簽章鑰，先用臨時鑰重簽一份 feed），假 apk 也比照真的拒絕相對 `--keys-dir`。修正後兩個容器都裝成功、重跑只套設定、host key 不符與密碼錯都中止。
 
+- 表單預填（2026-12-23）：只有 `router`／`feed_token` 的設定檔原本被當成損壞，現在可以預填，方便事先發給使用者只含 token 的檔案；CLI 安裝仍要求 `settings`。
+
 ### D10. 支援機型與範圍（2026-12-23，使用者決定）
 
 - 正式支援：Linksys MBE70（廠商 OpenWrt 19.07，armv7，iptables 後端）、UZ801（OpenWrt 25.12，aarch64，apk）。有新機器再加。其他架構照樣建置，但沒實機驗證。語言維持 Go（D1），不評估改 C。
