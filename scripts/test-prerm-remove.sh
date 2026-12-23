@@ -12,52 +12,67 @@ fail=0
 ok() { echo "ok   $1"; }
 bad() { echo "FAIL $1"; fail=1; }
 
-mkdir -p "$work/bin" "$work/initd" "$work/state"
+# Stub uci like the real one: set stages a delta, get reads it over
+# the disk state, commit moves it to disk. uci and init.d share one
+# log, so their order can be asserted.
+mkdir -p "$work/bin" "$work/initd" "$work/state" "$work/delta"
 cat > "$work/bin/uci" <<'STUB'
 #!/bin/sh
 echo "uci $*" >> "$UCI_LOG"
 [ "$1" = -q ] && shift
 case "$1" in
+get) cat "$UCI_DELTA/$2" 2>/dev/null || cat "$UCI_STATE/$2" 2>/dev/null ;;
 set) [ -z "${UCI_SET_FAIL:-}" ] || exit 1
-	printf '%s' "${2#*=}" > "$UCI_STATE/${2%%=*}" ;;
-commit) [ -z "${UCI_COMMIT_FAIL:-}" ] || exit 1 ;;
+	printf '%s' "${2#*=}" > "$UCI_DELTA/${2%%=*}" ;;
+commit) [ -z "${UCI_COMMIT_FAIL:-}" ] || exit 1
+	for f in "$UCI_DELTA"/*; do [ -e "$f" ] && mv "$f" "$UCI_STATE/"; done ;;
 *) exit 1 ;;
 esac
 STUB
 for s in kmvpn kmvpn-feed; do
-	printf '#!/bin/sh\necho "%s $*" >> "%s/initd.log"\n' "$s" "$work" \
+	printf '#!/bin/sh\necho "%s $*" >> "%s/calls.log"\n' "$s" "$work" \
 		> "$work/initd/$s"
 done
 chmod +x "$work/bin/uci" "$work/initd/kmvpn" "$work/initd/kmvpn-feed"
-export UCI_STATE="$work/state" UCI_LOG="$work/uci.log"
-export KMVPN_INIT_DIR="$work/initd"
+export UCI_STATE="$work/state" UCI_DELTA="$work/delta"
+export UCI_LOG="$work/calls.log" KMVPN_INIT_DIR="$work/initd"
+export KMVPN_CONFIG="$work/config"
 PATH="$work/bin:$PATH"
 
 # reset <enabled>: a config with the VPN on (or as given) and another
-# setting that must survive, empty call logs
+# setting that must survive, a loose-mode config file, empty call log
 reset() {
-	rm -rf "$UCI_STATE"; mkdir -p "$UCI_STATE"
+	rm -rf "$UCI_STATE" "$UCI_DELTA"
+	mkdir -p "$UCI_STATE" "$UCI_DELTA"
 	printf '%s' "$1" > "$UCI_STATE/kmvpn.main.enabled"
 	printf '12345678' > "$UCI_STATE/kmvpn.main.account"
-	: > "$UCI_LOG"; : > "$work/initd.log"
+	printf 'config\n' > "$KMVPN_CONFIG"; chmod 644 "$KMVPN_CONFIG"
+	: > "$UCI_LOG"
 	unset UCI_SET_FAIL UCI_COMMIT_FAIL IPKG_INSTROOT
 }
 enabled() { cat "$UCI_STATE/kmvpn.main.enabled" 2>/dev/null; }
+mode() { stat -c %a "$KMVPN_CONFIG"; }
+no_uci() { ! grep -q '^uci ' "$UCI_LOG"; }
+no_write() { ! grep -qE '^uci -q (set|commit)' "$UCI_LOG"; }
 stopped() {
-	grep -qx 'kmvpn stop' "$work/initd.log" &&
-		grep -qx 'kmvpn disable' "$work/initd.log" &&
-		grep -qx 'kmvpn-feed stop' "$work/initd.log" &&
-		grep -qx 'kmvpn-feed disable' "$work/initd.log"
+	grep -qx 'kmvpn stop' "$UCI_LOG" &&
+		grep -qx 'kmvpn disable' "$UCI_LOG" &&
+		grep -qx 'kmvpn-feed stop' "$UCI_LOG" &&
+		grep -qx 'kmvpn-feed disable' "$UCI_LOG"
 }
 prerm() { sh "$root/openwrt/kmvpn/control/prerm" "$@"; }
 
-# opkg remove: enabled off and committed, account kept, services stopped
+# opkg remove: enabled off and committed before the services stop,
+# account kept, kept config tightened to 600
 reset 1
 prerm remove 2>"$work/err" && [ ! -s "$work/err" ] && [ "$(enabled)" = 0 ] &&
 	grep -qx 'uci -q commit kmvpn' "$UCI_LOG" &&
+	awk '/^uci -q commit kmvpn$/ && !c{c=NR} /^kmvpn stop$/ && !s{s=NR}
+		END{exit !(c && s && c < s)}' "$UCI_LOG" &&
+	[ "$(mode)" = 600 ] &&
 	[ "$(cat "$UCI_STATE/kmvpn.main.account")" = 12345678 ] && stopped &&
 	ok "opkg remove sets enabled=0, keeps other settings" ||
-	bad "opkg remove: enabled=$(enabled) uci=$(cat "$UCI_LOG")"
+	bad "opkg remove: enabled=$(enabled) calls=$(cat "$UCI_LOG")"
 
 # apk pre-deinstall gets the old version, and only runs on removal
 reset 1
@@ -65,39 +80,66 @@ prerm 0.3.8-r0 && [ "$(enabled)" = 0 ] && stopped &&
 	ok "apk pre-deinstall sets enabled=0" ||
 	bad "apk pre-deinstall: enabled=$(enabled)"
 
+# a boolean form config_get_bool accepts is still turned off
+reset true
+prerm remove && [ "$(enabled)" = 0 ] && stopped &&
+	ok "enabled=true sets enabled=0" ||
+	bad "enabled=true: enabled=$(enabled)"
+
+# already off, or no config/section at all: no write (an untouched
+# conffile is not rewritten; a reinstall gets the shipped 0), no warning
+reset 0
+prerm remove 2>"$work/err" && [ ! -s "$work/err" ] && [ "$(enabled)" = 0 ] &&
+	no_write && [ "$(mode)" = 600 ] && stopped &&
+	ok "already disabled: config not rewritten" ||
+	bad "already disabled: calls=$(cat "$UCI_LOG")"
+reset 1; rm "$UCI_STATE/kmvpn.main.enabled" "$KMVPN_CONFIG"
+prerm remove 2>"$work/err" && [ ! -s "$work/err" ] && no_write && stopped &&
+	ok "missing config/section: no warning" ||
+	bad "missing config: err=$(cat "$work/err")"
+
 # opkg upgrade (also a same-version reinstall): enabled untouched,
 # uci not called at all, services still stopped for the upgrade
 reset 1
-prerm upgrade 0.3.9 && [ "$(enabled)" = 1 ] && [ ! -s "$UCI_LOG" ] &&
-	stopped && ok "opkg upgrade leaves enabled alone" ||
-	bad "opkg upgrade: enabled=$(enabled) uci=$(cat "$UCI_LOG")"
+prerm upgrade 0.3.9 && [ "$(enabled)" = 1 ] && no_uci &&
+	[ "$(mode)" = 644 ] && stopped &&
+	ok "opkg upgrade leaves enabled alone" ||
+	bad "opkg upgrade: enabled=$(enabled) calls=$(cat "$UCI_LOG")"
 
 # an argument neither package manager passes: change nothing
 reset 1
-prerm deconfigure && [ "$(enabled)" = 1 ] && [ ! -s "$UCI_LOG" ] &&
+prerm deconfigure && [ "$(enabled)" = 1 ] && no_uci &&
 	ok "unknown argument leaves enabled alone" ||
 	bad "unknown argument: enabled=$(enabled)"
 
-# uci set or commit failing must not block the removal
+# uci set or commit failing must not block the removal; the disk
+# value stays 1, and the warning says to set and commit by hand
 reset 1; UCI_SET_FAIL=1; export UCI_SET_FAIL
-prerm remove 2>"$work/err" && grep -q 'could not set' "$work/err" &&
-	stopped && ok "uci set failure does not block removal" ||
+prerm remove 2>"$work/err" &&
+	grep -q 'could not set.*uci commit kmvpn' "$work/err" &&
+	[ "$(enabled)" = 1 ] && stopped &&
+	ok "uci set failure does not block removal" ||
 	bad "uci set failure blocked removal"
 reset 1; UCI_COMMIT_FAIL=1; export UCI_COMMIT_FAIL
-prerm remove 2>"$work/err" && grep -q 'could not set' "$work/err" &&
-	stopped && ok "uci commit failure does not block removal" ||
+prerm remove 2>"$work/err" &&
+	grep -q 'could not set.*uci commit kmvpn' "$work/err" &&
+	[ "$(enabled)" = 1 ] && stopped &&
+	ok "uci commit failure does not block removal" ||
 	bad "uci commit failure blocked removal"
 
 # building an image (IPKG_INSTROOT): touch nothing
 reset 1; IPKG_INSTROOT=/image; export IPKG_INSTROOT
 prerm remove && [ "$(enabled)" = 1 ] && [ ! -s "$UCI_LOG" ] &&
-	[ ! -s "$work/initd.log" ] && ok "IPKG_INSTROOT touches nothing" ||
+	[ "$(mode)" = 644 ] && ok "IPKG_INSTROOT touches nothing" ||
 	bad "IPKG_INSTROOT: enabled=$(enabled)"
 
 # the wiring: prerm ships in the ipk and as the apk pre-deinstall
+# only, never pre-install/pre-upgrade -- their version argument
+# would match [0-9]* and turn the VPN off on every apk upgrade
 grep -q -- '-prerm openwrt/kmvpn/control/prerm' "$root/build.sh" &&
 	grep -q 'pre-deinstall:.*control/prerm' "$root/scripts/mkapk.sh" &&
-	ok "prerm is packaged for ipk and apk" ||
-	bad "prerm not packaged for ipk and apk"
+	! grep -Eq 'pre-(install|upgrade):.*control/prerm' "$root/scripts/mkapk.sh" &&
+	ok "prerm is packaged for ipk and apk removal only" ||
+	bad "prerm not packaged for ipk and apk removal only"
 
 exit "$fail"

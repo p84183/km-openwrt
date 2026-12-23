@@ -8,12 +8,20 @@
 # does not run it on upgrade at all -- that is pre-upgrade, our
 # preinst). Set it before stopping the services, so a reload the
 # commit triggers already sees enabled=0 and cannot start kmvpn
-# again. A uci failure must not block the removal: opkg and apk
-# abort it when this script exits non-zero.
-case ${1:-} in
+# again. Skip the write when enabled is already 0 or absent (no
+# config or section: a reinstall gets the shipped 0), so an
+# untouched conffile is not rewritten. A uci failure must not block
+# the removal: opkg and apk abort it when this script exits
+# non-zero. The kept config holds the password/token and a commit
+# may have loosened its mode, so tighten it like postinst does.
+case "${1:-}" in
 remove | [0-9]*)
-	uci -q set kmvpn.main.enabled=0 && uci -q commit kmvpn ||
-		echo "kmvpn prerm: could not set kmvpn.main.enabled=0; set it by hand before reinstalling" >&2
+	enabled=$(uci -q get kmvpn.main.enabled)
+	if [ -n "$enabled" ] && [ "$enabled" != 0 ]; then
+		uci -q set kmvpn.main.enabled=0 && uci -q commit kmvpn ||
+			echo "kmvpn prerm: could not set kmvpn.main.enabled=0; run 'uci set kmvpn.main.enabled=0 && uci commit kmvpn' by hand before reinstalling" >&2
+	fi
+	chmod 600 "${KMVPN_CONFIG:-/etc/config/kmvpn}" 2>/dev/null
 	;;
 esac
 initd=${KMVPN_INIT_DIR:-/etc/init.d}
