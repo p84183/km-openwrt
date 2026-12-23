@@ -117,6 +117,12 @@ func main() {
 	if *nServers < 1 || *nServers > len(servers) {
 		log.Fatalf("-servers must be 1..%d", len(servers))
 	}
+	if ip := net.ParseIP(*serverIP); ip == nil || ip.To4() == nil {
+		log.Fatalf("-ip %q is not an IPv4 address", *serverIP)
+	}
+	if *changeAfter < 0 {
+		log.Fatal("-change-after must be 0 (never) or positive")
+	}
 	http.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		log.Printf("api %s %s", r.URL.Path, r.URL.RawQuery)
 		switch r.URL.Path {
@@ -184,8 +190,14 @@ func serve(idx int) {
 				log.Printf("server %d: udp login from %s account=%d type=%d token=%q n=%d", srv.id, from, acct, b[6], cstr(b[7:263]), n)
 				u.WriteToUDP(append([]byte{0, 2}, loginOK...), from)
 				// login retries come from the same socket: one timer for it
-				if _, dup := udpArmed.LoadOrStore(fmt.Sprint(idx, from), true); !dup {
-					askChange(idx, func() { u.WriteToUDP([]byte{0, 15}, from) })
+				// (the key is dropped when it fires, so a later login from
+				// the same address arms a new one)
+				key := fmt.Sprint(idx, from)
+				if _, dup := udpArmed.LoadOrStore(key, true); !dup {
+					askChange(idx, func() {
+						udpArmed.Delete(key)
+						u.WriteToUDP([]byte{0, 15}, from)
+					})
 				}
 			case 4:
 				log.Printf("server %d: udp logout from %s", srv.id, from)
