@@ -1,7 +1,8 @@
 # kmvpn-installer 下載頁（site/）
 
-公開靜態下載頁，部署在 Cloudflare Pages。單檔 `index.html`（HTML+CSS，無 JS、
-無外部資源、無追蹤），深淺色跟隨系統，手機版面可用。
+公開靜態下載頁，部署在 Cloudflare Pages。單檔 `index.html`（HTML+CSS+一小段
+平台偵測 JS，無外部資源、無追蹤），深淺色跟隨系統，手機版面可用。
+偵測不確定（例如 macOS 架構拿不到）時不猜，讓使用者自己選；JS 停用時全部平台清單仍可用。
 
 頁面公開是刻意的：`kmvpn-installer` 本身不含秘密。真正需要保護的是
 feed token 與內建 token 的 LuCI 套件，兩者都不放在本站，頁面只註明向管理員索取。

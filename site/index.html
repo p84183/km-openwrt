@@ -31,6 +31,12 @@ p{margin:8px 0}
 .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:20px 22px;margin:16px 0}
 .warn{background:var(--warn-bg);border:1px solid var(--warn-line);border-radius:12px;padding:14px 18px;margin:16px 0}
 .warn p{margin:4px 0}
+.detect{background:var(--card);border:1px solid var(--accent);border-radius:12px;padding:20px 22px;margin:16px 0}
+.detect p{margin:0 0 12px}
+.big{display:inline-block;background:var(--accent);color:var(--accent-text);text-decoration:none;
+  font-weight:700;font-size:1.1rem;border-radius:10px;padding:14px 26px;margin:0 10px 10px 0}
+.big:hover,.big:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.big .file{display:block;font:400 0.78rem ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;opacity:.85}
 .downloads{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px;margin:16px 0}
 .dl{display:block;background:var(--card);border:1px solid var(--line);border-radius:12px;
   padding:16px;text-decoration:none;color:var(--text)}
@@ -67,6 +73,8 @@ footer{margin-top:48px;color:var(--muted);font-size:0.9rem;border-top:1px solid 
 
   <h2>下載</h2>
   <p>選你電腦的平台。下載的是單一執行檔，不用安裝，版本以本站目前提供的為準。</p>
+  <div class="detect" id="detect" hidden></div>
+  <p id="all-platforms">全部平台：</p>
   <div class="downloads">
     <a class="dl" href="/downloads/kmvpn-installer-windows-amd64.exe" download>
       <span class="os">Windows</span> <span class="arch">64 位元（amd64）</span>
@@ -157,5 +165,79 @@ footer{margin-top:48px;color:var(--muted);font-size:0.9rem;border-top:1px solid 
     feed token 與 LuCI 套件請向管理員索取。</p>
   </footer>
 </main>
+<script>
+// 自動偵測平台，顯示對應的大下載按鈕；不確定就不猜，讓使用者從全部平台清單選。
+// JS 停用時這段不跑，清單照常可用。
+(function () {
+  var FILES = {
+    'windows-amd64': ['Windows 64 位元', 'kmvpn-installer-windows-amd64.exe'],
+    'darwin-arm64': ['macOS（Apple Silicon）', 'kmvpn-installer-darwin-arm64'],
+    'darwin-amd64': ['macOS（Intel）', 'kmvpn-installer-darwin-amd64'],
+    'linux-amd64': ['Linux（amd64）', 'kmvpn-installer-linux-amd64'],
+    'linux-arm64': ['Linux（arm64）', 'kmvpn-installer-linux-arm64']
+  };
+  var box = document.getElementById('detect');
+
+  function show(html) { box.innerHTML = html; box.hidden = false; }
+  function button(key) {
+    var f = FILES[key];
+    return '<a class="big" href="/downloads/' + f[1] + '" download>下載 ' + f[0] +
+      ' 版<span class="file">' + f[1] + '</span></a>';
+  }
+  function found(key) {
+    show('<p>偵測到你的系統是 <strong>' + FILES[key][0] + '</strong>：</p>' + button(key) +
+      '<p>不是這台電腦要用的話，從下方全部平台選。</p>');
+    var card = document.querySelector('.dl[href="/downloads/' + FILES[key][1] + '"]');
+    if (card) card.style.borderColor = 'var(--accent)';
+  }
+  function choose(msg, keys) {
+    show('<p>' + msg + '</p>' + keys.map(button).join(''));
+  }
+
+  // 回傳 key（確定）、'mac'（是 macOS 但架構不明）或 null（不明/無對應版本）。
+  // arch 來自 userAgentData 高熵值（'arm'/'x86'），拿不到時傳 ''，不從 UA 猜 mac 架構。
+  function detect(platform, arch, bitness, ua) {
+    if (/Windows/.test(platform) || /Windows NT/.test(ua)) {
+      if (arch === 'arm') return null; // 無 Windows arm64 版
+      if (arch === 'x86') return bitness === '64' ? 'windows-amd64' : null;
+      return /Win64|x64|AMD64|WOW64/.test(ua) ? 'windows-amd64' : null;
+    }
+    if (/macOS|Mac OS X|Macintosh/.test(platform + ' ' + ua) && !/iPhone|iPad/.test(ua)) {
+      if (arch === 'arm') return 'darwin-arm64';
+      if (arch === 'x86') return 'darwin-amd64';
+      return 'mac';
+    }
+    if (/Linux/.test(platform + ' ' + ua) && !/Android/.test(ua)) {
+      if (arch === 'arm') return bitness === '64' ? 'linux-arm64' : null;
+      if (arch === 'x86') return bitness === '64' ? 'linux-amd64' : null;
+      if (/x86_64|amd64/.test(ua)) return 'linux-amd64';
+      if (/aarch64|arm64/.test(ua)) return 'linux-arm64';
+      return null;
+    }
+    return null;
+  }
+
+  function render(platform, arch, bitness) {
+    var key = detect(platform, arch, bitness, navigator.userAgent);
+    if (key === 'mac') {
+      choose('偵測到你是 macOS，但瀏覽器沒告訴我們晶片種類，請自己選' +
+        '（2020 年底以後買的 Mac 多半是 Apple Silicon）：',
+        ['darwin-arm64', 'darwin-amd64']);
+    } else if (key) {
+      found(key);
+    }
+    // 偵測不到就什麼都不顯示，直接用下方全部平台清單。
+  }
+
+  var uad = navigator.userAgentData;
+  if (uad && uad.getHighEntropyValues) {
+    uad.getHighEntropyValues(['platform', 'architecture', 'bitness']).then(
+      function (v) { render(v.platform || '', v.architecture || '', v.bitness || ''); },
+      function () { render('', '', ''); });
+  } else {
+    render('', '', '');
+  }
+})();
+</script>
 </body>
 </html>
