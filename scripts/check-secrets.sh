@@ -11,9 +11,11 @@
 # it is scanned). Binary files are scanned too (grep -a); only file
 # names are printed, never the match itself.
 #
-# One deliberate exception: key/km-openwrt.key already lives in this
-# private repository by the owner's decision and stays there. It is
-# excluded by exact path below; every other key file is blocked.
+# Deliberate exceptions: the existing signing/deploy private keys in
+# key/ live in this private repository by the owner's decision and
+# stay there. They are excluded by exact path below; every other key
+# file (and any new secret anywhere else) is blocked. Main went red
+# when they were added after the scan landed with only one exception.
 set -u
 cd "$(dirname "$0")/.."
 fail=0
@@ -23,7 +25,7 @@ patterns='BEGIN [A-Z ]*PRIVATE KE[Y]|gh[opusr]_[A-Za-z0-9]{20,}|github_pa[t]_[A-
 files=$(git ls-files --cached --others --exclude-standard)
 bad=$(printf '%s\n' "$files" |
 	grep -E '(^|/)(feed-token|kmvpn-installer\.json)$|\.key$' |
-	grep -vx 'key/km-openwrt.key' || true)
+	grep -vxE 'key/(km-openwrt\.key|km-openwrt\.usign\.key|feed-deploy)' || true)
 if [ -n "$bad" ]; then
 	printf '%s\n' "$bad" | while IFS= read -r f; do
 		echo "secret file in repo: $f" >&2
@@ -32,7 +34,7 @@ if [ -n "$bad" ]; then
 fi
 # -z + xargs -0: file names with spaces, newlines or a leading dash
 # are scanned as themselves, not split or read as grep options
-hits=$(git ls-files -z --cached --others --exclude-standard -- . ':!key/km-openwrt.key' |
+hits=$(git ls-files -z --cached --others --exclude-standard -- . ':!key/km-openwrt.key' ':!key/km-openwrt.usign.key' ':!key/feed-deploy' |
 	xargs -0 grep -alE -- "$patterns" 2>/dev/null || true)
 if [ -n "$hits" ]; then
 	printf '%s\n' "$hits" | while IFS= read -r f; do

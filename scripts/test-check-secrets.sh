@@ -28,6 +28,11 @@ printf 'BEGIN %s PRIVATE %s\nx\n' RSA KEY >key/km-openwrt.key
 expect ok "excepted key file (untracked)"
 git add -f key/km-openwrt.key
 expect ok "excepted key file (tracked)"
+for f in key/km-openwrt.usign.key key/feed-deploy; do
+	printf 'BEGIN %s PRIVATE %s\nx\n' RSA KEY >"$f"
+	git add -f "$f"
+done
+expect ok "excepted usign/deploy key files (tracked)"
 # every GitHub token kind, in an untracked file (before any commit)
 for k in p o u s r; do
 	printf 'gh%s_%s\n' "$k" AAAAAAAAAAAAAAAAAAAAAAAA >tok.txt
