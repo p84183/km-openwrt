@@ -42,7 +42,7 @@ func TestSmartModeOnlyOnMainlandLines(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if c.Mode != tc.mode || c.DNSMode() != tc.dns || c.BlockIPv6Effective() != (tc.mode == "global") {
+		if c.Mode != tc.mode || c.DNSMode() != tc.dns {
 			t.Errorf("%s: mode %s dns %s", tc.name, c.Mode, c.DNSMode())
 		}
 	}
@@ -102,7 +102,7 @@ func TestSwitchMode(t *testing.T) {
 			if n := strings.Count(string(b), "---"); n != 1 || !strings.Contains(string(b), "reject with tcp reset") || strings.Contains(string(b), "@cn") != cnSet {
 				t.Fatalf("%s: %d nft calls:\n%s", want, n, b)
 			}
-			if c.dns.Load() == nil || c.dns.Load() != proxy || !c.dnsPinned.Load() || (c.cn != nil) != cnSet || c.dns.Load().VPNOnly != (want == "global") || c.dns.Load().NoAAAA != (want == "global") {
+			if c.dns.Load() == nil || c.dns.Load() != proxy || !c.dnsPinned.Load() || (c.cn != nil) != cnSet || c.dns.Load().VPNOnly != (want == "global") || !c.dns.Load().NoAAAA {
 				t.Fatalf("%s: dns forwarder %+v", want, c.dns.Load())
 			}
 		}

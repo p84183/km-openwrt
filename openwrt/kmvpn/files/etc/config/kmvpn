@@ -30,9 +30,8 @@ config kmvpn 'main'
 	# 強制區網 DNS：區網裝置自己指定的 DNS（例如手機設成 8.8.8.8）一律改由路由器回答，
 	# 讓這些裝置也照 VPN／分流 DNS 走。不影響 DoH／DoT（加密 DNS）。
 	option dns_redirect '0'
-	# 擋住 IPv6（只在全域模式生效）：VPN 只走 IPv4，網路業者有給 IPv6 的話，區網裝置的 IPv6 連線會繞過 VPN。
-	# 開啟時路由器不回傳 IPv6 地址（AAAA），並擋住區網裝置往外的 IPv6，裝置會自動改用 IPv4 走 VPN。
-	# 智能模式不受影響（大陸網域的 IPv6 本來就會被隱藏，其他網站照常直連）。
+	# 擋住 IPv6（兩種模式都生效）：VPN 只走 IPv4，網路業者有給 IPv6 的話，區網裝置的 IPv6 連線會繞過 VPN。
+	# 開啟時路由器不回傳 IPv6 地址（AAAA），並擋住區網裝置往外的 IPv6，裝置會自動改用 IPv4。
 	option block_ipv6 '1'
 	# 防護規則（kill switch、強制區網 DNS、擋 IPv6、NTP 直連）用哪個防火牆載入：
 	# auto = 核心能跑 nftables 就用 nftables，不能（例如 Linksys MBE70 的 19.07 核心沒有 nft set／nat）就改用 iptables + ipset

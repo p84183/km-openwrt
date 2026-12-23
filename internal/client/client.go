@@ -457,7 +457,7 @@ func (c *Client) init(ctx context.Context) error {
 		}
 		c.cnMu.Lock()
 		wanted := c.dnsForwarderWanted()
-		blocking := c.cfg.KillSwitchOn() || c.cfg.DNSRedirect || c.cfg.BlockIPv6Effective()
+		blocking := c.cfg.KillSwitchOn() || c.cfg.DNSRedirect || c.cfg.BlockIPv6On()
 		c.cnMu.Unlock()
 		msg := fmt.Sprintf("startup not finished: %v", err)
 		if blocking {

@@ -387,7 +387,7 @@ function renderStatus(node, st, lines) {
 				: _('Blocking: LAN devices have no internet until the VPN is back'))]);
 	}
 	if (st.dns_redirect) rows.push([_('Force LAN DNS'), _('On')]);
-	if (st.block_ipv6) rows.push([_('Block IPv6'), _('On (LAN devices use IPv4 through the VPN)')]);
+	if (st.block_ipv6) rows.push([_('Block IPv6'), _('On (LAN devices use IPv4 only)')]);
 	var warn = function(label, text) {
 		rows.push([label, E('strong', { 'style': 'color:#c00' }, text)]);
 	};
@@ -1235,7 +1235,7 @@ return view.extend({
 		o.rmempty = false;
 
 		o = s.taboption('advanced', form.Flag, 'block_ipv6', _('Block IPv6'),
-			_('Only when all traffic goes through the VPN (global mode, or smart mode on a line outside the mainland). The VPN carries IPv4 only, so if your ISP provides IPv6, LAN devices could reach dual-stack sites over IPv6 and skip the VPN. When on, the router stops handing out IPv6 addresses of websites (AAAA records) and blocks LAN IPv6 to the internet, so devices use IPv4 through the VPN. Smart mode on a mainland line is not affected: IPv6 of mainland sites is already hidden there and other sites go direct as usual.'));
+			_('Both modes, like the Android app. The VPN carries IPv4 only, so if your ISP provides IPv6, LAN devices could reach dual-stack sites over IPv6 and skip the VPN (in smart mode, mainland sites too, e.g. while the VPN reconnects). When on, the router stops handing out IPv6 addresses of websites (AAAA records) and blocks LAN IPv6 to the internet, so devices use IPv4. Turn off only if you need IPv6.'));
 		o.default = '1';
 		o.rmempty = false;
 

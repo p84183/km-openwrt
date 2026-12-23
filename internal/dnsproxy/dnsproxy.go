@@ -42,7 +42,7 @@ type Proxy struct {
 	// mode "vpn" with the kill switch); CN is not used.
 	VPNOnly bool
 	// NoAAAA answers every AAAA query with no records (connected or not):
-	// the tunnel is IPv4 only and LAN IPv6 is blocked (global mode).
+	// the tunnel is IPv4 only and LAN IPv6 is blocked.
 	NoAAAA bool
 
 	mu      sync.Mutex
@@ -229,7 +229,7 @@ func (p *Proxy) Resolve(query []byte) []byte {
 	case dnsmessage.TypeA:
 		return p.resolveA(query, q, vpn)
 	case dnsmessage.TypeAAAA:
-		// the tunnel is IPv4 only: hide IPv6 for mainland names so they use the tunnel
+		// IPv6 block off: hide IPv6 for mainland names so they use the tunnel
 		if p.isCN(q.Name.String(), vpn) {
 			return emptyAnswer(query)
 		}
