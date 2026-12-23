@@ -69,6 +69,10 @@ func TestFormConfig(t *testing.T) {
 		"enabled no acct": func(v url.Values) { v.Set("account", "") },
 		"enabled no pw":   func(v url.Values) { v.Set("password", "") },
 		"no router":       func(v url.Values) { v.Set("router", "") },
+		"account letters": func(v url.Values) { v.Set("account", "123a5") },
+		"account long":    func(v url.Values) { v.Set("account", "12345678901234567") },
+		"line too big":    func(v url.Values) { v.Set("line_id", "2147483648") },
+		"server too big":  func(v url.Values) { v.Set("line", "7-2147483648") },
 	} {
 		v := formValues()
 		mutate(v)
@@ -83,6 +87,11 @@ func TestFormConfig(t *testing.T) {
 	v.Set("password", "")
 	if _, err := formConfig(v, nil); err != nil {
 		t.Errorf("disabled without account: %v", err)
+	}
+	// A saved mode outside global/smart prefills as the default,
+	// not a blank select the form cannot submit.
+	if f := parseSettings(json.RawMessage(`{"settings":{"vpn":{"mode":"bogus"}}}`)); f.Mode != "global" {
+		t.Errorf("bogus saved mode: %q, want global", f.Mode)
 	}
 }
 
@@ -314,6 +323,7 @@ func TestWebPrefillSaveOverwriteAndCorrupt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	c.FeedURL = "https://example.com/feed"
 	if err := saveConfig(path, c, true); err != nil {
 		t.Fatal(err)
 	}
@@ -327,6 +337,9 @@ func TestWebPrefillSaveOverwriteAndCorrupt(t *testing.T) {
 	}
 	page, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
+	if got := resp.Header.Get("Referrer-Policy"); got != "no-referrer" {
+		t.Errorf("Referrer-Policy %q, want no-referrer", got)
+	}
 	// Prefill returns non-secrets and flags only.
 	resp, err = http.Get(base + "prefill")
 	if err != nil {
@@ -345,7 +358,7 @@ func TestWebPrefillSaveOverwriteAndCorrupt(t *testing.T) {
 	}
 	if pre["router"] != "192.168.1.1" || pre["account"] != "12345" || pre["mode"] != "smart" ||
 		pre["has_root_password"] != true || pre["has_password"] != true || pre["has_feed_token"] != true ||
-		pre["config_exists"] != true {
+		pre["feed_url"] != "https://example.com/feed" || pre["config_exists"] != true {
 		t.Fatalf("prefill: %v", pre)
 	}
 
@@ -391,6 +404,91 @@ func TestWebPrefillSaveOverwriteAndCorrupt(t *testing.T) {
 	}
 	if strings.Contains(string(b), "rootpw") {
 		t.Fatal("no-secrets save kept the root password")
+	}
+
+	// That no-secrets file (no feed_url either) must reopen in the
+	// form: non-secret fields prefill, has_* all false, and it is
+	// not reported as corrupt. The CLI still refuses it until the
+	// secrets are filled back in.
+	if _, err := loadConfig(path); err == nil {
+		t.Fatal("CLI loadConfig accepted a no-secrets file without feed token")
+	}
+	w3, srv3 := newTestWeb(t, path)
+	resp, err = http.Get(srv3.URL + "/" + w3.token + "/prefill")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ = io.ReadAll(resp.Body)
+	resp.Body.Close()
+	pre = nil
+	if err := json.Unmarshal(raw, &pre); err != nil {
+		t.Fatal(err)
+	}
+	if pre["load_error"] != "" || pre["router"] != "192.168.1.1" || pre["account"] != "12345" ||
+		pre["mode"] != "smart" || pre["line_id"] != float64(7) ||
+		pre["has_root_password"] != false || pre["has_password"] != false || pre["has_feed_token"] != false {
+		t.Fatalf("no-secrets reopen prefill: %v", pre)
+	}
+}
+
+// Saving without secrets keeps this submit's secrets in memory
+// (only the file omits them): a later blank field reuses the
+// secrets just typed, not older saved ones or nothing. Covers
+// both the first-ever save and changing secrets over an old save.
+func TestWebSaveWithoutSecretsKeepsMemorySecrets(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "kmvpn-installer.json")
+	w, srv := newTestWeb(t, path)
+	base := srv.URL + "/" + w.token + "/"
+	for _, secrets := range [][3]string{
+		{"rootpw", "acctpw", "feedtok"},
+		{"newroot", "newacct", "newfeed"},
+	} {
+		v := formValues()
+		v.Set("root_password", secrets[0])
+		v.Set("password", secrets[1])
+		v.Set("feed_token", secrets[2])
+		v.Set("secrets", "0")
+		v.Set("overwrite", "1")
+		if code, body := postForm(t, base+"save", v); code != http.StatusOK {
+			t.Fatalf("save without secrets %v: %d %v", secrets, code, body)
+		}
+		b, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, s := range secrets {
+			if strings.Contains(string(b), s) {
+				t.Fatalf("no-secrets file contains %s", s)
+			}
+		}
+		// Blank secrets now reuse the ones just submitted: saving
+		// with secrets writes exactly those back.
+		blank := formValues()
+		blank.Set("root_password", "")
+		blank.Set("password", "")
+		blank.Set("feed_token", "")
+		blank.Set("secrets", "1")
+		blank.Set("overwrite", "1")
+		if code, body := postForm(t, base+"save", blank); code != http.StatusOK {
+			t.Fatalf("blank reuse save %v: %d %v", secrets, code, body)
+		}
+		b, err = os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, s := range secrets {
+			if !strings.Contains(string(b), s) {
+				t.Fatalf("blank reuse lost %s: %s", s, b)
+			}
+		}
+	}
+}
+
+func TestLogWriterTruncatesLongLines(t *testing.T) {
+	w := &webServer{}
+	_, _ = (&logWriter{w}).Write([]byte(strings.Repeat("x", 2000) + "\nshort\n"))
+	if len(w.log) != 2 || len([]rune(w.log[0])) != 1000 || w.log[1] != "short" {
+		t.Fatalf("log lines: %d %q", len(w.log), w.log)
 	}
 }
 

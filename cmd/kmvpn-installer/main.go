@@ -56,7 +56,10 @@ type config struct {
 	Settings     json.RawMessage `json:"settings"`
 }
 
-func loadConfig(path string) (*config, error) {
+// parseConfig only decodes the file; whether its contents are
+// usable is validateConfig's call, so the web form can prefill
+// from a file that is merely missing its secrets.
+func parseConfig(path string) (*config, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
@@ -75,17 +78,29 @@ func loadConfig(path string) (*config, error) {
 	if dec.More() {
 		return nil, fmt.Errorf("設定檔格式錯誤: 多餘的內容")
 	}
-	if err := validateConfig(&c); err != nil {
+	return &c, nil
+}
+
+func loadConfig(path string) (*config, error) {
+	c, err := parseConfig(path)
+	if err != nil {
 		return nil, err
 	}
-	return &c, nil
+	if err := validateConfig(c, true); err != nil {
+		return nil, err
+	}
+	return c, nil
 }
 
 // validateConfig checks a config from the file or the web form and
 // fills the defaults (ssh_port, feed token from the settings). The
 // settings document itself is validated on the router by
-// "kmvpn settings import", not here.
-func validateConfig(c *config) error {
+// "kmvpn settings import", not here. requireFeedToken is false
+// only when the web form reads a saved file back for prefill: a
+// file saved without secrets has no token, and that is not
+// corruption -- the user fills it in again on the form. Installing
+// (CLI or form submit) always requires it.
+func validateConfig(c *config, requireFeedToken bool) error {
 	if c.Router == "" || strings.ContainsAny(c.Router, " \t/") {
 		return fmt.Errorf("router 要填路由器位址（例如 192.168.1.1）")
 	}
@@ -115,7 +130,7 @@ func validateConfig(c *config) error {
 		_ = json.Unmarshal(c.Settings, &s)
 		c.FeedToken = s.Settings.Update.Token
 	}
-	if c.FeedToken == "" && c.FeedURL == "" {
+	if requireFeedToken && c.FeedToken == "" && c.FeedURL == "" {
 		return fmt.Errorf("私有 feed 需要 feed_token（或在 settings.update.token 填）")
 	}
 	return nil

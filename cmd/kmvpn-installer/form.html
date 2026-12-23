@@ -60,7 +60,7 @@
     <div class="hint" id="hint_root_password"></div>
     <label for="feed_token">feed token</label>
     <input type="password" id="feed_token" name="feed_token" autocomplete="off">
-    <div class="hint" id="hint_feed_token">私有 feed 的唯讀 token，必填（除非已儲存）。</div>
+    <div class="hint" id="hint_feed_token">私有 feed 的唯讀 token，必填（除非已儲存，或已儲存自訂 feed_url）。</div>
     <div class="row">
       <div>
         <label for="account">KM 帳號</label>
@@ -72,6 +72,7 @@
         <div class="hint" id="hint_password"></div>
       </div>
     </div>
+    <div class="hint">清空帳號欄位不會清除路由器上的舊帳號（省略欄位 = 保留現值）；feed token 也無法用表單清除，要清請到 LuCI 或改設定檔。</div>
     <label for="line">線路</label>
     <select id="line" name="line" disabled>
       <option value="0">自動（第一條線路）</option>
@@ -165,6 +166,8 @@ async function prefill() {
     if (p.has_root_password) $("hint_root_password").textContent = "已儲存，留空沿用。";
     if (p.has_password) $("hint_password").textContent = "已儲存，留空沿用。";
     if (p.has_feed_token) $("hint_feed_token").textContent = "已儲存，留空沿用。";
+    if (p.feed_url) $("hint_feed_token").textContent = "已儲存 feed_url：" + p.feed_url +
+      (p.has_feed_token ? "；token 已儲存，留空沿用。" : "；自訂 feed，token 可留空。");
     wantedLine = p.server_id ? p.line_id + "-" + p.server_id : String(p.line_id || 0);
   } catch (e) { /* defaults stay */ }
 }

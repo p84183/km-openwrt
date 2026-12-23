@@ -75,7 +75,14 @@ func newWebServer(knownHosts, configPath string, install installFunc) (*webServe
 			return api.New("", false, 2, "zh_tw", "1.9").GetLines(ctx, 0)
 		}}
 	if _, err := os.Stat(configPath); err == nil {
-		if c, err := loadConfig(configPath); err != nil {
+		// Parse and validate, but a file saved without secrets
+		// legitimately has no feed token: prefill its non-secret
+		// fields instead of calling it corrupt.
+		c, err := parseConfig(configPath)
+		if err == nil {
+			err = validateConfig(c, false)
+		}
+		if err != nil {
 			w.loadErr = err.Error() // corrupt config: show it, let the form overwrite
 		} else {
 			w.saved = c
@@ -94,12 +101,14 @@ func runWeb(knownHosts string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	// Assign srv before the browser can reach the page, so an
+	// immediate close cannot be answered before Serve starts.
+	w.srv = &http.Server{Handler: w.handler(), ReadHeaderTimeout: 10 * time.Second}
 	url := "http://" + ln.Addr().String() + "/" + w.token + "/"
 	fmt.Fprintf(out, "安裝表單: %s\n（只在本機開啟，裝完在頁面按「關閉」結束）\n", url)
 	if err := openBrowser(url); err != nil {
 		fmt.Fprintf(out, "無法自動開啟瀏覽器，請自己貼上上面的網址\n")
 	}
-	w.srv = &http.Server{Handler: w.handler()}
 	if err := w.srv.Serve(ln); err != http.ErrServerClosed {
 		return err
 	}
@@ -137,6 +146,7 @@ func (w *webServer) handler() http.Handler {
 			return
 		}
 		rw.Header().Set("Cache-Control", "no-store")
+		rw.Header().Set("Referrer-Policy", "no-referrer") // the token is in the path
 		rw.Header().Set("X-Content-Type-Options", "nosniff")
 		rw.Header().Set("Content-Security-Policy",
 			"default-src 'self'; img-src data:; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
@@ -226,8 +236,8 @@ func parseSettings(raw json.RawMessage) settingsFields {
 	if v.ServerID != nil {
 		f.ServerID = *v.ServerID
 	}
-	if v.Mode != nil {
-		f.Mode = *v.Mode
+	if v.Mode != nil && (*v.Mode == "global" || *v.Mode == "smart") {
+		f.Mode = *v.Mode // anything else keeps the default, not a blank select
 	}
 	if v.KillSwitch != nil {
 		f.KillSwitch = *v.KillSwitch
@@ -274,6 +284,7 @@ func (w *webServer) prefill() map[string]any {
 	out["has_root_password"] = w.saved.RootPassword != ""
 	out["has_password"] = f.Password != ""
 	out["has_feed_token"] = w.saved.FeedToken != ""
+	out["feed_url"] = w.saved.FeedURL // shown on the page, not silently reused
 	return out
 }
 
@@ -302,11 +313,11 @@ func formConfig(v url.Values, saved *config) (*config, error) {
 			return nil, fmt.Errorf("線路選擇格式錯誤")
 		}
 		var err error
-		if lineID, err = strconv.Atoi(parts[0]); err != nil || lineID < 0 {
+		if lineID, err = strconv.Atoi(parts[0]); err != nil || lineID < 0 || lineID > 2147483647 {
 			return nil, fmt.Errorf("線路選擇格式錯誤")
 		}
 		if len(parts) == 2 {
-			if serverID, err = strconv.Atoi(parts[1]); err != nil || serverID < 0 {
+			if serverID, err = strconv.Atoi(parts[1]); err != nil || serverID < 0 || serverID > 2147483647 {
 				return nil, fmt.Errorf("線路選擇格式錯誤")
 			}
 		}
@@ -314,7 +325,7 @@ func formConfig(v url.Values, saved *config) (*config, error) {
 		for name, dst := range map[string]*int{"line_id": &lineID, "server_id": &serverID} {
 			if s := strings.TrimSpace(v.Get(name)); s != "" {
 				n, err := strconv.Atoi(s)
-				if err != nil || n < 0 {
+				if err != nil || n < 0 || n > 2147483647 {
 					return nil, fmt.Errorf("%s 要是 0 以上的數字（0 = 自動）", name)
 				}
 				*dst = n
@@ -333,6 +344,11 @@ func formConfig(v url.Values, saved *config) (*config, error) {
 		FeedToken:    strings.TrimSpace(v.Get("feed_token")),
 	}
 	account := strings.TrimSpace(v.Get("account"))
+	// Same rule as settingsfile.Validate, checked here so the form
+	// rejects it now instead of the router after installing.
+	if len(account) > 16 || strings.IndexFunc(account, func(r rune) bool { return r < '0' || r > '9' }) >= 0 {
+		return nil, fmt.Errorf("KM 帳號要是最多 16 位的數字")
+	}
 	password := v.Get("password")
 	if saved != nil {
 		c.FeedURL = saved.FeedURL // no form field; keep the saved one
@@ -381,7 +397,7 @@ func formConfig(v url.Values, saved *config) (*config, error) {
 	// router for updates); validateConfig derives FeedToken from
 	// it, the same fallback the CLI config uses.
 	c.FeedToken = ""
-	if err := validateConfig(c); err != nil {
+	if err := validateConfig(c, true); err != nil {
 		return nil, err
 	}
 	return c, nil
@@ -607,18 +623,10 @@ func (w *webServer) handleSave(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.mu.Lock()
-	if includeSecrets {
-		w.saved = c
-	} else {
-		// Keep reusing the secrets already in memory; the file on
-		// disk simply does not carry them.
-		kept := *c
-		if w.saved != nil {
-			kept.RootPassword = w.saved.RootPassword
-			kept.FeedToken = w.saved.FeedToken
-		}
-		w.saved = &kept
-	}
+	// Either way the in-memory config is what was just submitted,
+	// so a later blank secret field reuses this save's secrets;
+	// configBytes alone decides what the file carries.
+	w.saved = c
 	w.loadErr = ""
 	w.mu.Unlock()
 	writeJSON(rw, http.StatusOK, map[string]any{"ok": true, "path": w.configPath, "secrets": includeSecrets})
@@ -658,9 +666,13 @@ func (l *logWriter) Write(p []byte) (int, error) {
 	l.w.mu.Lock()
 	defer l.w.mu.Unlock()
 	for _, line := range strings.Split(strings.TrimRight(string(p), "\n"), "\n") {
-		if line != "" && len(l.w.log) < 500 {
-			l.w.log = append(l.w.log, line)
+		if line == "" || len(l.w.log) >= 500 {
+			continue
 		}
+		if r := []rune(line); len(r) > 1000 {
+			line = string(r[:1000]) // status polls the whole log; bound each line
+		}
+		l.w.log = append(l.w.log, line)
 	}
 	return len(p), nil
 }
