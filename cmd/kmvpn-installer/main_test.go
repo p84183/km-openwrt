@@ -6,7 +6,9 @@ import (
 	"crypto/rand"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -38,10 +40,19 @@ func TestLoadConfig(t *testing.T) {
 		"bad port":      `{"router":"192.168.1.1","ssh_port":70000,"feed_token":"t","settings":` + settingsDoc + `}`,
 		"no settings":   `{"router":"192.168.1.1","feed_token":"t"}`,
 		"no token":      `{"router":"192.168.1.1","settings":{"format":"kmvpn-settings","version":1,"secrets_included":false,"settings":{}}}`,
+		"http feed":     `{"router":"192.168.1.1","feed_url":"http://example.com/feed","feed_token":"t","settings":` + settingsDoc + `}`,
+		"feed userinfo": `{"router":"192.168.1.1","feed_url":"https://user:pass@example.com/feed","feed_token":"t","settings":` + settingsDoc + `}`,
+		"feed no host":  `{"router":"192.168.1.1","feed_url":"https:///feed","feed_token":"t","settings":` + settingsDoc + `}`,
 	} {
 		if _, err := loadConfig(writeConfig(t, body)); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
+	}
+}
+
+func TestLoadConfigHTTPSFeed(t *testing.T) {
+	if _, err := loadConfig(writeConfig(t, `{"router":"192.168.1.1","feed_url":"https://example.com/feed","feed_token":"t","settings":`+settingsDoc+`}`)); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -79,6 +90,12 @@ func TestSameVersion(t *testing.T) {
 	}
 }
 
+func TestNewerVersion(t *testing.T) {
+	if !newerVersion("0.3.9", "0.3.8") || newerVersion("0.3.8", "0.3.9") || newerVersion("0.3.8-5", "0.3.8_p5-r0") {
+		t.Fatal("newerVersion wrong")
+	}
+}
+
 func TestHostKeys(t *testing.T) {
 	_, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -103,11 +120,34 @@ func TestHostKeys(t *testing.T) {
 	}
 }
 
+func TestHostKeysUnreadableAndPerms(t *testing.T) {
+	_, priv, _ := ed25519.GenerateKey(rand.Reader)
+	signer, _ := ssh.NewSignerFromKey(priv)
+	dir := t.TempDir() // a directory where the file should be: read error, no TOFU
+	if err := (&hostKeys{dir}).callback("192.168.1.1:22")("", nil, signer.PublicKey()); err == nil {
+		t.Fatal("unreadable known-hosts accepted")
+	}
+	if runtime.GOOS == "windows" {
+		return
+	}
+	path := filepath.Join(t.TempDir(), "known-hosts")
+	if err := os.WriteFile(path, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := (&hostKeys{path}).callback("192.168.1.1:22")("", nil, signer.PublicKey()); err != nil {
+		t.Fatal(err)
+	}
+	if st, _ := os.Stat(path); st.Mode().Perm() != 0o600 {
+		t.Fatalf("known-hosts mode %o, want 600", st.Mode().Perm())
+	}
+}
+
 // fakeRemote answers the fixed commands the installer sends.
 type fakeRemote struct {
 	runs    []string
 	uploads map[string][]byte
 	status  string
+	enabled string
 }
 
 func (f *fakeRemote) run(cmd string, stdin []byte) (string, error) {
@@ -116,9 +156,11 @@ func (f *fakeRemote) run(cmd string, stdin []byte) (string, error) {
 	case strings.Contains(cmd, "mktemp"):
 		return "/tmp/kmvpn-installer.AbC123\n", nil
 	case cmd == "sh -s":
-		return "distrib=aarch64_cortex-a53\npm=apk\nui=0.3.8-r0\ncurrent=0.3.8\n", nil
+		return "distrib=aarch64_cortex-a53\npm=apk\nui=0.3.8-r0\ncurrent=0.3.8\nkmvpn_enabled=1\nfeed_enabled=1\n", nil
 	case strings.Contains(cmd, "settings import"):
 		return `{"ok":true}` + "\n", nil
+	case strings.Contains(cmd, "uci -q get kmvpn.main.enabled"):
+		return f.enabled, nil
 	case strings.Contains(cmd, "kmvpn status"):
 		return f.status, nil
 	case strings.Contains(cmd, "rm -rf"):
@@ -141,7 +183,8 @@ func TestDetectAndApply(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.arch != "aarch64" || info.pm != "apk" || info.current != "0.3.8" {
+	if info.arch != "aarch64" || info.pm != "apk" || info.current != "0.3.8" ||
+		!info.kmvpnEnabled || info.kmvpnRunning || !info.feedEnabled {
 		t.Fatalf("info: %+v", info)
 	}
 	c := &config{Settings: []byte(settingsDoc)}
@@ -152,11 +195,94 @@ func TestDetectAndApply(t *testing.T) {
 	if got := string(f.uploads["/tmp/kmvpn-installer.AbC123/settings.json"]); got != settingsDoc {
 		t.Fatalf("settings uploaded changed: %s", got)
 	}
-	if err := reportStatus(f, &out); err != nil {
+	if err := reportStatus(f, c, &out); err != nil {
 		t.Fatal(err)
 	}
 	f.status = `{"state":"error","message":"帳號錯誤"}`
-	if err := reportStatus(f, &out); err == nil {
+	if err := reportStatus(f, c, &out); err == nil {
 		t.Fatal("error state accepted")
+	}
+}
+
+func TestPollStatus(t *testing.T) {
+	for name, tc := range map[string]struct {
+		status  string
+		enabled bool
+		wantErr bool
+	}{
+		"connected":        {`{"state":"connected","server":"hk1","fw_backend":"nft"}`, true, false},
+		"guard error":      {`{"state":"connected","guard_error":"no nft"}`, true, true},
+		"ntp error":        {`{"state":"connected","ntp_error":"no nat"}`, true, true},
+		"accel error":      {`{"state":"connecting","accel_error":"ecm stuck"}`, true, true},
+		"stopped enabled":  {`{"state":"stopped"}`, true, true},
+		"stopped disabled": {`{"state":"stopped"}`, false, false},
+		"connecting":       {`{"state":"connecting"}`, true, true},
+		"retrying":         {`{"state":"retrying"}`, true, true},
+	} {
+		f := &fakeRemote{status: tc.status}
+		var out bytes.Buffer
+		if err := pollStatus(f, tc.enabled, 2, 0, &out); (err != nil) != tc.wantErr {
+			t.Errorf("%s: err=%v, wantErr=%v", name, err, tc.wantErr)
+		}
+	}
+	// enabled absent from settings: fall back to the router value
+	f := &fakeRemote{status: `{"state":"stopped"}`, enabled: "1\n"}
+	c := &config{Settings: []byte(`{"settings":{"vpn":{}}}`)}
+	var out bytes.Buffer
+	if err := reportStatus(f, c, &out); err == nil {
+		t.Fatal("stopped with router enabled=1 accepted")
+	}
+	f.enabled = "0\n"
+	if err := reportStatus(f, c, &out); err != nil {
+		t.Fatalf("stopped with router enabled=0: %v", err)
+	}
+}
+
+func TestInstallScript(t *testing.T) {
+	if !strings.Contains(installScript, "usign -V -q -m Packages -x Packages.sig -p km-openwrt.usign.pub") {
+		t.Fatal("opkg Packages not verified with the uploaded key")
+	}
+	if strings.Contains(installScript, "-P /etc/opkg/keys") {
+		t.Fatal("opkg Packages verified against stock /etc/opkg/keys")
+	}
+	if !strings.Contains(installScript, `restore_services "$3" "$4" "$5"`) {
+		t.Fatal("failed install does not restore the recorded service state")
+	}
+	if !strings.Contains(installScript, "pidof kmvpn") {
+		t.Fatal("kill switch hold released without rechecking for a running kmvpn")
+	}
+}
+
+func TestRestoreServices(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script")
+	}
+	dir := t.TempDir()
+	log := filepath.Join(dir, "log")
+	for _, name := range []string{"kmvpn", "kmvpn-feed"} {
+		script := "#!/bin/sh\necho \"$(basename $0) $1\" >> \"$LOG\"\n"
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run := func(args string) string {
+		t.Helper()
+		_ = os.Remove(log)
+		cmd := exec.Command("sh", "-c", restoreScript+"\nrestore_services "+args)
+		cmd.Env = append(os.Environ(), "KMVPN_INIT_DIR="+dir, "LOG="+log)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("restore_services %s: %v\n%s", args, err, out)
+		}
+		b, _ := os.ReadFile(log)
+		return string(b)
+	}
+	if got, want := run("0 0 0"), "kmvpn stop\nkmvpn disable\nkmvpn-feed stop\nkmvpn-feed disable\n"; got != want {
+		t.Errorf("all off:\n%s\nwant:\n%s", got, want)
+	}
+	if got, want := run("1 1 1"), "kmvpn enable\nkmvpn start\nkmvpn-feed enable\nkmvpn-feed start\n"; got != want {
+		t.Errorf("all on:\n%s\nwant:\n%s", got, want)
+	}
+	if got, want := run("1 0 0"), "kmvpn stop\nkmvpn enable\nkmvpn-feed stop\nkmvpn-feed disable\n"; got != want {
+		t.Errorf("enabled but stopped:\n%s\nwant:\n%s", got, want)
 	}
 }

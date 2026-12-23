@@ -50,7 +50,7 @@
 | `router` | 路由器位址（必填） |
 | `ssh_port` | SSH port，預設 22 |
 | `root_password` | 選填：有寫就用，沒寫執行時輸入（不回顯、不落地） |
-| `feed_url` | 更新來源，空 = 預設私有 feed；自訂來源要 `https://` 網址 |
+| `feed_url` | 更新來源，空 = 預設私有 feed；自訂來源必須是 `https://` 網址（安裝器會擋 http，token 不能明文送出） |
 | `feed_token` | 私有 feed 的唯讀 token；沒寫時用 `settings.update.token` |
 | `settings` | 共用設定文件；欄位不存在 = 不動路由器現有值 |
 
@@ -75,14 +75,18 @@
    已是最新版就跳過下載安裝，只套用設定（重跑冪等）。
 3. 上傳到路由器暫存目錄，路由器端再驗一次：`files.txt` SHA256，
    apk 用簽章公鑰驗（`/etc/apk/keys/km-openwrt.pem` 不存在才放
-   feed 上的那份，不覆寫既有的），opkg 驗 usign 簽章過的
-   `Packages` 索引再比對每個 `.ipk`（路由器已有公鑰時用既有的驗）。
+   feed 上的那份，不覆寫既有的），opkg 一律用上傳的 usign 公鑰驗
+   簽章過的 `Packages` 索引再比對每個 `.ipk`（全新路由器的
+   `/etc/opkg/keys/` 只有 OpenWrt 官方公鑰，不能拿來驗我們的索引）。
+   安裝失敗時服務回到安裝前的啟停狀態，原本關閉的 VPN 不會被打開；
+   路由器版本比 feed 新時會警告並降版重裝。
    缺 `kmod-tun`／`ca-bundle` 時先更新套件清單，路由器要能上網。
    安裝期間 kill switch 維持封鎖（同更新流程，見 DECISIONS D6），
    VPN 會中斷幾秒。
 4. 上傳 `settings` 並執行 `kmvpn settings import`：驗證、備份、
    失敗還原、依 on/off 啟停都由它負責。
-5. 讀 `kmvpn status` 回報連線狀態；防護沒生效或狀態錯誤時
+5. 讀 `kmvpn status` 回報連線狀態；防護／NTP 直連／硬體加速
+   任一沒生效、設定開啟卻是 stopped、或逾時還沒連上時，
    以非零碼結束。
 
 秘密不進 log、不進指令參數：密碼只用在 SSH 登入，設定檔經 SSH
@@ -99,6 +103,6 @@
 
 - 只支援 root 密碼登入（OpenWrt 預設），不支援 SSH 金鑰登入。
 - 路由器要能 SSH（Dropbear 即可，不需要 sftp）。
-- feed 上的公鑰經 HTTPS + token 從私有 feed 取得；路由器已有
+- feed 上的公鑰經 HTTPS + token 從私有 feed 取得；apk 路由器已有
   公鑰時以既有的為準、不覆寫，所以換金鑰後要先手動更新路由器
-  上的公鑰（同 FEED.md）。
+  上的公鑰（同 FEED.md）。opkg 每次用上傳的公鑰驗索引。
