@@ -93,7 +93,7 @@ func (c *Client) loadCN() error {
 // pinned to it while the tunnel reconnects).
 func (c *Client) dnsForwarderWanted() bool {
 	dm := c.cfg.DNSMode()
-	return dm == "split" || (dm == "vpn" && (c.cfg.KillSwitchOn() || c.cfg.BlockIPv6Effective()))
+	return dm == "split" || (dm == "vpn" && (c.cfg.KillSwitchOn() || c.cfg.BlockIPv6On()))
 }
 
 // setupDNS starts the DNS forwarder the current mode needs, or changes the
@@ -103,7 +103,7 @@ func (c *Client) dnsForwarderWanted() bool {
 // A forwarder that is no longer needed is only let go: the caller closes it
 // once dnsmasq has stopped asking it.
 func (c *Client) setupDNS() error {
-	blockV6 := c.cfg.BlockIPv6Effective()
+	blockV6 := c.cfg.BlockIPv6On()
 	dm := c.cfg.DNSMode()
 	if !c.dnsForwarderWanted() {
 		c.dns.Store(nil) // never with the kill switch on, so dnsmasq is not pinned to it

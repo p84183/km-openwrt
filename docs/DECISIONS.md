@@ -227,15 +227,15 @@
 - 代價：feed 內容公開（套件本來就簽章驗證，feed 不是信任根，D6g）；未帶 token 的 GitHub API 下載受未驗證速率限制（每 IP 每小時 60 次），更新檢查加下載一份約用個位數次，正常使用不會碰到；真的碰到時錯誤訊息會顯示 HTTP 狀態，稍後再試即可。
 - 驗證：Go 測試（安裝器空 token 設定檔／表單、feed client 空 token 不送 Authorization、有 token 照送）、shell 測試（`feed_config` 空 token 不匯出、存了照匯出）、settings.js 測試（tokenDecision 空 token 不取內建）、CI 檢查 LuCI 套件不含 feed-token。未實測：feed 轉公開後的真路由器首次安裝與自動更新。
 
-### D7. IPv6：全域模式擋住（2026-12-15）
+### D7. IPv6：兩種模式都擋（2026-12-15，智能模式 2026-12-23）
 
-- App 對 IPv6（2026-12-23 讀原始碼，未用手機實測）：Android 只設 IPv4、沒呼叫 `allowFamily`，依官方文件系統會擋掉 IPv6，智能、全域都擋；iOS 只設 `ipv4Settings`、沒開 `includeAllNetworks`，推論 IPv6 走原本網路、不擋。路由器：全域擋、智能不擋。
+- App 對 IPv6（2026-12-23 讀原始碼，未用手機實測）：Android 只設 IPv4、沒呼叫 `allowFamily`，依官方文件系統會擋掉 IPv6，智能、全域都擋；iOS 只設 `ipv4Settings`、沒開 `includeAllNetworks`，推論 IPv6 走原本網路、不擋。路由器比照 Android，兩種模式都擋。
 - 協定只有 IPv4（伺服器只配 IPv4，App 也只設 IPv4 路由），不做 IPv6 走 VPN（2026-12-14 使用者決定）；2026-12-15 使用者同意改為擋住。
-- UCI `block_ipv6`（預設 1，只在全域生效）：
+- UCI `block_ipv6`（預設 1，兩種模式都生效）：
   - nft 表 `ip6 kmvpn_guard6` 擋區網往外的 IPv6（TCP reset、其他 ICMPv6 admin-prohibited），ULA、link-local、多播與路由器本身不擋。與 kill switch 一起套用，kmvpn 執行期間一直存在。
   - DNS 一律經內建轉發器（kill switch 關閉時也是），AAAA 回空。
-- 智能模式不擋：非大陸網站本來就直連；大陸網域的 AAAA 已在分流 DNS 回空。
-- 已知限制：智能模式斷線期間大陸網域的 AAAA 會照常回傳；DoH/DoT 拿到的 AAAA 攔不到（全域模式的防火牆仍會擋實際連線）。
+- 智能模式也擋（2026-12-23 使用者決定）：原本只靠分流 DNS 隱藏大陸網域的 AAAA，斷線期間、DoH/DoT、手動 IPv6 DNS、非「自動」DNS 模式都會讓大陸網站走 IPv6 直連，繞過 VPN 與 kill switch。代價：非大陸網站也只走 IPv4，純 IPv6 服務連不上。關掉時分流 DNS 仍隱藏大陸網域的 AAAA（舊行為）。
+- 已知限制：DoH/DoT 拿到的 AAAA 攔不到，但防火牆仍會擋實際連線。
 
 ### D8. 共用設定檔格式與 LuCI 匯入／匯出（2026-12-23）
 

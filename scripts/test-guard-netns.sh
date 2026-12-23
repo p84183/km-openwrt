@@ -198,7 +198,9 @@ expect_ping km-lan 2001:db8:1::2 blocked "擋住 IPv6，連線中：區網 IPv6 
 tunnel_down
 
 load smart true false true
-expect_ping km-lan 2001:db8:1::2 ok "智能模式：block_ipv6 不生效，IPv6 照常直連"
+expect_ping km-lan 2001:db8:1::2 blocked "智能模式也擋住 IPv6"
+load smart true false false
+expect_ping km-lan 2001:db8:1::2 ok "智能模式 IPv6 不擋：照常直連"
 
 if [ "$FW" = iptables ]; then
 	# loaded twice: one jump, not two

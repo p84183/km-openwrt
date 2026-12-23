@@ -37,7 +37,7 @@ import (
 // The rules must load with nft 0.9.2 (OpenWrt 19.07): no "th dport" (newer),
 // one rule each for udp and tcp instead (DECISIONS D4g).
 //
-// IPv6 block (global mode): the tunnel is IPv4 only, so LAN IPv6 to the
+// IPv6 block: the tunnel is IPv4 only, so LAN IPv6 to the
 // internet would bypass it whether the VPN is up or not. An ip6 table
 // rejects it (reset / unreachable, so devices fall back to IPv4 at once),
 // and the DNS forwarder stops returning AAAA records.
@@ -59,7 +59,7 @@ type guardOptions struct {
 	NTPDirect   bool         // NTP goes direct (see ntp.go): keep it allowed
 	CN          []*net.IPNet // smart mode: only these are blocked; nil = everything
 	DNSRedirect bool
-	BlockIPv6   bool // global mode: LAN IPv6 may not leave (the tunnel is IPv4 only)
+	BlockIPv6   bool // LAN IPv6 may not leave (the tunnel is IPv4 only)
 }
 
 func (o guardOptions) any() bool { return o.KillSwitch || o.DNSRedirect || o.BlockIPv6 }
@@ -158,7 +158,7 @@ func (c *Client) guardOptions() guardOptions {
 		KillSwitch:  c.cfg.KillSwitchOn(),
 		NTPDirect:   c.cfg.NTPBypass(),
 		DNSRedirect: c.cfg.DNSRedirect,
-		BlockIPv6:   c.cfg.BlockIPv6Effective(),
+		BlockIPv6:   c.cfg.BlockIPv6On(),
 	}
 	if c.cfg.Mode == "smart" && c.cn != nil {
 		o.CN = c.cn.Nets

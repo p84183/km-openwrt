@@ -229,7 +229,7 @@ func TestKillSwitchPauseOnAccountError(t *testing.T) {
 		t.Fatalf("arm:\n%s", l)
 	}
 	c.pauseKillSwitch()
-	// the IPv6 block (global mode) stays: it does not cut IPv4
+	// the IPv6 block stays: it does not cut IPv4
 	if l := read(); strings.Contains(l, `comment "kill switch"`) || !strings.Contains(l, "delete table ip kmvpn_guard") || !strings.Contains(l, "hook dns \n") ||
 		!strings.Contains(l, `comment "ipv6 block"`) {
 		t.Fatalf("pause:\n%s", l)
@@ -399,15 +399,15 @@ func TestGuardRulesetIPv6(t *testing.T) {
 	}
 }
 
-func TestBlockIPv6Effective(t *testing.T) {
+func TestBlockIPv6On(t *testing.T) {
 	f := false
 	for _, tc := range []struct {
 		mode string
 		v    *bool
 		want bool
-	}{{"global", nil, true}, {"global", &f, false}, {"smart", nil, false}} {
+	}{{"global", nil, true}, {"global", &f, false}, {"smart", nil, true}, {"smart", &f, false}} {
 		c := &Config{Mode: tc.mode, BlockIPv6: tc.v}
-		if got := c.BlockIPv6Effective(); got != tc.want {
+		if got := c.BlockIPv6On(); got != tc.want {
 			t.Errorf("mode=%s block_ipv6=%v: got %v, want %v", tc.mode, tc.v, got, tc.want)
 		}
 	}

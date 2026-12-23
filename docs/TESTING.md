@@ -169,7 +169,7 @@ nft list table ip kmvpn_guard     # 實際生效的規則
 kmvpn cleanup                     # 手動清除規則與 DNS 設定
 ```
 
-### 擋住 IPv6（全域模式）
+### 擋住 IPv6
 
 ```sh
 ip -6 route | grep default               # 沒輸出 = 沒有 IPv6，測不出效果
@@ -177,7 +177,7 @@ nft list table ip6 kmvpn_guard6          # 有 "ipv6 block" 規則
 nslookup -type=AAAA baidu.com 127.0.0.1  # 沒有 IPv6 地址
 ```
 
-區網裝置開 https://test-ipv6.com 應顯示沒有 IPv6。改智能模式或取消「擋住 IPv6」後又有。
+區網裝置開 https://test-ipv6.com 應顯示沒有 IPv6。取消「擋住 IPv6」後又有。
 
 ### 大陸 IP 清單線上更新
 
