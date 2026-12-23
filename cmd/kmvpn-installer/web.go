@@ -303,8 +303,9 @@ func (w *webServer) prefill() map[string]any {
 // The root password is prefilled instead, so blank means the user
 // cleared it and it is not reused; an untouched prefilled value
 // (root_password_prefilled=1, cleared by the page on any edit) is
-// likewise refused for a different router or port, so the saved
-// password cannot silently follow the form to another router. The
+// likewise refused unless it still equals the saved password for
+// the same router and port, so a stale tab cannot silently carry
+// an old password to another router or over a newer saved one. The
 // marker is not an attacker boundary — whoever holds the form
 // token can read the prefill anyway — it only distinguishes
 // "carried over untouched" from "typed on purpose".
@@ -368,8 +369,8 @@ func formConfig(v url.Values, saved *config) (*config, error) {
 	if saved != nil {
 		c.FeedURL = saved.FeedURL // no form field; keep the saved one
 		if v.Get("root_password_prefilled") == "1" && c.RootPassword != "" &&
-			(c.Router != saved.Router || c.SSHPort != saved.SSHPort) {
-			return nil, fmt.Errorf("換了路由器位址或 SSH port，請清空 root 密碼欄位後重新輸入（已儲存的密碼不會自動帶過去）")
+			(c.RootPassword != saved.RootPassword || c.Router != saved.Router || c.SSHPort != saved.SSHPort) {
+			return nil, fmt.Errorf("已儲存的 root 密碼或路由器位址/SSH port 已變更，請清空 root 密碼欄位後重新輸入（預填的密碼不會自動帶過去）")
 		}
 		if c.FeedToken == "" {
 			c.FeedToken = saved.FeedToken

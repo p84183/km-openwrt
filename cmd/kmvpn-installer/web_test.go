@@ -147,6 +147,27 @@ func TestFormConfigSecretReuse(t *testing.T) {
 			t.Errorf("typed root password for another %s: %v", name, err)
 		}
 	}
+	// A stale tab's untouched prefill is refused once another tab has
+	// saved a newer password — even if its router was edited to match
+	// the newer saved config, and on the same router (no overwrite).
+	for name, router := range map[string]string{
+		"router changed to the newer saved one": "192.168.2.1",
+		"same router":                           "192.168.1.1",
+	} {
+		newerValues := formValues()
+		newerValues.Set("router", router)
+		newerValues.Set("root_password", "newpw")
+		newer, err := formConfig(newerValues, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		stale := formValues() // still holds the old prefill, rootpw
+		stale.Set("router", router)
+		stale.Set("root_password_prefilled", "1")
+		if _, err := formConfig(stale, newer); err == nil || !strings.Contains(err.Error(), "清空") {
+			t.Errorf("stale prefilled root password accepted (%s): %v", name, err)
+		}
+	}
 	// A different account must not inherit the old password.
 	other := formValues()
 	other.Set("account", "99999")
