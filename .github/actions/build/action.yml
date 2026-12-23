@@ -53,9 +53,12 @@ runs:
           [ -n "$FEED_DEPLOY_KEY_VALUE" ] || missing="$missing FEED_DEPLOY_KEY"
         fi
         [ -z "$missing" ] || { echo "::error::mode $MODE is missing secret(s):$missing"; exit 1; }
+    # cache: true is setup-go's default (Go module + build cache,
+    # keyed on go.sum); written out so it is not lost by accident
     - uses: actions/setup-go@v7
       with:
         go-version-file: go.mod
+        cache: true
     - shell: bash
       run: gofmt -l cmd internal tools; test -z "$(gofmt -l cmd internal tools)" && go vet ./... && go test -race ./...
     - name: LuCI settings page syntax
@@ -88,13 +91,33 @@ runs:
         command -v nft >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq nftables; }
         go build -o "$RUNNER_TEMP/kmvpn" ./cmd/kmvpn
         sudo scripts/test-guard-netns.sh "$RUNNER_TEMP/kmvpn"
-    - name: Fetch apk-tools from the OpenWrt SDK
+    # Cache only the upstream SDK host tools (no secret, no
+    # signing output), keyed on the SDK URL so a version bump
+    # cannot restore stale tools. Cache scope keeps a PR-written
+    # cache out of main/tag runs (they restore the main/default-
+    # branch cache), and apk is version-checked on every run.
+    - name: Cache key for the OpenWrt SDK host tools
+      id: sdk-key
+      shell: bash
+      run: echo "hash=$(printf '%s' "$OPENWRT_SDK" | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+    # cache is an optimization, never a gate: a failed restore
+    # or a broken cached tree falls back to downloading below
+    - uses: actions/cache@v6
+      continue-on-error: true
+      with:
+        path: ${{ runner.temp }}/sdk
+        key: openwrt-sdk-host-${{ runner.os }}-${{ runner.arch }}-${{ steps.sdk-key.outputs.hash }}
+    - name: Fetch apk-tools from the OpenWrt SDK (or reuse the cache)
       shell: bash
       run: |
-        mkdir -p "$RUNNER_TEMP/sdk"
-        curl -fsSL "$OPENWRT_SDK" | tar --zstd -x -C "$RUNNER_TEMP/sdk" --strip-components=1 --wildcards '*/staging_dir/host/*'
-        echo "APK=$RUNNER_TEMP/sdk/staging_dir/host/bin/apk" >> "$GITHUB_ENV"
-        "$RUNNER_TEMP/sdk/staging_dir/host/bin/apk" --version
+        apk=$RUNNER_TEMP/sdk/staging_dir/host/bin/apk
+        if ! "$apk" --version; then
+          rm -rf "$RUNNER_TEMP/sdk"
+          mkdir -p "$RUNNER_TEMP/sdk"
+          curl -fsSL "$OPENWRT_SDK" | tar --zstd -x -C "$RUNNER_TEMP/sdk" --strip-components=1 --wildcards '*/staging_dir/host/*'
+          "$apk" --version
+        fi
+        echo "APK=$apk" >> "$GITHUB_ENV"
     - name: Our public key in /etc/apk/keys survives removing kmvpn
       shell: bash
       run: sudo env APK="$APK" scripts/test-apk-keys.sh
