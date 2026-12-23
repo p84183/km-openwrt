@@ -11,6 +11,67 @@ if [ -f /etc/apk/keys/km-openwrt-kmvpn.pem ] && [ ! -f /etc/apk/keys/km-openwrt.
 	cp /etc/apk/keys/km-openwrt-kmvpn.pem /etc/apk/keys/km-openwrt.pem
 fi
 # apk key: end
+# packaged files: begin
+# OpenWrt 25.12+ (apk) protects /etc: a packaged file that was edited by
+# hand is kept on upgrade and the new version is written next to it as
+# <file>.apk-new, so the router would keep running the old service
+# script forever. These files are ours, not user settings: back the edited
+# copy up to /etc/kmvpn/backup/ (outside /etc/init.d, so it is never taken
+# for a service), install the packaged version and note it for the LuCI
+# Updates tab and the log. /etc/config/kmvpn and kmvpn_feed are never
+# touched. apk writes the .apk-new files before post-upgrade runs, so this
+# also works on the upgrade from an older kmvpn. opkg (19.07, 24.10)
+# overwrites these files itself: no .apk-new, nothing to do (DECISIONS D6h).
+kr=${KMVPN_ROOT:-}
+replaced=
+keyswap=
+bdir=$kr/etc/kmvpn/backup
+# backup <file>: copy it to $bdir (name = path + time + pid, so two runs in
+# one second keep both); prints the backup path, fails if it could not
+backup() {
+	mkdir -p "$bdir" && chmod 700 "$bdir" || return 1
+	_b=$bdir/$(echo "${1#$kr/}" | tr / _).$(date +%Y%m%d-%H%M%S).$$
+	cp -P -p "$1" "$_b" || return 1
+	echo "$_b"
+}
+for f in /etc/init.d/kmvpn /etc/init.d/kmvpn-feed /etc/uci-defaults/90-kmvpn \
+	/etc/apk/keys/km-openwrt-kmvpn.pem; do
+	new=$kr$f.apk-new
+	[ -f "$new" ] && [ ! -L "$new" ] || continue
+	b=
+	if [ -e "$kr$f" ] || [ -L "$kr$f" ]; then
+		# no backup, no replacement: never lose the edited copy
+		b=$(backup "$kr$f") || continue
+	fi
+	mv -f "$new" "$kr$f" || continue
+	case $f in */km-openwrt-kmvpn.pem) keyswap=1 ;; esac
+	msg="replaced the edited $f with the packaged version${b:+; edited copy saved as ${b#$kr}}"
+	logger -t kmvpn "$msg" 2>/dev/null
+	echo "kmvpn postinst: $msg" >&2
+	replaced="$replaced{\"file\":\"$f\",\"backup\":\"${b#$kr}\"},"
+done
+# the apk key block above copied km-openwrt-kmvpn.pem to km-openwrt.pem
+# only when that was missing: after putting the packaged key back, an
+# edited (or old) km-openwrt.pem would stay trusted next to it
+k=$kr/etc/apk/keys/km-openwrt.pem
+if [ -n "$keyswap" ] && [ -f "$k" ] && ! cmp -s "$k" "$kr/etc/apk/keys/km-openwrt-kmvpn.pem"; then
+	if b=$(backup "$k") && cp "$kr/etc/apk/keys/km-openwrt-kmvpn.pem" "$k"; then
+		msg="replaced /etc/apk/keys/km-openwrt.pem with the packaged key; old copy saved as ${b#$kr}"
+		logger -t kmvpn "$msg" 2>/dev/null
+		echo "kmvpn postinst: $msg" >&2
+		replaced="$replaced{\"file\":\"/etc/apk/keys/km-openwrt.pem\",\"backup\":\"${b#$kr}\"},"
+	fi
+fi
+# the note covers the latest install only: an install that replaced
+# nothing clears it. rm first so a planted symlink is not followed
+note=$kr/etc/kmvpn/replaced.json
+rm -f "$note"
+if [ -n "$replaced" ]; then
+	mkdir -p "$kr/etc/kmvpn" &&
+		printf '{"time":%s,"files":[%s]}\n' "$(date +%s)" "${replaced%,}" > "$note" ||
+		echo "kmvpn postinst: could not write $note (the LuCI Updates tab will not show the replaced files)" >&2
+fi
+# packaged files: end
 if [ -f /etc/uci-defaults/90-kmvpn ]; then
 	( . /etc/uci-defaults/90-kmvpn ) && rm -f /etc/uci-defaults/90-kmvpn
 fi

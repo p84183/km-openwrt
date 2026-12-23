@@ -402,7 +402,8 @@ function renderStatus(node, st, lines) {
 // ---- update source: version check and install (kmvpn-upgrade) -------------
 
 var UPGRADE_CHECK = '/var/run/kmvpn/upgrade-check.json',   // last check
-    UPGRADE_STATE = '/var/run/kmvpn/upgrade.json';         // last install
+    UPGRADE_STATE = '/var/run/kmvpn/upgrade.json',         // last install
+    REPLACED_FILES = '/etc/kmvpn/replaced.json';           // postinst put packaged files back (D6h)
 
 function readJSON(path) {
 	return L.resolveDefault(fs.read(path), null).then(function(raw) {
@@ -412,8 +413,8 @@ function readJSON(path) {
 
 // { checked, current, ui_current, latest, error, newer } + install state
 function readUpgrade() {
-	return Promise.all([ readJSON(UPGRADE_CHECK), readJSON(UPGRADE_STATE) ]).then(function(r) {
-		return Object.assign({}, r[0], r[1]);
+	return Promise.all([ readJSON(UPGRADE_CHECK), readJSON(UPGRADE_STATE), readJSON(REPLACED_FILES) ]).then(function(r) {
+		return Object.assign({}, r[0], r[1], { replaced: r[2] });
 	});
 }
 
@@ -457,6 +458,14 @@ function renderUpgrade(node, u, note, busy) {
 	if (u.state == 'done' || u.state == 'failed')
 		rows.push([ _('Last update'), E('span', { 'style': u.state == 'failed' ? 'color:red' : '' },
 			[ '%s · %s'.format(fmtTime(u.finished), u.message || '') ]) ]);
+	// an update found hand-edited packaged files (e.g. /etc/init.d/kmvpn)
+	// and put the packaged version back; say which and where the copy is
+	var rep = u.replaced;
+	if (rep && Array.isArray(rep.files) && rep.files.length)
+		rows.push([ _('Replaced edited files'), E([], rep.files.map(function(f) {
+			return E('div', {}, [ fmtTime(rep.time), ' · ', String(f.file || ''),
+				f.backup ? ' → ' + _('your copy: %s').format(String(f.backup)) : '' ]);
+		})) ]);
 
 	var refreshBtn = E('button', {
 		'class': 'cbi-button cbi-button-neutral',
@@ -1278,16 +1287,18 @@ return view.extend({
 		o.renderWidget = function() { return upgradeNode; };
 
 		o = fs_.option(form.Flag, 'auto_upgrade', _('Automatic update'),
-			_('Every day at the time below, install a new version if there is one. <strong>The VPN disconnects for a few seconds while updating</strong>; with the kill switch on, LAN devices have no internet during that time instead of bypassing the VPN. If the update fails, the VPN is started again and it tries again the next day. On a new install this is on by default, at 04:00; keeping it on is recommended, so fixes arrive without you having to check.'));
+			_('Every day at the time below, install a new version if there is one. <strong>The VPN disconnects for a few seconds while updating</strong>; with the kill switch on, LAN devices have no internet during that time instead of bypassing the VPN. If the update fails, the VPN is started again and it tries again the next day. On a new install this is on by default, at 04:00; routers installed before keep their own setting and time. Keeping it on is recommended, so fixes arrive without you having to check.'));
 
 		o = fs_.option(form.Value, 'upgrade_time', _('Update time'),
 			_('HH:MM, in the router\'s time zone (System → System → Timezone).'));
 		o.depends('auto_upgrade', '1');
+		// a missing option means 03:00 to kmvpn-upgrade too (pre-D6f installs):
+		// keep the field in step (new installs get an explicit 04:00)
 		o.placeholder = '03:00';
 		o.default = '03:00';
 		o.rmempty = false;
 		o.validate = function(section_id, value) {
-			return /^([01]?[0-9]|2[0-3]):[0-5][0-9]$/.test(value) ? true : _('Use HH:MM, e.g. 03:00');
+			return /^([01]?[0-9]|2[0-3]):[0-5][0-9]$/.test(value) ? true : _('Use HH:MM, e.g. 04:00');
 		};
 
 		o = fs_.option(form.Value, 'url', _('Update source URL'),

@@ -449,8 +449,8 @@ msgid "Automatic update"
 msgstr "自動更新"
 
 #: htdocs/luci-static/resources/view/kmvpn/settings.js
-msgid "Every day at the time below, install a new version if there is one. <strong>The VPN disconnects for a few seconds while updating</strong>; with the kill switch on, LAN devices have no internet during that time instead of bypassing the VPN. If the update fails, the VPN is started again and it tries again the next day. On a new install this is on by default, at 04:00; keeping it on is recommended, so fixes arrive without you having to check."
-msgstr "每天在下面的時間檢查，有新版就自動安裝。<strong>更新時 VPN 會中斷幾秒</strong>；開啟 kill switch 時，這段時間區網裝置會暫時無法上網，不會繞過 VPN。更新失敗時會重新啟動 VPN，隔天再試。新安裝預設開啟，時間是 04:00；建議保持開啟，修復會自己裝上，不用自己檢查。"
+msgid "Every day at the time below, install a new version if there is one. <strong>The VPN disconnects for a few seconds while updating</strong>; with the kill switch on, LAN devices have no internet during that time instead of bypassing the VPN. If the update fails, the VPN is started again and it tries again the next day. On a new install this is on by default, at 04:00; routers installed before keep their own setting and time. Keeping it on is recommended, so fixes arrive without you having to check."
+msgstr "每天在下面的時間檢查，有新版就自動安裝。<strong>更新時 VPN 會中斷幾秒</strong>；開啟 kill switch 時，這段時間區網裝置會暫時無法上網，不會繞過 VPN。更新失敗時會重新啟動 VPN，隔天再試。新安裝預設開啟，時間是 04:00；之前裝的維持原本的設定和時間。建議保持開啟，修復會自己裝上，不用自己檢查。"
 
 #: htdocs/luci-static/resources/view/kmvpn/settings.js
 msgid "Update time"
@@ -461,8 +461,8 @@ msgid "HH:MM, in the router's time zone (System → System → Timezone)."
 msgstr "HH:MM，以路由器的時區為準（系統 → 系統 → 時區）。"
 
 #: htdocs/luci-static/resources/view/kmvpn/settings.js
-msgid "Use HH:MM, e.g. 03:00"
-msgstr "請用 HH:MM 格式，例如 03:00"
+msgid "Use HH:MM, e.g. 04:00"
+msgstr "請用 HH:MM 格式，例如 04:00"
 
 #: htdocs/luci-static/resources/view/kmvpn/settings.js
 msgid "Version"
@@ -773,3 +773,9 @@ msgstr "設定已匯入：沒有任何變更，頁面即將重新整理。"
 #: htdocs/luci-static/resources/view/kmvpn/settings.js
 msgid "Importing settings failed: %s"
 msgstr "匯入設定失敗：%s"
+
+msgid "Replaced edited files"
+msgstr "已換回的檔案"
+
+msgid "your copy: %s"
+msgstr "你改過的版本：%s"

@@ -85,6 +85,9 @@ runs:
     - name: Our public key in /etc/apk/keys survives removing kmvpn
       shell: bash
       run: sudo env APK="$APK" scripts/test-apk-keys.sh
+    - name: An upgrade puts hand-edited packaged files back (apk .apk-new)
+      shell: bash
+      run: sudo env APK="$APK" scripts/test-apk-replace.sh
     - name: Refresh the built-in line list from the API
       shell: bash
       run: |
