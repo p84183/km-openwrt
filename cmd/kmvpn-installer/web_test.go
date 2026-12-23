@@ -680,3 +680,31 @@ func TestWebLinesFetchFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// A hand-written file with only the router and feed token (no settings
+// block) prefills the form instead of being called corrupt, and the
+// blank token field reuses the saved token. The CLI still needs settings.
+func TestWebPrefillTokenOnlyFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "kmvpn-installer.json")
+	if err := os.WriteFile(path, []byte(`{"router":"192.168.8.1","feed_token":"savedtok"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	w, _ := newTestWeb(t, path)
+	p := w.prefill()
+	if p["load_error"] != "" || p["router"] != "192.168.8.1" || p["has_feed_token"] != true || p["mode"] != "global" {
+		t.Fatalf("prefill: %v", p)
+	}
+	v := formValues()
+	v.Set("router", "192.168.8.1")
+	v.Set("feed_token", "")
+	c, err := formConfig(v, w.saved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.FeedToken != "savedtok" || len(c.Settings) == 0 {
+		t.Fatalf("config: token reused=%v settings=%s", c.FeedToken == "savedtok", c.Settings)
+	}
+	if _, err := loadConfig(path); err == nil {
+		t.Fatal("CLI accepted a config without settings")
+	}
+}

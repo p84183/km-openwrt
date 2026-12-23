@@ -95,12 +95,12 @@ func loadConfig(path string) (*config, error) {
 // validateConfig checks a config from the file or the web form and
 // fills the defaults (ssh_port, feed token from the settings). The
 // settings document itself is validated on the router by
-// "kmvpn settings import", not here. requireFeedToken is false
-// only when the web form reads a saved file back for prefill: a
-// file saved without secrets has no token, and that is not
-// corruption -- the user fills it in again on the form. Installing
-// (CLI or form submit) always requires it.
-func validateConfig(c *config, requireFeedToken bool) error {
+// "kmvpn settings import", not here. forInstall is false only when
+// the web form reads a saved file back for prefill: a file saved
+// without secrets has no token, and a hand-written one with only
+// router/feed_token has no settings -- neither is corruption, the
+// form fills them in. Installing (CLI or form submit) requires both.
+func validateConfig(c *config, forInstall bool) error {
 	if c.Router == "" || strings.ContainsAny(c.Router, " \t/") {
 		return fmt.Errorf("router 要填路由器位址（例如 192.168.1.1）")
 	}
@@ -115,7 +115,9 @@ func validateConfig(c *config, requireFeedToken bool) error {
 			return fmt.Errorf("feed_url %w，token 不能明文送出", err)
 		}
 	}
-	if len(c.Settings) == 0 || len(c.Settings) > 64<<10 || !json.Valid(c.Settings) {
+	// the form only prefills from a saved file and builds settings
+	// itself, so a file with just router/token is fine there
+	if (forInstall || len(c.Settings) > 0) && (len(c.Settings) == 0 || len(c.Settings) > 64<<10 || !json.Valid(c.Settings)) {
 		return fmt.Errorf("settings 要是 docs/SETTINGS.md 的設定文件（上限 64 KiB）")
 	}
 	if c.FeedToken == "" {
@@ -130,7 +132,7 @@ func validateConfig(c *config, requireFeedToken bool) error {
 		_ = json.Unmarshal(c.Settings, &s)
 		c.FeedToken = s.Settings.Update.Token
 	}
-	if requireFeedToken && c.FeedToken == "" && c.FeedURL == "" {
+	if forInstall && c.FeedToken == "" && c.FeedURL == "" {
 		return fmt.Errorf("私有 feed 需要 feed_token（或在 settings.update.token 填）")
 	}
 	return nil
