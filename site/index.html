@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="kmvpn-installer 下載頁：在 Windows／macOS／Linux 上經 SSH 把 KM VPN 裝到 OpenWrt 路由器。">
+<title>kmvpn 安裝器下載</title>
+<style>
+:root{
+  color-scheme:light dark;
+  --bg:#f6f7f9; --card:#fff; --text:#1a1d21; --muted:#5b6470;
+  --line:#dde1e7; --accent:#0b62c4; --accent-text:#fff;
+  --warn-bg:#fff4e0; --warn-line:#e0a83c; --code-bg:#eef1f5;
+}
+@media (prefers-color-scheme:dark){
+  :root{
+    --bg:#14171b; --card:#1d2127; --text:#e8ebef; --muted:#9aa4b1;
+    --line:#323943; --accent:#4d9be8; --accent-text:#0b1522;
+    --warn-bg:#33270f; --warn-line:#a67c2e; --code-bg:#262c35;
+  }
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);
+  font:16px/1.65 system-ui,-apple-system,"Segoe UI","PingFang TC","Microsoft JhengHei",sans-serif}
+main{max-width:880px;margin:0 auto;padding:32px 20px 56px}
+h1{font-size:1.9rem;line-height:1.3;margin:0 0 8px}
+h2{font-size:1.3rem;margin:40px 0 12px}
+h3{font-size:1.05rem;margin:24px 0 6px}
+p{margin:8px 0}
+.lead{color:var(--muted);font-size:1.05rem}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:20px 22px;margin:16px 0}
+.warn{background:var(--warn-bg);border:1px solid var(--warn-line);border-radius:12px;padding:14px 18px;margin:16px 0}
+.warn p{margin:4px 0}
+.downloads{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px;margin:16px 0}
+.dl{display:block;background:var(--card);border:1px solid var(--line);border-radius:12px;
+  padding:16px;text-decoration:none;color:var(--text)}
+.dl:hover,.dl:focus-visible{border-color:var(--accent);outline:2px solid var(--accent);outline-offset:1px}
+.dl .os{font-weight:700;font-size:1.05rem}
+.dl .arch{color:var(--muted)}
+.dl .file{display:block;margin-top:8px;font:0.73rem ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  color:var(--accent);word-break:break-all}
+code{font:0.9em ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;background:var(--code-bg);
+  padding:1px 5px;border-radius:5px;word-break:break-all}
+pre{background:var(--code-bg);border-radius:10px;padding:14px 16px;overflow-x:auto}
+pre code{background:none;padding:0;word-break:normal}
+ul,ol{margin:8px 0;padding-left:1.4em}
+li{margin:4px 0}
+footer{margin-top:48px;color:var(--muted);font-size:0.9rem;border-top:1px solid var(--line);padding-top:16px}
+@media (max-width:520px){
+  main{padding:24px 16px 44px}
+  h1{font-size:1.55rem}
+  .card{padding:16px}
+}
+</style>
+</head>
+<body>
+<main>
+  <h1>kmvpn 安裝器下載</h1>
+  <p class="lead"><code>kmvpn-installer</code> 在 Windows／macOS／Linux 上經 SSH 把 KM VPN
+  裝到 OpenWrt 路由器並套用設定，整台路由器和連上它的裝置一起走 KM VPN。</p>
+
+  <div class="warn">
+    <p><strong>安裝器本身不含任何秘密，可以公開下載、公開轉傳。</strong></p>
+    <p>但實際安裝需要 <strong>feed token</strong>（私有更新來源的唯讀 token）和你的 KM 帳號。
+    feed token 請向管理員索取，不要把 token 貼到公開的地方。</p>
+  </div>
+
+  <h2>下載</h2>
+  <p>選你電腦的平台。下載的是單一執行檔，不用安裝，版本以本站目前提供的為準。</p>
+  <div class="downloads">
+    <a class="dl" href="/downloads/kmvpn-installer-windows-amd64.exe" download>
+      <span class="os">Windows</span> <span class="arch">64 位元（amd64）</span>
+      <span class="file">kmvpn-installer-windows-amd64.exe</span>
+    </a>
+    <a class="dl" href="/downloads/kmvpn-installer-darwin-arm64" download>
+      <span class="os">macOS</span> <span class="arch">Apple Silicon（arm64）</span>
+      <span class="file">kmvpn-installer-darwin-arm64</span>
+    </a>
+    <a class="dl" href="/downloads/kmvpn-installer-darwin-amd64" download>
+      <span class="os">macOS</span> <span class="arch">Intel（amd64）</span>
+      <span class="file">kmvpn-installer-darwin-amd64</span>
+    </a>
+    <a class="dl" href="/downloads/kmvpn-installer-linux-amd64" download>
+      <span class="os">Linux</span> <span class="arch">amd64</span>
+      <span class="file">kmvpn-installer-linux-amd64</span>
+    </a>
+    <a class="dl" href="/downloads/kmvpn-installer-linux-arm64" download>
+      <span class="os">Linux</span> <span class="arch">arm64</span>
+      <span class="file">kmvpn-installer-linux-arm64</span>
+    </a>
+  </div>
+  <p>macOS／Linux 下載後先加執行權限：<code>chmod +x kmvpn-installer-*</code></p>
+
+  <h2>開始之前</h2>
+  <ul>
+    <li>一台 OpenWrt 路由器，能 SSH 登入（root 密碼登入，不支援 SSH 金鑰），而且路由器能上網。</li>
+    <li>feed token：向管理員索取。</li>
+    <li>你的 KM 帳號與密碼。</li>
+  </ul>
+  <p>安裝器會自動偵測路由器的 CPU 架構與套件管理員（apk／opkg），
+  從私有 feed 下載對應的套件並驗證簽章，不用自己挑路由器版本。</p>
+
+  <h2>三種安裝方式</h2>
+
+  <div class="card">
+    <h3>方式一：網頁表單（雙擊，推薦）</h3>
+    <ol>
+      <li>雙擊執行檔（或直接執行、不給參數）。它只在本機 <code>127.0.0.1</code> 開一個帶隨機
+      token 的網頁表單，並自動開瀏覽器；開不了會印出網址，自己貼上即可。</li>
+      <li>填路由器位址、root 密碼、feed token、KM 帳號密碼，選線路／模式／防護選項。</li>
+      <li>第一次連線時頁面會顯示路由器的 SSH host key 指紋，確認後才會送出密碼。</li>
+      <li>按「安裝」，等頁面顯示完成；裝完按「關閉」結束安裝器。</li>
+    </ol>
+    <p>表單可以「儲存設定檔」到目前目錄的 <code>kmvpn-installer.json</code>，下次開啟自動預填
+    （密碼欄留空沿用已儲存的值，秘密不會出現在頁面原始碼裡）。</p>
+  </div>
+
+  <div class="card">
+    <h3>方式二：CLI 設定檔</h3>
+    <p>把設定寫成 <code>kmvpn-installer.json</code>（網頁表單儲存的檔案可以直接用），然後：</p>
+    <pre><code>./kmvpn-installer-linux-amd64 -config kmvpn-installer.json</code></pre>
+    <p><code>root_password</code> 沒寫在設定檔裡的話，執行時會詢問輸入（不回顯）。
+    每台路由器一份設定檔、逐台跑，就是批次部署；失敗會以非零結束碼結束。</p>
+  </div>
+
+  <div class="card">
+    <h3>方式三：LuCI（路由器網頁介面）</h3>
+    <p>不想用電腦端安裝器的話，可以只在路由器上裝 LuCI 套件
+    <code>luci-app-kmvpn</code>，再打開 LuCI 的「服務 → KM VPN」按「安裝」，
+    頁面會依 CPU 從 feed 下載主程式並安裝，之後填帳號、選線路即可。</p>
+    <p>注意：Release／feed 的 LuCI 套件<strong>內建唯讀 token，等同密鑰，不要外流</strong>，
+    所以它不在本站公開下載，需要的話向管理員索取。</p>
+  </div>
+
+  <h2>安全須知</h2>
+  <div class="warn">
+    <p><strong>含秘密的設定檔等同鑰匙。</strong><code>kmvpn-installer.json</code> 裡有 KM
+    帳號密碼、feed token，可能還有路由器 root 密碼。不要外流、不要進版控；
+    macOS／Linux 上 <code>chmod 600</code>；寫了 root 密碼的話，裝完就刪掉那個檔案。
+    儲存設定檔時也可以選擇不含秘密，之後要用 CLI 前再補回。</p>
+  </div>
+  <h3>SSH host key 指紋</h3>
+  <p>第一次連線時，安裝器把路由器的 host key 指紋記在
+  <code>~/.kmvpn-installer-known-hosts</code>；之後指紋不符就中止安裝，
+  因為設定裡有秘密，不能送給來路不明的機器。網頁表單會先在頁面顯示指紋、
+  你確認後才記錄並送出密碼；CLI 則是記錄後印出指紋。</p>
+  <p>換了路由器或重刷韌體後指紋會變：確認是自己的機器後，
+  刪掉 <code>~/.kmvpn-installer-known-hosts</code> 裡對應的那一行再跑一次。
+  如果你沒換過機器卻看到指紋不符，先停下來查清楚，不要直接刪。</p>
+
+  <h2>裝完之後</h2>
+  <p>設定都在 LuCI「服務 → KM VPN」：改帳號、換線路、開關防護、更新都在那裡。
+  安裝期間 kill switch 維持封鎖，VPN 會中斷幾秒，屬正常現象。</p>
+
+  <footer>
+    <p>本站是靜態頁面，不載入外部資源、不做追蹤。安裝器公開下載；
+    feed token 與 LuCI 套件請向管理員索取。</p>
+  </footer>
+</main>
+</body>
+</html>
