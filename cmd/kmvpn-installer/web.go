@@ -10,6 +10,7 @@ package main
 // reuses the saved value on the server side.
 
 import (
+	"context"
 	"crypto/rand"
 	_ "embed"
 	"encoding/hex"
@@ -27,6 +28,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/p84183/km-openwrt/internal/api"
 )
 
 //go:embed form.html
@@ -41,7 +44,9 @@ type webServer struct {
 	knownHosts string
 	configPath string
 	install    installFunc
+	fetchLines func(ctx context.Context) ([]api.Line, error)
 	srv        *http.Server
+	lines      []api.Line // cached after the first successful fetch
 
 	mu        sync.Mutex
 	saved     *config // config loaded at startup / last saved, for prefill and secret reuse
@@ -61,7 +66,14 @@ func newWebServer(knownHosts, configPath string, install installFunc) (*webServe
 	if _, err := rand.Read(b); err != nil {
 		return nil, err
 	}
-	w := &webServer{token: hex.EncodeToString(b), knownHosts: knownHosts, configPath: configPath, install: install}
+	w := &webServer{token: hex.EncodeToString(b), knownHosts: knownHosts, configPath: configPath, install: install,
+		// Like scripts/update-lines.sh (the app before login):
+		// GetLines needs no account, Account=0, on the official
+		// https API address. The form cannot change that address,
+		// and no password is involved at all.
+		fetchLines: func(ctx context.Context) ([]api.Line, error) {
+			return api.New("", false, 2, "zh_tw", "1.9").GetLines(ctx, 0)
+		}}
 	if _, err := os.Stat(configPath); err == nil {
 		if c, err := loadConfig(configPath); err != nil {
 			w.loadErr = err.Error() // corrupt config: show it, let the form overwrite
@@ -134,6 +146,8 @@ func (w *webServer) handler() http.Handler {
 			_, _ = rw.Write(formHTML)
 		case rest == "prefill" && r.Method == http.MethodGet:
 			writeJSON(rw, http.StatusOK, w.prefill())
+		case rest == "lines" && r.Method == http.MethodGet:
+			w.handleLines(rw, r)
 		case rest == "install" && r.Method == http.MethodPost:
 			w.handleInstall(rw, r)
 		case rest == "status" && r.Method == http.MethodGet:
@@ -167,6 +181,7 @@ type settingsFields struct {
 	Account     string
 	Password    string
 	LineID      int
+	ServerID    int
 	Mode        string
 	KillSwitch  bool
 	DNSRedirect bool
@@ -183,6 +198,7 @@ func parseSettings(raw json.RawMessage) settingsFields {
 				Account     *string `json:"account"`
 				Password    *string `json:"password"`
 				LineID      *int    `json:"line_id"`
+				ServerID    *int    `json:"server_id"`
 				Mode        *string `json:"mode"`
 				KillSwitch  *bool   `json:"kill_switch"`
 				DNSRedirect *bool   `json:"dns_redirect"`
@@ -206,6 +222,9 @@ func parseSettings(raw json.RawMessage) settingsFields {
 	}
 	if v.LineID != nil {
 		f.LineID = *v.LineID
+	}
+	if v.ServerID != nil {
+		f.ServerID = *v.ServerID
 	}
 	if v.Mode != nil {
 		f.Mode = *v.Mode
@@ -245,6 +264,7 @@ func (w *webServer) prefill() map[string]any {
 	out["ssh_port"] = w.saved.SSHPort
 	out["account"] = f.Account
 	out["line_id"] = f.LineID
+	out["server_id"] = f.ServerID
 	out["mode"] = f.Mode
 	out["enabled"] = f.Enabled
 	out["kill_switch"] = f.KillSwitch
@@ -271,13 +291,35 @@ func formConfig(v url.Values, saved *config) (*config, error) {
 		}
 		port = n
 	}
-	lineID := 0
-	if s := strings.TrimSpace(v.Get("line_id")); s != "" {
-		n, err := strconv.Atoi(s)
-		if err != nil || n < 0 {
-			return nil, fmt.Errorf("線路 ID 要是 0 以上的數字（0 = 自動）")
+	// The line menu submits LuCI's values: "0" automatic, "<LineId>"
+	// a country (any of its lines, server_id 0), "<LineId>-<server>"
+	// one specific server. Without it (fetch failed) the manual
+	// line_id/server_id inputs are used instead.
+	lineID, serverID := 0, 0
+	if sel := strings.TrimSpace(v.Get("line")); sel != "" {
+		parts := strings.Split(sel, "-")
+		if len(parts) > 2 {
+			return nil, fmt.Errorf("線路選擇格式錯誤")
 		}
-		lineID = n
+		var err error
+		if lineID, err = strconv.Atoi(parts[0]); err != nil || lineID < 0 {
+			return nil, fmt.Errorf("線路選擇格式錯誤")
+		}
+		if len(parts) == 2 {
+			if serverID, err = strconv.Atoi(parts[1]); err != nil || serverID < 0 {
+				return nil, fmt.Errorf("線路選擇格式錯誤")
+			}
+		}
+	} else {
+		for name, dst := range map[string]*int{"line_id": &lineID, "server_id": &serverID} {
+			if s := strings.TrimSpace(v.Get(name)); s != "" {
+				n, err := strconv.Atoi(s)
+				if err != nil || n < 0 {
+					return nil, fmt.Errorf("%s 要是 0 以上的數字（0 = 自動）", name)
+				}
+				*dst = n
+			}
+		}
 	}
 	mode := v.Get("mode")
 	if mode != "global" && mode != "smart" {
@@ -312,7 +354,7 @@ func formConfig(v url.Values, saved *config) (*config, error) {
 		return nil, fmt.Errorf("VPN 開啟時帳號與密碼要填")
 	}
 	vpn := map[string]any{
-		"enabled": enabled, "line_id": lineID, "mode": mode,
+		"enabled": enabled, "line_id": lineID, "server_id": serverID, "mode": mode,
 		"kill_switch": check("kill_switch"), "dns_redirect": check("dns_redirect"),
 		"block_ipv6": check("block_ipv6"), "ntp_direct": check("ntp_direct"),
 	}
@@ -406,6 +448,65 @@ func saveConfig(path string, c *config, includeSecrets bool) error {
 		return err
 	}
 	return os.Rename(tmp.Name(), path)
+}
+
+// handleLines serves the latest line list for the menu, grouped by
+// country like LuCI: each line (country) followed by its servers.
+// Fetching needs no account (Account=0); on failure the page falls
+// back to manual line_id entry and shows the reason.
+func (w *webServer) handleLines(rw http.ResponseWriter, r *http.Request) {
+	w.mu.Lock()
+	lines := w.lines
+	w.mu.Unlock()
+	if lines == nil {
+		ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+		defer cancel()
+		fetched, err := w.fetchLines(ctx)
+		// 200 with an error field: the page falls back to manual
+		// entry, this is an expected path, not a server failure.
+		if err != nil {
+			writeJSON(rw, http.StatusOK, map[string]any{"error": fmt.Sprintf("抓取線路失敗: %v", err)})
+			return
+		}
+		if len(fetched) == 0 {
+			writeJSON(rw, http.StatusOK, map[string]any{"error": "抓取線路失敗: API 沒有回傳任何線路"})
+			return
+		}
+		lines = fetched
+		w.mu.Lock()
+		w.lines = lines
+		w.mu.Unlock()
+	}
+	type server struct {
+		ServerID int    `json:"server_id"`
+		Name     string `json:"name"`
+	}
+	type line struct {
+		LineID  int      `json:"line_id"`
+		Name    string   `json:"name"`
+		Country string   `json:"country"`
+		Servers []server `json:"servers"`
+	}
+	out := make([]line, 0, len(lines))
+	for _, l := range lines {
+		name := l.LineName
+		if name == "" {
+			name = l.LineNameEN
+		}
+		entry := line{LineID: l.LineID, Name: name, Country: l.LineImage}
+		for i, srv := range l.Servers {
+			sname := srv.ServerName
+			if sname == "" {
+				sname = srv.ServerNameEN
+			}
+			if sname == "" {
+				sname = fmt.Sprintf("線路 %d", i+1)
+			}
+			entry.Servers = append(entry.Servers, server{srv.LineServerID, sname})
+		}
+		out = append(out, entry)
+	}
+	writeJSON(rw, http.StatusOK, map[string]any{"lines": out})
 }
 
 func (w *webServer) parseForm(rw http.ResponseWriter, r *http.Request) (*config, bool) {

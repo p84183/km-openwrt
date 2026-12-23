@@ -72,11 +72,22 @@
         <div class="hint" id="hint_password"></div>
       </div>
     </div>
-    <div class="row">
+    <label for="line">線路</label>
+    <select id="line" name="line" disabled>
+      <option value="0">自動（第一條線路）</option>
+    </select>
+    <div class="hint" id="line_hint">抓取最新線路中…</div>
+    <div class="row" id="manual_line">
       <div>
         <label for="line_id">線路 ID（0 = 自動）</label>
         <input type="number" id="line_id" name="line_id" value="0" min="0" autocomplete="off">
       </div>
+      <div>
+        <label for="server_id">伺服器 ID（0 = 任一）</label>
+        <input type="number" id="server_id" name="server_id" value="0" min="0" autocomplete="off">
+      </div>
+    </div>
+    <div class="row">
       <div>
         <label for="mode">模式</label>
         <select id="mode" name="mode">
@@ -123,7 +134,7 @@
 <script>
 "use strict";
 const $ = id => document.getElementById(id);
-let configExists = false, polling = null;
+let configExists = false, polling = null, wantedLine = "0";
 
 function show(id, text) { const e = $(id); e.textContent = text || ""; e.style.display = text ? "block" : "none"; }
 function formData(extra) {
@@ -146,7 +157,7 @@ async function prefill() {
     if (p.load_error) $("loaderror").textContent =
       "既有設定檔讀取失敗：" + p.load_error + "。可以直接重新填寫，儲存時會覆蓋它。";
     if (p.router === undefined) return;
-    for (const k of ["router", "ssh_port", "account", "line_id", "mode"])
+    for (const k of ["router", "ssh_port", "account", "line_id", "server_id", "mode"])
       if (p[k] !== undefined) $(k).value = p[k];
     for (const k of ["enabled", "kill_switch", "dns_redirect", "block_ipv6", "ntp_direct"])
       document.querySelector(`input[name="${k}"]`).checked = !!p[k];
@@ -154,6 +165,7 @@ async function prefill() {
     if (p.has_root_password) $("hint_root_password").textContent = "已儲存，留空沿用。";
     if (p.has_password) $("hint_password").textContent = "已儲存，留空沿用。";
     if (p.has_feed_token) $("hint_feed_token").textContent = "已儲存，留空沿用。";
+    wantedLine = p.server_id ? p.line_id + "-" + p.server_id : String(p.line_id || 0);
   } catch (e) { /* defaults stay */ }
 }
 
@@ -222,7 +234,60 @@ $("close_btn").addEventListener("click", async () => {
   } catch (e) { show("error", e.message); }
 });
 
-prefill();
+// The line list needs no account: the server fetches it on open
+// (Account=0, like the app before login). Grouped by country like
+// LuCI: picking the country means any of its lines (server_id 0),
+// picking a server under it pins that server. On failure the
+// manual line_id/server_id inputs stay and the reason is shown.
+async function loadLines() {
+  try {
+    const r = await fetch("lines");
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || j.error) throw new Error(j.error || ("HTTP " + r.status));
+    const sel = $("line");
+    for (const l of j.lines) {
+      const group = document.createElement("optgroup");
+      group.label = l.country && l.country.length === 2 ? l.name + " (" + l.country + ")" : l.name;
+      const any = document.createElement("option");
+      any.value = String(l.line_id);
+      any.textContent = l.name + "（任一線路）";
+      group.appendChild(any);
+      for (const srv of l.servers || []) {
+        const o = document.createElement("option");
+        o.value = l.line_id + "-" + srv.server_id;
+        o.textContent = "　" + l.name + " - " + srv.name;
+        group.appendChild(o);
+      }
+      sel.appendChild(group);
+    }
+    if (![...sel.options].some(o => o.value === wantedLine)) {
+      const o = document.createElement("option");
+      o.value = wantedLine;
+      o.textContent = "#" + wantedLine + "（已儲存，不在最新清單）";
+      sel.appendChild(o);
+    }
+    sel.value = wantedLine;
+    sel.disabled = false;
+    $("manual_line").style.display = "none";
+    for (const id of ["line_id", "server_id"]) $(id).disabled = true;
+    $("line_hint").innerHTML = '最新線路清單。選國家 = 任一線路，選指定伺服器 = 只用那台。' +
+      ' <a href="#" id="manual_toggle">手動填寫</a>';
+    $("manual_toggle").addEventListener("click", ev => {
+      ev.preventDefault();
+      const [lid, sid] = sel.value.split("-");
+      $("line_id").value = lid; $("server_id").value = sid || 0;
+      sel.disabled = true;
+      $("manual_line").style.display = "";
+      for (const id of ["line_id", "server_id"]) $(id).disabled = false;
+      $("line_hint").textContent = "手動填寫線路 ID 與伺服器 ID（0 = 自動/任一）。";
+    });
+  } catch (e) {
+    $("line_hint").textContent = e.message + "，請手動填線路 ID。";
+    $("line_hint").classList.add("warn");
+  }
+}
+
+prefill().then(loadLines);
 </script>
 </body>
 </html>

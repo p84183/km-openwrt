@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -15,6 +16,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/p84183/km-openwrt/internal/api"
 )
 
 func formValues() url.Values {
@@ -453,4 +456,129 @@ func (b *lockedBuffer) String() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.buf.String()
+}
+
+func TestFormConfigLineSelection(t *testing.T) {
+	// Country pick: line_id set, server_id 0 (any line, like LuCI).
+	v := formValues()
+	v.Del("line_id")
+	v.Set("line", "7")
+	c, err := formConfig(v, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f := parseSettings(c.Settings); f.LineID != 7 || f.ServerID != 0 {
+		t.Fatalf("country pick: %+v", f)
+	}
+	// Specific server pick.
+	v.Set("line", "7-108")
+	c, err = formConfig(v, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f := parseSettings(c.Settings); f.LineID != 7 || f.ServerID != 108 {
+		t.Fatalf("server pick: %+v", f)
+	}
+	// Automatic.
+	v.Set("line", "0")
+	c, err = formConfig(v, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f := parseSettings(c.Settings); f.LineID != 0 || f.ServerID != 0 {
+		t.Fatalf("automatic: %+v", f)
+	}
+	// Manual fallback inputs.
+	v.Del("line")
+	v.Set("line_id", "3")
+	v.Set("server_id", "9")
+	c, err = formConfig(v, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f := parseSettings(c.Settings); f.LineID != 3 || f.ServerID != 9 {
+		t.Fatalf("manual: %+v", f)
+	}
+	for _, bad := range []string{"x", "1-2-3", "-1", "1-x"} {
+		v := formValues()
+		v.Set("line", bad)
+		if _, err := formConfig(v, nil); err == nil {
+			t.Errorf("line %q accepted", bad)
+		}
+	}
+}
+
+func TestWebLines(t *testing.T) {
+	w, srv := newTestWeb(t, filepath.Join(t.TempDir(), "kmvpn-installer.json"))
+	// Stub the API answer (Account=0 fetch, no password involved).
+	calls := 0
+	w.fetchLines = func(ctx context.Context) ([]api.Line, error) {
+		calls++
+		return []api.Line{
+			{LineID: 1, LineName: "深圳", LineImage: "CN", Servers: []api.Server{{LineServerID: 108}}},
+			{LineID: 2, LineName: "香港", LineImage: "HK", Servers: []api.Server{{LineServerID: 101, ServerName: "HK-1"}}},
+		}, nil
+	}
+	base := srv.URL + "/" + w.token + "/"
+	for i := 0; i < 2; i++ { // second hit is the cache
+		resp, err := http.Get(base + "lines")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var body struct {
+			Lines []struct {
+				LineID  int    `json:"line_id"`
+				Name    string `json:"name"`
+				Country string `json:"country"`
+				Servers []struct {
+					ServerID int    `json:"server_id"`
+					Name     string `json:"name"`
+				} `json:"servers"`
+			} `json:"lines"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK || len(body.Lines) != 2 ||
+			body.Lines[0].Name != "深圳" || body.Lines[0].Country != "CN" ||
+			body.Lines[0].Servers[0].ServerID != 108 || body.Lines[0].Servers[0].Name != "線路 1" ||
+			body.Lines[1].Servers[0].Name != "HK-1" {
+			t.Fatalf("lines: %d %+v", resp.StatusCode, body)
+		}
+	}
+	if calls != 1 {
+		t.Fatalf("fetch calls %d, want 1 (cached)", calls)
+	}
+	// Without the token the list is not served either.
+	resp, err := http.Get(srv.URL + "/lines")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("no-token lines: %d", resp.StatusCode)
+	}
+}
+
+func TestWebLinesFetchFailure(t *testing.T) {
+	w, srv := newTestWeb(t, filepath.Join(t.TempDir(), "kmvpn-installer.json"))
+	w.fetchLines = func(ctx context.Context) ([]api.Line, error) {
+		return nil, fmt.Errorf("dial tcp: no route")
+	}
+	resp, err := http.Get(srv.URL + "/" + w.token + "/lines")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var body map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&body)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(fmt.Sprint(body["error"]), "抓取線路失敗") {
+		t.Fatalf("failure: %d %v", resp.StatusCode, body)
+	}
+	// Manual entry still works after a failed fetch.
+	v := formValues() // carries manual line_id=7
+	if _, err := formConfig(v, nil); err != nil {
+		t.Fatal(err)
+	}
 }
