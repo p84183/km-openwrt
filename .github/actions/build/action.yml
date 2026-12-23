@@ -312,6 +312,10 @@ runs:
         "$APK" adbdump "$idx" | tee "$RUNNER_TEMP/index.txt"
         grep -q 'name: kmvpn$' "$RUNNER_TEMP/index.txt"
         grep -q 'name: luci-app-kmvpn$' "$RUNNER_TEMP/index.txt"
+    - name: The PC installer installs from the feed just built (real apk verify)
+      if: env.APK_SIGN_KEY != ''
+      shell: bash
+      run: KMVPN_TEST_FEED="$PWD/dist/feed" go test -count=1 -run 'TestInstallScriptRealFeed' -v ./cmd/kmvpn-installer
     - if: always()
       shell: bash
       run: rm -f "$RUNNER_TEMP/apk-sign.key" "$RUNNER_TEMP/opkg-sign.key" "$RUNNER_TEMP/feed-token"

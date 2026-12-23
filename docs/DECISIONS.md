@@ -222,6 +222,7 @@
 - host key 第一次記錄、之後比對，不符中止，因為設定含秘密。只支援 root 密碼登入（OpenWrt 預設）。
 - 驗證同 D6g（內嵌 pin 公鑰）；`feed_url` 強制 https。安裝期間 kill switch 維持封鎖，失敗還原到安裝前的服務狀態。
 - 驗證：單元測試、CI 交叉編譯五個目標。未實測：真路由器（TODO）。
+- 0.3.9 修正（2026-12-23）：雲端 OpenWrt 25.12／24.10 容器實跑，release 版每台都裝不了：feed 目錄裡的 `packages.adb`、`Packages.gz` 被當成不認識的檔案拒絕；`apk --keys-dir keys` 相對路徑被 apk 當成 `/keys`，簽章永遠不過；opkg 路由器下載 `opkg/<arch>`，feed 是 `ipk/<arch>`。單元測試用假 apk/opkg 和手做的檔案，四個都沒抓到。現在 CI 在建好 feed 後，用安裝器的下載流程抓實際 feed、跑真的 `apk verify`／`adbdump`（只假裝 add），假 apk 也比照真的拒絕相對 `--keys-dir`。修正後兩個容器都裝成功、重跑只套設定、host key 不符與密碼錯都中止。
 
 ### D10. 支援機型與範圍（2026-12-23，使用者決定）
 

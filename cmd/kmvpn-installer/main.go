@@ -349,6 +349,16 @@ func detect(r remote) (*routerInfo, error) {
 	return info, nil
 }
 
+// feedSubdir is the feed directory for a router's package manager:
+// scripts/mkfeed.sh names them by package format (apk/, ipk/), not by
+// the opkg command.
+func feedSubdir(pm, arch string) string {
+	if pm == "opkg" {
+		return "ipk/" + arch
+	}
+	return pm + "/" + arch
+}
+
 // restoreScript puts the services back to their pre-install state after
 // a failed install: $1 kmvpn boot-enabled, $2 kmvpn running, $3
 // kmvpn-feed boot-enabled, $4 its auto-update cron entry present
@@ -415,7 +425,9 @@ for f in luci-app-kmvpn-*.apk luci-app-kmvpn_*.ipk; do [ -f "$f" ] && n_luci=$((
 for f in *; do
   [ "$f" = files.txt ] && continue
   case "$f" in km-openwrt.pem|km-openwrt.usign.pub) continue ;;
-    kmvpn-*.apk|luci-app-kmvpn-*.apk|kmvpn_*.ipk|luci-app-kmvpn_*.ipk|Packages|Packages.sig) ;;
+    kmvpn-*.apk|luci-app-kmvpn-*.apk|kmvpn_*.ipk|luci-app-kmvpn_*.ipk) ;;
+    # the feed indexes scripts/mkfeed.sh writes next to the packages
+    packages.adb|Packages|Packages.gz|Packages.sig) ;;
     *) echo "不認識的檔案 $f，拒絕安裝"; exit 1 ;;
   esac
   want=$(awk -v n="$f" '$2 == n { print tolower($1); exit }' files.txt)
@@ -439,7 +451,9 @@ if [ "$pm" = apk ]; then
   mkdir -p keys && cp km-openwrt.pem keys/km-openwrt.pem || rc=1
   if [ $rc = 0 ]; then
     for f in ./kmvpn-*.apk ./luci-app-kmvpn-*.apk; do
-      apk --keys-dir keys verify "$f" >/dev/null || { echo "$f 不是用 km-openwrt 公鑰簽的，拒絕安裝"; rc=1; continue; }
+      # absolute: apk resolves a relative --keys-dir against the root
+      # (/keys), and every package would come out UNTRUSTED
+      apk --keys-dir "$PWD/keys" verify "$f" >/dev/null || { echo "$f 不是用 km-openwrt 公鑰簽的，拒絕安裝"; rc=1; continue; }
       case "$f" in
       ./luci-app-kmvpn-*) check_pkg "$f" luci-app-kmvpn || rc=1 ;;
       *) check_pkg "$f" kmvpn || rc=1 ;;
@@ -514,7 +528,7 @@ func install(r remote, c *config, info *routerInfo, latest string, out io.Writer
 		return err
 	}
 	defer os.RemoveAll(dir)
-	sub := info.pm + "/" + info.arch
+	sub := feedSubdir(info.pm, info.arch)
 	fmt.Fprintf(out, "下載 %s（%s）…\n", latest, sub)
 	if err := fc.Sync(ctx, sub, dir, func(f string, a ...any) {
 		fmt.Fprintf(out, "  "+f+"\n", a...)
