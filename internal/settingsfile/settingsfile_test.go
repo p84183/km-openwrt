@@ -74,6 +74,9 @@ func (r *stubRunner) run(name, stdin string, args []string) (string, string, int
 			key, val := kv[:i], kv[i+1:]
 			val = strings.Trim(val, "'")
 			val = strings.ReplaceAll(val, `'\''`, "'")
+			if val == "" { // like real uci: set to '' deletes the option
+				val = "\x00delete"
+			}
 			r.changes[key] = val
 		}
 		return "", "", 0, nil
@@ -489,7 +492,7 @@ func TestRollbackRestoreTmpPreplanted(t *testing.T) {
 	os.WriteFile(victim, []byte("keep"), 0o600)
 	os.Symlink(victim, filepath.Join(m.ConfigDir, "kmvpn.restore.tmp"))
 	os.WriteFile(filepath.Join(m.ConfigDir, "kmvpn_feed.restore.tmp"), []byte("old"), 0o644)
-	if err := m.rollback(); err != nil {
+	if err := m.rollback(nil); err != nil {
 		t.Fatal(err)
 	}
 	if b, _ := os.ReadFile(victim); string(b) != "keep" {
@@ -607,5 +610,77 @@ func TestImportSameEffectiveURLKeepsSecrets(t *testing.T) {
 	}
 	if r.state["kmvpn_feed.feed.token"] != "feed-secret" {
 		t.Errorf("explicit default feed url cleared the token: %v", r.state)
+	}
+}
+
+// An export writes unset fields as "" (cn_update_url, update.url); real
+// uci drops an option set to ”, so re-importing it after any other
+// change used to fail ("cn_update_url 未生效") and restart the VPN.
+func TestImportOwnExportAfterChange(t *testing.T) {
+	for _, secrets := range []bool{false, true} {
+		r := newStub()
+		seed(r)
+		m := testManager(t, r)
+		b, err := m.Export(secrets)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(b), `"cn_update_url": ""`) {
+			t.Fatalf("export no longer has an empty field, test is moot:\n%s", b)
+		}
+		r.state["kmvpn.main.mode"] = "global"
+		res, err := m.Import(b)
+		if err != nil {
+			t.Fatalf("secrets=%v: %v", secrets, err)
+		}
+		if r.state["kmvpn.main.mode"] != "smart" || len(res.Changed) != 1 {
+			t.Fatalf("secrets=%v: %+v state=%v", secrets, res, r.state)
+		}
+		if _, ok := r.state["kmvpn.main.cn_update_url"]; ok {
+			t.Fatalf("empty field written")
+		}
+		// only the VPN's settings changed: kmvpn-feed keeps running
+		if strings.Join(r.restarts, ",") != "kmvpn restart" {
+			t.Fatalf("secrets=%v: restarts %v", secrets, r.restarts)
+		}
+	}
+}
+
+func TestImportEmptyClearsSetOption(t *testing.T) {
+	r := newStub()
+	seed(r)
+	r.state["kmvpn.main.cn_update_url"] = "https://example.com/cn.txt"
+	m := testManager(t, r)
+	if _, err := m.Import([]byte(`{"format":"kmvpn-settings","version":1,"settings":{"vpn":{"cn_update_url":""}}}`)); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := r.state["kmvpn.main.cn_update_url"]; ok {
+		t.Fatal("cn_update_url not cleared")
+	}
+}
+
+func TestImportFailureDoesNotRestart(t *testing.T) {
+	r := newStub()
+	seed(r)
+	r.commitFail["kmvpn"] = true
+	m := testManager(t, r)
+	_, err := m.Import([]byte(`{"format":"kmvpn-settings","version":1,"settings":{"vpn":{"mode":"global"}}}`))
+	if err == nil {
+		t.Fatal("commit failure accepted")
+	}
+	if len(r.restarts) != 0 || r.state["kmvpn.main.mode"] != "smart" {
+		t.Fatalf("restarts %v, mode %s", r.restarts, r.state["kmvpn.main.mode"])
+	}
+}
+
+func TestImportUpdateOnlyKeepsVPN(t *testing.T) {
+	r := newStub()
+	seed(r)
+	m := testManager(t, r)
+	if _, err := m.Import([]byte(`{"format":"kmvpn-settings","version":1,"settings":{"update":{"upgrade_time":"05:30"}}}`)); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(r.restarts, ",") != "kmvpn-feed restart" {
+		t.Fatalf("restarts %v", r.restarts)
 	}
 }
