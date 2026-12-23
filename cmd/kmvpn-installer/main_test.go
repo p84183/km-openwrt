@@ -155,9 +155,9 @@ func TestHostKeysUnreadableAndPerms(t *testing.T) {
 
 // fakeRemote answers the fixed commands the installer sends.
 type fakeRemote struct {
-	runs    []string
-	uploads map[string][]byte
-	status  string
+	runs     []string
+	uploads  map[string][]byte
+	status   string
 	statuses []string // returned in order, last one repeats
 	enabled  string
 }
@@ -228,15 +228,15 @@ func TestPollStatus(t *testing.T) {
 		enabled bool
 		wantErr bool
 	}{
-		"connected":        {`{"state":"connected","server":"hk1","fw_backend":"nft"}`, true, false},
-		"guard error":      {`{"state":"connected","guard_error":"no nft"}`, true, true},
-		"ntp error":        {`{"state":"connected","ntp_error":"no nat"}`, true, true},
-		"accel error":      {`{"state":"connecting","accel_error":"ecm stuck"}`, true, true},
-		"stopped enabled":  {`{"state":"stopped"}`, true, true},
-		"stopped disabled": {`{"state":"stopped"}`, false, false},
+		"connected":          {`{"state":"connected","server":"hk1","fw_backend":"nft"}`, true, false},
+		"guard error":        {`{"state":"connected","guard_error":"no nft"}`, true, true},
+		"ntp error":          {`{"state":"connected","ntp_error":"no nat"}`, true, true},
+		"accel error":        {`{"state":"connecting","accel_error":"ecm stuck"}`, true, true},
+		"stopped enabled":    {`{"state":"stopped"}`, true, true},
+		"stopped disabled":   {`{"state":"stopped"}`, false, false},
 		"connected disabled": {`{"state":"connected"}`, false, true},
-		"connecting":       {`{"state":"connecting"}`, true, true},
-		"retrying":         {`{"state":"retrying"}`, true, true},
+		"connecting":         {`{"state":"connecting"}`, true, true},
+		"retrying":           {`{"state":"retrying"}`, true, true},
 	} {
 		f := &fakeRemote{status: tc.status}
 		var out bytes.Buffer
