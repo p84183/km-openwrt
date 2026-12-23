@@ -16,6 +16,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/p84183/km-openwrt/internal/httpx"
 )
 
 const BaseDomain = "https://kmvpn.net"
@@ -222,18 +224,18 @@ func (c *Client) call(ctx context.Context, path string, params url.Values, out a
 }
 
 func (c *Client) callOne(ctx context.Context, domain, path string, params url.Values, out any) error {
+	// the query carries the password/token: https only, and a redirect
+	// must stay on the same host (httpx)
+	if err := httpx.CheckURL(domain); err != nil {
+		return err
+	}
 	u := domain + path + "?" + params.Encode()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
 		return err
 	}
-	resp, err := c.HTTP.Do(req)
+	resp, err := httpx.Do(httpx.Client(c.HTTP, true), req)
 	if err != nil {
-		// url.Error repeats the full URL, which may carry the password or token
-		var ue *url.Error
-		if errors.As(err, &ue) {
-			err = ue.Err
-		}
 		return fmt.Errorf("%s%s: %w", domain, path, err)
 	}
 	defer resp.Body.Close()

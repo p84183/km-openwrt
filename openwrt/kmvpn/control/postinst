@@ -205,6 +205,9 @@ fi
 # reinstall finish the restore (preinst preserves it, kmvpn-upgrade
 # will not schedule automatic updates while it exists). The VPN
 # itself is already running.
+# the UCI configs hold the password/token; an upgrade keeps the
+# existing conffile with whatever mode it had
+chmod 600 /etc/config/kmvpn /etc/config/kmvpn_feed 2>/dev/null
 initd=${KMVPN_INIT_DIR:-/etc/init.d}
 if [ -n "$apply_failed" ]; then
 	"$initd/kmvpn-feed" disable 2>/dev/null

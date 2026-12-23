@@ -315,7 +315,7 @@ func TestKillSwitchPauseWhenNeverConnected(t *testing.T) {
 	c.cfg.Hook = ""
 	c.cfg.DNS = "none"
 	c.status = newStatusWriter(dir)
-	c.api = api.New("http://127.0.0.1:1", false, 7, "zh_tw", "1.9") // nothing listens
+	c.api = api.New("https://127.0.0.1:1", false, 7, "zh_tw", "1.9") // nothing listens
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})

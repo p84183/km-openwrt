@@ -65,7 +65,7 @@ func TestSwitchMode(t *testing.T) {
 	_ = os.WriteFile(cn, []byte("1.0.1.0/24\n"), 0o644)
 
 	flag, calls := "HK", 0
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls++
 		fmt.Fprintf(w, `{"Status":1,"Data":[{"LineId":2,"LineImage":%q}]}`, flag)
 	}))
@@ -78,6 +78,7 @@ func TestSwitchMode(t *testing.T) {
 			LinesFile: filepath.Join(cn, "cannot", "save")}
 		cfg.setDefaults()
 		c := New(cfg)
+		c.api.HTTP = srv.Client()
 		if err := c.loadCN(); err != nil {
 			t.Fatal(err)
 		}

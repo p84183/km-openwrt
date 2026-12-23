@@ -19,7 +19,7 @@ func sum(s string) string {
 }
 
 func server(t *testing.T, files map[string]string) *httptest.Server {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer secret" {
 			http.NotFound(w, r)
 			return
@@ -43,7 +43,7 @@ func TestSync(t *testing.T) {
 		"apk/x/files.txt": sum("AAA") + "  a.apk\n" + sum("III") + "  idx.adb\n",
 	}
 	srv := server(t, files)
-	c := &Client{URL: srv.URL + "/base/", Token: "secret"}
+	c := &Client{URL: srv.URL + "/base/", Token: "secret", HTTP: srv.Client()}
 	ctx := context.Background()
 
 	if v, err := c.Version(ctx); err != nil || v != "1.2.3" {
@@ -106,9 +106,59 @@ func TestParseListRejectsPaths(t *testing.T) {
 		sum("a") + "  sub/x",
 		sum("a") + "  .hidden",
 		"abc  x",
+		// shell metacharacters: the installer puts names in a shell
+		// command on the router, so these must never parse
+		sum("a") + "  x;reboot",
+		sum("a") + "  $(reboot).apk",
+		sum("a") + "  x`reboot`",
+		sum("a") + "  x'reboot'",
+		sum("a") + `  x"reboot"`,
+		sum("a") + "  x|reboot",
+		sum("a") + "  x&reboot",
+		sum("a") + "  -rf",
+		// not a sha256
+		"zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz  x.apk",
 	} {
 		if _, err := parseList([]byte(l)); err == nil {
 			t.Errorf("accepted %q", l)
 		}
+	}
+}
+
+func TestParseListNormalizesUppercaseSum(t *testing.T) {
+	list, err := parseList([]byte(strings.ToUpper(sum("a")) + "  x.apk\n"))
+	if err != nil || len(list) != 1 || list[0].sum != sum("a") {
+		t.Errorf("uppercase sum: %v %+v", err, list)
+	}
+}
+
+func TestClientRefusesHTTP(t *testing.T) {
+	c := &Client{URL: "http://example.com/feed", Token: "secret"}
+	if _, err := c.Version(context.Background()); err == nil ||
+		!strings.Contains(err.Error(), "https") {
+		t.Errorf("http feed accepted: %v", err)
+	}
+}
+
+func TestSyncRefusesSymlinkDir(t *testing.T) {
+	files := map[string]string{
+		"apk/x/a.apk":     "AAA",
+		"apk/x/files.txt": sum("AAA") + "  a.apk\n",
+	}
+	srv := server(t, files)
+	c := &Client{URL: srv.URL + "/base/", Token: "secret", HTTP: srv.Client()}
+	dir := t.TempDir()
+	victim := filepath.Join(dir, "victim")
+	os.Mkdir(victim, 0o755)
+	link := filepath.Join(dir, "feed")
+	if err := os.Symlink(victim, link); err != nil {
+		t.Skip(err)
+	}
+	err := c.Sync(context.Background(), "apk/x", link, func(string, ...any) {})
+	if err == nil {
+		t.Fatal("sync into symlinked dir accepted")
+	}
+	if _, err := os.Stat(filepath.Join(victim, "a.apk")); !os.IsNotExist(err) {
+		t.Errorf("download landed through the symlink: %v", err)
 	}
 }

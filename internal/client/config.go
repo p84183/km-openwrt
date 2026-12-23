@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/p84183/km-openwrt/internal/cnip"
+	"github.com/p84183/km-openwrt/internal/httpx"
 	"github.com/p84183/km-openwrt/internal/netcfg"
 )
 
@@ -169,6 +170,15 @@ func (c *Config) validate() error {
 	}
 	if c.Protocol != "auto" && c.Protocol != "udp" && c.Protocol != "tcp" {
 		return fmt.Errorf("protocol 必須是 auto、udp 或 tcp")
+	}
+	// password/token and the mainland list travel over these URLs
+	if c.APIURL != "" {
+		if err := httpx.CheckURL(c.APIURL); err != nil {
+			return fmt.Errorf("api_url: %w", err)
+		}
+	}
+	if err := httpx.CheckURL(c.CNUpdateURL); err != nil {
+		return fmt.Errorf("cn_update_url: %w", err)
 	}
 	return nil
 }

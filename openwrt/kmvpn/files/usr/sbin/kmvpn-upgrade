@@ -162,8 +162,13 @@ feed_config() {
 	config_get token feed token
 	# no token saved and the default source: the one built into
 	# luci-app-kmvpn (a token typed in LuCI takes precedence)
-	if [ -z "$token" ] && [ -z "$url" ] && [ -s /usr/share/kmvpn-setup/feed-token ]; then
+	# spelling the default source out is the same choice as ""
+	if [ -z "$token" ] && [ -s /usr/share/kmvpn-setup/feed-token ]; then
+		case "$url" in
+		"" | https://api.github.com/repos/p84183/km-openwrt-feed/contents | https://api.github.com/repos/p84183/km-openwrt-feed/contents/)
 		token=$(cat /usr/share/kmvpn-setup/feed-token)
+			;;
+		esac
 	fi
 	config_get_bool auto feed auto_upgrade 0
 	config_get time feed upgrade_time 03:00
@@ -401,6 +406,25 @@ release_kill_switch() {
 	drop_hold
 }
 
+# $DIR is a predictable path in world-writable /tmp: anything
+# pre-planted there (a symlink to somewhere root would then write
+# packages into, or a directory with planted .part symlinks the
+# download would follow) must go. Recreate it fresh as a root-owned
+# 0700 directory -- mkdir without -p fails if something is raced in
+# between, and in sticky /tmp nobody else can swap a root-owned
+# directory out afterwards. The price is re-downloading the packages
+# on every install; a check never downloads. Same idea as the
+# settings import directory (PrepareImportDir in Go).
+# returns nonzero instead of dying: the caller has already written
+# state=upgrading and must mark the install failed, not leave LuCI
+# showing "upgrading" until fix_interrupted notices
+prepare_feed_dir() {
+	rm -rf "$DIR"
+	mkdir -m 700 "$DIR" || { echo "無法建立 $DIR" >&2; return 1; }
+	[ -d "$DIR" ] && [ ! -L "$DIR" ] || { echo "$DIR 不是目錄，拒絕使用" >&2; return 1; }
+	chmod 700 "$DIR" || { echo "無法設定 $DIR 權限" >&2; return 1; }
+}
+
 # installs what the feed has (lock held); output goes to stdout and $LOG
 do_install() {
 	local arch rc
@@ -410,6 +434,11 @@ do_install() {
 		return 1
 	}
 	save_install upgrading "$current → $latest"
+	if ! prepare_feed_dir; then
+		save_install failed "無法建立下載目錄 $DIR"
+		echo "$I_message" >&2
+		return 1
+	fi
 	mkdir -p "${LOG%/*}"
 	: > "$LOG"
 	rm -f "$LOG.ran"

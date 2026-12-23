@@ -44,7 +44,7 @@
 				"/usr/bin/kmvpn lines": [
 					"exec"
 				],
-				"/usr/bin/kmvpn lines *": [
+				"/usr/bin/kmvpn lines -ping": [
 					"exec"
 				],
 				"/usr/bin/kmvpn cnip status": [

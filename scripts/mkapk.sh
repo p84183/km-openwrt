@@ -62,6 +62,8 @@ if [ -n "$APK_SIGN_KEY" ] && [ -f "$root/dist/km-openwrt.pem" ]; then
 	cp "$root/dist/km-openwrt.pem" "$work/files/etc/apk/keys/km-openwrt-kmvpn.pem"
 fi
 printf '%s\n' /etc/config/kmvpn /etc/config/kmvpn_feed > "$work/files/lib/apk/packages/kmvpn.conffiles"
+# the UCI configs hold the password/token: root-only in the package
+chmod 600 "$work/files/etc/config/kmvpn" "$work/files/etc/config/kmvpn_feed"
 meta --info "name:kmvpn" --info "description:KM VPN client for OpenWrt ($label)" \
 	--info "depends:kmod-tun ca-bundle" \
 	--script "pre-install:$root/openwrt/kmvpn/control/preinst" \

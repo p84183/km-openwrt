@@ -15,6 +15,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/p84183/km-openwrt/internal/httpx"
 )
 
 // DefaultURL is the APNIC file the app downloads (km-android
@@ -56,10 +58,8 @@ func (u *Updater) url() string {
 }
 
 func (u *Updater) client() *http.Client {
-	if u.Client != nil {
-		return u.Client
-	}
-	return http.DefaultClient
+	// https only, redirects stay on the same host (httpx)
+	return httpx.Client(u.Client, true)
 }
 
 // LoadState returns the last saved state (zero State if none).
@@ -138,6 +138,9 @@ func (u *Updater) update(ctx context.Context, prev State, st *State) (*List, err
 }
 
 func (u *Updater) get(ctx context.Context, url string) (*http.Response, error) {
+	if err := httpx.CheckURL(url); err != nil {
+		return nil, err
+	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
@@ -145,7 +148,7 @@ func (u *Updater) get(ctx context.Context, url string) (*http.Response, error) {
 		return nil, err
 	}
 	req.Header.Set("User-Agent", UserAgent)
-	resp, err := u.client().Do(req)
+	resp, err := httpx.Do(u.client(), req)
 	if err != nil {
 		cancel()
 		return nil, err

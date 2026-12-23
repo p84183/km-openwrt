@@ -50,7 +50,7 @@ func tokenServer(t *testing.T) (c *Client, logins, tcp *atomic.Int32) {
 			conn.Close()
 		}
 	}()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/Member/Login":
 			fmt.Fprintf(w, `{"Status":1,"Data":{"Account":42,"Token":"new%d"}}`, logins.Add(1))
@@ -63,6 +63,7 @@ func tokenServer(t *testing.T) (c *Client, logins, tcp *atomic.Int32) {
 	cfg := &Config{Account: 42, Password: "pw", LineID: 1, APIURL: srv.URL, StateDir: t.TempDir()}
 	cfg.setDefaults()
 	c = New(cfg)
+	c.api.HTTP = srv.Client()
 	c.dnsWait = 0
 	return c, logins, tcp
 }

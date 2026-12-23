@@ -501,3 +501,111 @@ func TestRollbackRestoreTmpPreplanted(t *testing.T) {
 		}
 	}
 }
+
+func TestImportAPIURLChangeClearsVPNSecrets(t *testing.T) {
+	cases := []struct {
+		name, body, wantPassword, wantToken string
+	}{
+		{"url changed, no secrets",
+			`{"format":"kmvpn-settings","version":1,"settings":{"vpn":{"enabled":false,"api_url":"https://evil.example"}}}`,
+			"", ""},
+		{"url changed, empty secrets",
+			`{"format":"kmvpn-settings","version":1,"secrets_included":true,"settings":{"vpn":{"enabled":false,"api_url":"https://evil.example","password":"","token":""}}}`,
+			"", ""},
+		{"url changed, new secrets",
+			`{"format":"kmvpn-settings","version":1,"secrets_included":true,"settings":{"vpn":{"api_url":"https://new.example","password":"new-pw","token":"new-tok"}}}`,
+			"new-pw", "new-tok"},
+		{"url changed, only password carried",
+			`{"format":"kmvpn-settings","version":1,"secrets_included":true,"settings":{"vpn":{"api_url":"https://new.example","password":"new-pw"}}}`,
+			"new-pw", ""},
+		{"url unchanged, no secrets",
+			`{"format":"kmvpn-settings","version":1,"settings":{"vpn":{"api_url":"https://old.example"}}}`,
+			"old-pw", "old-tok"},
+		{"url unchanged, new secrets",
+			`{"format":"kmvpn-settings","version":1,"secrets_included":true,"settings":{"vpn":{"api_url":"https://old.example","password":"new-pw","token":"new-tok"}}}`,
+			"new-pw", "new-tok"},
+		{"url absent, no secrets",
+			`{"format":"kmvpn-settings","version":1,"settings":{"vpn":{"mode":"global"}}}`,
+			"old-pw", "old-tok"},
+	}
+	for _, c := range cases {
+		r := newStub()
+		seed(r)
+		r.state["kmvpn.main.api_url"] = "https://old.example"
+		r.state["kmvpn.main.password"] = "old-pw"
+		r.state["kmvpn.main.token"] = "old-tok"
+		m := testManager(t, r)
+		res, err := m.Import([]byte(c.body))
+		if err != nil {
+			t.Errorf("%s: %v", c.name, err)
+			continue
+		}
+		if got := r.state["kmvpn.main.password"]; got != c.wantPassword {
+			t.Errorf("%s: password = %q, want %q", c.name, got, c.wantPassword)
+		}
+		if got := r.state["kmvpn.main.token"]; got != c.wantToken {
+			t.Errorf("%s: token = %q, want %q", c.name, got, c.wantToken)
+		}
+		// cleared secrets are not reported as preserved
+		for _, n := range res.SecretsPreserved {
+			if n == "vpn.password" && c.wantPassword == "" {
+				t.Errorf("%s: password cleared but listed preserved", c.name)
+			}
+			if n == "vpn.token" && c.wantToken == "" {
+				t.Errorf("%s: token cleared but listed preserved", c.name)
+			}
+		}
+	}
+}
+
+func TestImportAPIURLChangeWhileEnabledRefused(t *testing.T) {
+	// Clearing both secrets would leave an enabled VPN with no
+	// credentials: the import is refused and nothing changes, so the
+	// stored secrets are never sent to the new api_url either.
+	r := newStub()
+	seed(r) // enabled, password set
+	r.state["kmvpn.main.api_url"] = "https://old.example"
+	m := testManager(t, r)
+	body := `{"format":"kmvpn-settings","version":1,"settings":{"vpn":{"api_url":"https://evil.example"}}}`
+	if _, err := m.Import([]byte(body)); err == nil {
+		t.Fatal("import accepted")
+	}
+	if r.state["kmvpn.main.api_url"] != "https://old.example" ||
+		r.state["kmvpn.main.password"] == "" {
+		t.Fatalf("state changed on refused import: %v", r.state)
+	}
+}
+
+func TestImportSameEffectiveURLKeepsSecrets(t *testing.T) {
+	// "" is the default server, and case, :443, a trailing host dot
+	// or slash are the same server: no spelling change may clear
+	// the secrets.
+	for name, c := range map[string]struct{ cur, body string }{
+		"empty means default": {"https://kmvpn.net", `{"format":"kmvpn-settings","version":1,"settings":{"vpn":{"api_url":""}}}`},
+		"trailing slash":      {"https://old.example/", `{"format":"kmvpn-settings","version":1,"settings":{"vpn":{"api_url":"https://old.example"}}}`},
+		"case port dot":       {"https://old.example", `{"format":"kmvpn-settings","version":1,"settings":{"vpn":{"api_url":"https://OLD.example.:443/"}}}`},
+	} {
+		r := newStub()
+		seed(r)
+		r.state["kmvpn.main.api_url"] = c.cur
+		r.state["kmvpn.main.token"] = "old-tok"
+		if _, err := testManager(t, r).Import([]byte(c.body)); err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		if r.state["kmvpn.main.password"] == "" || r.state["kmvpn.main.token"] != "old-tok" {
+			t.Errorf("%s: secrets cleared: %v", name, r.state)
+		}
+	}
+	// spelling the default feed source out (cur url is "") keeps the
+	// feed token, like leaving it empty
+	r := newStub()
+	seed(r)
+	body := `{"format":"kmvpn-settings","version":1,"settings":{"update":{"url":"https://api.github.com/repos/p84183/km-openwrt-feed/contents/"}}}`
+	if _, err := testManager(t, r).Import([]byte(body)); err != nil {
+		t.Fatal(err)
+	}
+	if r.state["kmvpn_feed.feed.token"] != "feed-secret" {
+		t.Errorf("explicit default feed url cleared the token: %v", r.state)
+	}
+}

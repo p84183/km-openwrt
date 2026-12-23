@@ -9,11 +9,12 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
 	"unicode"
+
+	"github.com/p84183/km-openwrt/internal/httpx"
 )
 
 const (
@@ -286,10 +287,8 @@ func checkHTTPSURL(name string, p *string) error {
 	if err := checkString(name, p, 2048); err != nil || p == nil || *p == "" {
 		return err
 	}
-	u, err := url.Parse(*p)
-	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil ||
-		strings.ContainsAny(*p, " \t\r\n'\"`\\") {
-		return fmt.Errorf("%s 必須是 https:// 網址（不含帳號密碼）", name)
+	if err := httpx.CheckURL(*p); err != nil {
+		return fmt.Errorf("%s %w", name, err)
 	}
 	return nil
 }

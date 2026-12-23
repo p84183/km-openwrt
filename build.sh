@@ -25,6 +25,9 @@ i386     386     GO386=softfloat          i386_pentium4,i386_pentium-mmx
 APK_VERSION=$(echo "$VERSION" | sed -E 's/^([0-9.]+)-([0-9]+)-g[0-9a-f]+.*/\1_p\2/; s/^([0-9.]+)(_p[0-9]+)?.*/\1\2/')-r0
 
 want="$*"
+# dist/luci-keys holds the embedded feed token while packaging;
+# never leave it sitting in dist/ afterwards
+trap 'rm -rf dist/luci-keys' EXIT
 mkdir -p dist/bin
 rm -f dist/*.ipk dist/*.apk dist/km-openwrt.pem dist/km-openwrt.usign.pub
 go build -o dist/mkipk ./tools/mkipk
@@ -59,7 +62,7 @@ echo "$TARGETS" | while read -r label goarch extra fits; do
 	dist/mkipk -name kmvpn -version "$VERSION" -arch all \
 		-depends "libc, kmod-tun, ca-bundle" \
 		-desc "KM VPN client for OpenWrt ($label: $fits)" \
-		-conffiles /etc/config/kmvpn,/etc/config/kmvpn_feed \
+		-conffiles /etc/config/kmvpn:600,/etc/config/kmvpn_feed:600 \
 		-preinst openwrt/kmvpn/control/preinst \
 		-postinst openwrt/kmvpn/control/postinst -prerm openwrt/kmvpn/control/prerm \
 		-out "dist/kmvpn_${VERSION}_${label}.ipk" \
@@ -101,5 +104,10 @@ dist/mkipk -name luci-app-kmvpn -version "$VERSION" -arch all -section luci \
 	openwrt/luci-app-kmvpn/htdocs:/www openwrt/luci-app-kmvpn/root:/ dist/luci-i18n:/ dist/luci-keys:/
 
 [ -z "$APK" ] || scripts/mkapk.sh "$APK_VERSION" luci
+
+# with the feed token embedded the LuCI packages are secrets
+if [ -n "$FEED_TOKEN_FILE" ]; then
+	chmod 600 dist/luci-app-kmvpn_*.ipk dist/luci-app-kmvpn-*.apk 2>/dev/null || true
+fi
 
 ls -l dist/*.ipk dist/*.apk dist/*.pem 2>/dev/null || true
