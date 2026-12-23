@@ -53,7 +53,7 @@ reset() {
 enabled() { cat "$UCI_STATE/kmvpn.main.enabled" 2>/dev/null; }
 mode() { stat -c %a "$KMVPN_CONFIG"; }
 no_uci() { ! grep -q '^uci ' "$UCI_LOG"; }
-no_write() { ! grep -qE '^uci -q (set|commit)' "$UCI_LOG"; }
+no_set() { ! grep -q '^uci -q set' "$UCI_LOG"; }
 stopped() {
 	grep -qx 'kmvpn stop' "$UCI_LOG" &&
 		grep -qx 'kmvpn disable' "$UCI_LOG" &&
@@ -86,17 +86,25 @@ prerm remove && [ "$(enabled)" = 0 ] && stopped &&
 	ok "enabled=true sets enabled=0" ||
 	bad "enabled=true: enabled=$(enabled)"
 
-# already off, or no config/section at all: no write (an untouched
+# already off, or no config/section at all: no set (an untouched
 # conffile is not rewritten; a reinstall gets the shipped 0), no warning
 reset 0
 prerm remove 2>"$work/err" && [ ! -s "$work/err" ] && [ "$(enabled)" = 0 ] &&
-	no_write && [ "$(mode)" = 600 ] && stopped &&
+	no_set && [ "$(mode)" = 600 ] && stopped &&
 	ok "already disabled: config not rewritten" ||
 	bad "already disabled: calls=$(cat "$UCI_LOG")"
 reset 1; rm "$UCI_STATE/kmvpn.main.enabled" "$KMVPN_CONFIG"
-prerm remove 2>"$work/err" && [ ! -s "$work/err" ] && no_write && stopped &&
+prerm remove 2>"$work/err" && [ ! -s "$work/err" ] && no_set && stopped &&
 	ok "missing config/section: no warning" ||
 	bad "missing config: err=$(cat "$work/err")"
+
+# a staged enabled=0 over a disk 1: get skips the set, but the
+# commit must flush the delta or the disk 1 revives on reboot
+reset 1; printf '0' > "$UCI_DELTA/kmvpn.main.enabled"
+prerm remove 2>"$work/err" && [ ! -s "$work/err" ] &&
+	[ "$(enabled)" = 0 ] && no_set && stopped &&
+	ok "staged enabled=0 is committed over disk 1" ||
+	bad "staged delta: enabled=$(enabled) calls=$(cat "$UCI_LOG")"
 
 # opkg upgrade (also a same-version reinstall): enabled untouched,
 # uci not called at all, services still stopped for the upgrade
@@ -134,11 +142,12 @@ prerm remove && [ "$(enabled)" = 1 ] && [ ! -s "$UCI_LOG" ] &&
 	bad "IPKG_INSTROOT: enabled=$(enabled)"
 
 # the wiring: prerm ships in the ipk and as the apk pre-deinstall
-# only, never pre-install/pre-upgrade -- their version argument
+# only, never pre-/post-install/upgrade -- their version argument
 # would match [0-9]* and turn the VPN off on every apk upgrade
 grep -q -- '-prerm openwrt/kmvpn/control/prerm' "$root/build.sh" &&
+	! grep -q -- '-postinst openwrt/kmvpn/control/prerm' "$root/build.sh" &&
 	grep -q 'pre-deinstall:.*control/prerm' "$root/scripts/mkapk.sh" &&
-	! grep -Eq 'pre-(install|upgrade):.*control/prerm' "$root/scripts/mkapk.sh" &&
+	! grep -Eq '(pre|post)-(install|upgrade):.*control/prerm' "$root/scripts/mkapk.sh" &&
 	ok "prerm is packaged for ipk and apk removal only" ||
 	bad "prerm not packaged for ipk and apk removal only"
 
