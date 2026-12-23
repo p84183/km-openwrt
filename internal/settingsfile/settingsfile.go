@@ -164,7 +164,7 @@ func checkJSONShape(b []byte) error {
 }
 
 var (
-	accountRe    = regexp.MustCompile(`^[0-9]{0,20}$`)
+	accountRe    = regexp.MustCompile(`^[0-9]{0,16}$`)
 	appVersionRe = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z._+-]{0,31}$`)
 )
 
@@ -187,7 +187,7 @@ func (f *File) Validate() error {
 		}
 	}
 	if v.Account != nil && !accountRe.MatchString(*v.Account) {
-		return fmt.Errorf("vpn.account 必須是最多 20 位的數字")
+		return fmt.Errorf("vpn.account 必須是最多 16 位的數字")
 	}
 	for name, p := range map[string]*string{
 		"vpn.password": v.Password, "vpn.token": v.Token, "update.token": u.Token,

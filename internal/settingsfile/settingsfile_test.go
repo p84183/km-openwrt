@@ -245,6 +245,16 @@ func TestImportRejectsBadFiles(t *testing.T) {
 	}
 }
 
+func TestAccountLengthLimit(t *testing.T) {
+	for digits, ok := range map[int]bool{16: true, 17: false} {
+		body := `{"format":"kmvpn-settings","version":1,"settings":{"vpn":{"account":"` +
+			strings.Repeat("1", digits) + `"}}}`
+		if _, err := Parse([]byte(body)); (err == nil) != ok {
+			t.Errorf("%d-digit account: err = %v, want ok = %v", digits, err, ok)
+		}
+	}
+}
+
 func TestImportEnabledWithoutAccountRejected(t *testing.T) {
 	r := newStub()
 	m := testManager(t, r)
