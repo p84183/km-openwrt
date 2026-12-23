@@ -111,11 +111,23 @@ runs:
       shell: bash
       run: |
         apk=$RUNNER_TEMP/sdk/staging_dir/host/bin/apk
-        if ! "$apk" --version; then
+        # assert the version series, not just that it runs, so a
+        # damaged cache cannot silently supply the wrong tool.
+        # The SDK (25.12.6) prints e.g. "apk-tools 3.0.5,
+        # compiled for x86_64."; match the 3.x series only, so a
+        # point-release SDK bump does not false-alarm, while a
+        # future major bump fails here and forces a conscious
+        # update of this check instead of a silent cache bypass
+        apk_ok() {
+          v=$("$apk" --version 2>/dev/null) || return 1
+          echo "$v"
+          case "$v" in "apk-tools 3."*) ;; *) return 1 ;; esac
+        }
+        if ! apk_ok; then
           rm -rf "$RUNNER_TEMP/sdk"
           mkdir -p "$RUNNER_TEMP/sdk"
           curl -fsSL "$OPENWRT_SDK" | tar --zstd -x -C "$RUNNER_TEMP/sdk" --strip-components=1 --wildcards '*/staging_dir/host/*'
-          "$apk" --version
+          apk_ok
         fi
         echo "APK=$apk" >> "$GITHUB_ENV"
     - name: Our public key in /etc/apk/keys survives removing kmvpn

@@ -23,7 +23,7 @@ permissions:
 # are never cancelled and never queue in (or get dropped as the
 # stale pending run of) a shared group.
 concurrency:
-  group: ${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+  group: ${{ github.event_name == 'pull_request' && format('pr-{0}-{1}', github.workflow, github.event.pull_request.number) || github.run_id }}
   cancel-in-progress: true
 
 env:
@@ -62,9 +62,14 @@ jobs:
   # nft/iptables jobs) when a PR or a main push touches only
   # docs/site/markdown; a site change still runs the site job.
   # Tag pushes and manual runs always build in full, and verify/
-  # release are not gated on changes at all. A docs/site-only push
-  # to main therefore does not publish the test channel; the next
-  # code push supersedes it (versions only move forward). Jobs
+  # release are not gated on changes at all. If the changes job
+  # itself fails, downstream jobs still run in full (!cancelled()
+  # plus needs.changes.result != 'success' in their if): the
+  # classification is an optimization, never a gate, so its own
+  # failure must not skip the build it was meant to shortcut.
+  # A docs/site-only push to main therefore does not publish
+  # the test channel; the next code push supersedes it
+  # (versions only move forward). Jobs
   # skip via if, so their checks still appear (as skipped) instead
   # of the whole workflow vanishing via on.paths-ignore.
   changes:
@@ -100,16 +105,24 @@ jobs:
             files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" \
               --jq '.[] | .filename, (.previous_filename // empty)') || files=
             # the endpoint caps at 3000 files; a truncated list
-            # could hide a code file, so build in full
+            # could hide a code file, so build in full. Counted
+            # in lines (renames add a previous_filename line),
+            # so this can trip early -- conservative, fine
             [ "$(printf '%s\n' "$files" | wc -l)" -lt 3000 ] || files=
             ;;
           push)
             # main only: a tag push always builds in full
             if [ "$GITHUB_REF" = refs/heads/main ] && [ -n "$BEFORE" ] &&
               [ "$BEFORE" != 0000000000000000000000000000000000000000 ]; then
+              # compare is a three-dot (merge-base) diff: only
+              # trust the file list when BEFORE is an ancestor
+              # (status ahead). A force-push (diverged/behind)
+              # could hide removed code behind a docs-only diff,
+              # so anything else leaves files empty -> full
               files=$(gh api "repos/$GITHUB_REPOSITORY/compare/$BEFORE...$AFTER" \
-                --jq '.files[] | .filename, (.previous_filename // empty)') || files=
+                --jq 'select(.status == "ahead") | .files[] | .filename, (.previous_filename // empty)') || files=
               # compare truncates at 300 files, same reasoning
+              # (lines counted, as above)
               [ "$(printf '%s\n' "$files" | wc -l)" -lt 300 ] || files=
             fi
             ;;
@@ -117,10 +130,12 @@ jobs:
           printf '%s\n' "$files" | sh scripts/ci-changes.sh | tee -a "$GITHUB_OUTPUT"
 
   # download page only; the full build runs this test too, so it
-  # is only needed when the full build is skipped
+  # is only needed when the full build is skipped. Deliberately
+  # not fail-open: if changes fails, the full build runs (and
+  # includes this test), so site stays skipped
   site:
     needs: changes
-    if: needs.changes.outputs.full != 'true' && needs.changes.outputs.site == 'true'
+    if: needs.changes.result == 'success' && needs.changes.outputs.full != 'true' && needs.changes.outputs.site == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -132,7 +147,7 @@ jobs:
 
   build:
     needs: changes
-    if: github.event_name == 'pull_request' && needs.changes.outputs.full == 'true'
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && (needs.changes.outputs.full == 'true' || needs.changes.result != 'success') }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -163,7 +178,7 @@ jobs:
 
   test:
     needs: changes
-    if: github.ref == 'refs/heads/main' && ((github.event_name == 'push' && needs.changes.outputs.full == 'true') || (github.event_name == 'workflow_dispatch' && inputs.publish == 'test'))
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && ((github.event_name == 'push' && (needs.changes.outputs.full == 'true' || needs.changes.result != 'success')) || (github.event_name == 'workflow_dispatch' && inputs.publish == 'test')) }}
     # one test publish at a time (GitHub keeps only the newest
     # pending job, latest-wins -- fine for test); publish-feed.sh
     # also refuses a version older than the channel already holds,
@@ -214,7 +229,7 @@ jobs:
   # DNS redirect, IPv6 block, NTP direct) must parse there too (DECISIONS D4g)
   nft-0-9-2:
     needs: changes
-    if: needs.changes.outputs.full == 'true'
+    if: ${{ !cancelled() && (needs.changes.outputs.full == 'true' || needs.changes.result != 'success') }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -240,13 +255,22 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq libmnl-dev bison flex pkg-config iproute2 python3
       # cache is an optimization, never a gate: a broken cached
-      # tree is rebuilt instead of failing the job
+      # tree (or one reporting the wrong version) is rebuilt
+      # instead of failing the job
       - name: Build libnftnl 1.1.4 and nftables 0.9.2 (or reuse the cache)
         run: |
           p=$RUNNER_TEMP/nft092
-          if LD_LIBRARY_PATH="$p/lib" "$p/sbin/nft" --version; then
-            echo "NFT092=$p" >> "$GITHUB_ENV"
-            exit 0
+          # assert the version, not just that it runs: this job
+          # exists to parse rules with exactly nft 0.9.2
+          if v=$(LD_LIBRARY_PATH="$p/lib" "$p/sbin/nft" --version 2>/dev/null); then
+            echo "$v"
+            case "$v" in
+            *"nftables v0.9.2"*)
+              echo "NFT092=$p" >> "$GITHUB_ENV"
+              exit 0
+              ;;
+            esac
+            echo "::warning::cached nft is not v0.9.2, rebuilding"
           fi
           rm -rf "$p"
           cd "$RUNNER_TEMP"
@@ -263,7 +287,12 @@ jobs:
           (cd nftables-0.9.2 && PKG_CONFIG_PATH="$p/lib/pkgconfig" ./configure -q --prefix="$p" \
             --disable-man-doc --without-cli --without-json --with-mini-gmp --disable-python CFLAGS="-O2 -fcommon" \
             && make -s -j"$(nproc)" && make -s install)
-          LD_LIBRARY_PATH="$p/lib" "$p/sbin/nft" --version
+          v=$(LD_LIBRARY_PATH="$p/lib" "$p/sbin/nft" --version)
+          echo "$v"
+          case "$v" in
+          *"nftables v0.9.2"*) ;;
+          *) echo "::error::rebuilt nft is not v0.9.2"; exit 1 ;;
+          esac
           echo "NFT092=$p" >> "$GITHUB_ENV"
       - name: Rules load with nft 0.9.2
         run: |
@@ -280,7 +309,7 @@ jobs:
   # iptables-legacy, as fw3 uses, and run the same namespace checks.
   iptables-legacy:
     needs: changes
-    if: needs.changes.outputs.full == 'true'
+    if: ${{ !cancelled() && (needs.changes.outputs.full == 'true' || needs.changes.result != 'success') }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
