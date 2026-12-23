@@ -25,8 +25,6 @@ i386     386     GO386=softfloat          i386_pentium4,i386_pentium-mmx
 APK_VERSION=$(echo "$VERSION" | sed -E 's/^([0-9.]+)-([0-9]+)-g[0-9a-f]+.*/\1_p\2/; s/^([0-9.]+)(_p[0-9]+)?.*/\1\2/')-r0
 
 want="$*"
-# dist/luci-keys holds the embedded feed token while packaging;
-# never leave it sitting in dist/ afterwards
 trap 'rm -rf dist/luci-keys' EXIT
 mkdir -p dist/bin
 rm -f dist/*.ipk dist/*.apk dist/km-openwrt.pem dist/km-openwrt.usign.pub
@@ -95,22 +93,11 @@ done
 
 # luci-app-kmvpn installs kmvpn itself when it is missing (kmvpn-setup), so it
 # does not depend on it and carries the public keys that check the download.
-# With FEED_TOKEN_FILE set it also carries the private feed's read-only token
-# as the default (never shown or written to the config; the token field is
-# left empty to use it), so installing the LuCI package alone is enough.
-# That makes the LuCI package itself a secret; CI embeds it on tag
-# (stable), main (test) and verify dispatch builds (verify only
-# checks it, never uploads or publishes), never on PR builds
-# (secret FEED_TOKEN, see docs/FEED.md).
+# No feed token is embedded (DECISIONS D6j): the default feed is public,
+# and a self-hosted private source's token is typed in LuCI instead.
 rm -rf dist/luci-keys && mkdir -p dist/luci-keys/usr/share/kmvpn-setup/keys
 cp dist/km-openwrt.pem dist/luci-keys/usr/share/kmvpn-setup/keys/km-openwrt.pem
 cp dist/km-openwrt.usign.pub "dist/luci-keys/usr/share/kmvpn-setup/keys/$fp"
-if [ -n "$FEED_TOKEN_FILE" ]; then
-	[ -s "$FEED_TOKEN_FILE" ] || { echo "FEED_TOKEN_FILE=$FEED_TOKEN_FILE is empty or missing" >&2; exit 1; }
-	cp "$FEED_TOKEN_FILE" dist/luci-keys/usr/share/kmvpn-setup/feed-token
-	chmod 600 dist/luci-keys/usr/share/kmvpn-setup/feed-token
-	echo "embedding the feed token in luci-app-kmvpn (the package is now a secret)"
-fi
 
 dist/mkipk -name luci-app-kmvpn -version "$VERSION" -arch all -section luci \
 	-depends "luci-base" \
@@ -120,10 +107,5 @@ dist/mkipk -name luci-app-kmvpn -version "$VERSION" -arch all -section luci \
 	openwrt/luci-app-kmvpn/htdocs:/www openwrt/luci-app-kmvpn/root:/ dist/luci-i18n:/ dist/luci-keys:/
 
 [ -z "$APK" ] || scripts/mkapk.sh "$APK_VERSION" luci
-
-# with the feed token embedded the LuCI packages are secrets
-if [ -n "$FEED_TOKEN_FILE" ]; then
-	chmod 600 dist/luci-app-kmvpn_*.ipk dist/luci-app-kmvpn-*.apk 2>/dev/null || true
-fi
 
 ls -l dist/*.ipk dist/*.apk dist/*.pem 2>/dev/null || true

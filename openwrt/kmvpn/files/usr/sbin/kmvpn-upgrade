@@ -167,17 +167,9 @@ pending_restore() {
 feed_config() {
 	config_load kmvpn_feed
 	config_get url feed url
+	# empty token = no Authorization header (the default feed is
+	# public; a token is only for a self-hosted private source)
 	config_get token feed token
-	# no token saved and the default source: the one built into
-	# luci-app-kmvpn (a token typed in LuCI takes precedence)
-	# spelling the default source out is the same choice as ""
-	if [ -z "$token" ] && [ -s /usr/share/kmvpn-setup/feed-token ]; then
-		case "$url" in
-		"" | https://api.github.com/repos/p84183/km-openwrt-feed/contents | https://api.github.com/repos/p84183/km-openwrt-feed/contents/)
-		token=$(cat /usr/share/kmvpn-setup/feed-token)
-			;;
-		esac
-	fi
 	config_get channel feed channel stable
 	config_get_bool auto feed auto_upgrade 0
 	config_get time feed upgrade_time 03:00

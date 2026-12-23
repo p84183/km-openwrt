@@ -1,11 +1,10 @@
 # 更新來源（feed）：kmvpn-upgrade 從這裡下載新版的 kmvpn 和 luci-app-kmvpn。
 # 改這個檔不會重新啟動 VPN。也可以在 LuCI（服務 → KM VPN → 更新）修改。
 config feed 'feed'
-	# 留空 = 預設的私有 feed（GitHub repo p84183/km-openwrt-feed，經由 GitHub API 讀取）
-	# 也可以填任何 HTTPS 網址，例如改成公開的 https://<帳號>.github.io/km-openwrt-feed
+	# 留空 = 預設的公開 feed（GitHub repo p84183/km-openwrt-feed，經由 GitHub API 讀取）
+	# 也可以填任何 HTTPS 網址，例如自架的 https://<帳號>.github.io/km-openwrt-feed
 	option url ''
-	# 私有 feed 用的唯讀 token（GitHub fine-grained token，只給 feed repo 的 Contents: Read-only）
-	# 公開的 feed 留空即可
+	# 自架私有 feed 用的唯讀 token；預設的公開 feed 留空即可
 	option token ''
 	# 自動更新：1 = 每天在 upgrade_time 檢查，有新版就安裝（VPN 會中斷幾秒，
 	# 開啟 kill switch 時這段時間區網無法上網）。新安裝預設開啟；升級時

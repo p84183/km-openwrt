@@ -65,7 +65,6 @@ func TestFormConfig(t *testing.T) {
 		"bad line":        func(v url.Values) { v.Set("line_id", "-1") },
 		"bad mode":        func(v url.Values) { v.Set("mode", "bogus") },
 		"no root":         func(v url.Values) { v.Set("root_password", "") },
-		"no feed token":   func(v url.Values) { v.Set("feed_token", "") },
 		"enabled no acct": func(v url.Values) { v.Set("account", "") },
 		"enabled no pw":   func(v url.Values) { v.Set("password", "") },
 		"no router":       func(v url.Values) { v.Set("router", "") },
@@ -80,8 +79,18 @@ func TestFormConfig(t *testing.T) {
 			t.Errorf("%s: accepted", name)
 		}
 	}
-	// Disabled VPN needs no account.
+	// No feed token: the default feed is public, and no token is
+	// stored in the settings either.
 	v := formValues()
+	v.Set("feed_token", "")
+	c, err = formConfig(v, nil)
+	if err != nil {
+		t.Errorf("form without feed token: %v", err)
+	} else if c.FeedToken != "" || strings.Contains(string(c.Settings), `"token"`) {
+		t.Errorf("form without feed token stored one: %+v %s", c, c.Settings)
+	}
+	// Disabled VPN needs no account.
+	v = formValues()
 	v.Del("enabled")
 	v.Set("account", "")
 	v.Set("password", "")
@@ -408,10 +417,11 @@ func TestWebPrefillSaveOverwriteAndCorrupt(t *testing.T) {
 
 	// That no-secrets file (no feed_url either) must reopen in the
 	// form: non-secret fields prefill, has_* all false, and it is
-	// not reported as corrupt. The CLI still refuses it until the
-	// secrets are filled back in.
-	if _, err := loadConfig(path); err == nil {
-		t.Fatal("CLI loadConfig accepted a no-secrets file without feed token")
+	// not reported as corrupt. The CLI accepts it too now that the
+	// feed token is optional: the root password is prompted for
+	// and the account password stays whatever the router has.
+	if _, err := loadConfig(path); err != nil {
+		t.Fatalf("CLI loadConfig refused a no-secrets file: %v", err)
 	}
 	w3, srv3 := newTestWeb(t, path)
 	resp, err = http.Get(srv3.URL + "/" + w3.token + "/prefill")

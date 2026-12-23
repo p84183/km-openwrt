@@ -68,8 +68,8 @@ footer{margin-top:48px;color:var(--muted);font-size:0.9rem;border-top:1px solid 
 
   <div class="warn">
     <p><strong>安裝器本身不含任何秘密，可以公開下載、公開轉傳。</strong></p>
-    <p>但實際安裝需要 <strong>feed token</strong>（私有更新來源的唯讀 token）和你的 KM 帳號。
-    feed token 請向管理員索取，不要把 token 貼到公開的地方。</p>
+    <p>實際安裝需要你的 KM 帳號。更新來源（feed）是公開的，
+    <strong>feed token 欄位留空即可</strong>（自架私有來源才填）。</p>
   </div>
 
   <h2>下載</h2>
@@ -108,11 +108,11 @@ footer{margin-top:48px;color:var(--muted);font-size:0.9rem;border-top:1px solid 
   <h2>開始之前</h2>
   <ul>
     <li>一台 OpenWrt 路由器，能 SSH 登入（root 密碼登入，不支援 SSH 金鑰），而且路由器能上網。</li>
-    <li>feed token：向管理員索取。</li>
+    <li>feed token：不用，欄位留空（自架私有來源才填）。</li>
     <li>你的 KM 帳號與密碼。</li>
   </ul>
   <p>安裝器會自動偵測路由器的 CPU 架構與套件管理員（apk／opkg），
-  從私有 feed 下載對應的套件並驗證簽章，不用自己挑路由器版本。</p>
+  從公開 feed 下載對應的套件並驗證簽章，不用自己挑路由器版本。</p>
 
   <h2>三種安裝方式</h2>
 
@@ -121,7 +121,7 @@ footer{margin-top:48px;color:var(--muted);font-size:0.9rem;border-top:1px solid 
     <ol>
       <li>雙擊執行檔（或直接執行、不給參數）。它只在本機 <code>127.0.0.1</code> 開一個帶隨機
       token 的網頁表單，並自動開瀏覽器；開不了會印出網址，自己貼上即可。</li>
-      <li>填路由器位址、root 密碼、feed token、KM 帳號密碼，選線路／模式／防護選項。</li>
+      <li>填路由器位址、root 密碼、KM 帳號密碼，選線路／模式／防護選項（feed token 留空）。</li>
       <li>第一次連線時頁面會顯示路由器的 SSH host key 指紋，確認後才會送出密碼。</li>
       <li>按「安裝」，等頁面顯示完成；裝完按「關閉」結束安裝器。</li>
     </ol>
@@ -145,8 +145,8 @@ footer{margin-top:48px;color:var(--muted);font-size:0.9rem;border-top:1px solid 
     <p>套件版本照管理員給的裝，不要混用：OpenWrt 25.12 以後用 <code>.apk</code>，
     第一次安裝前要先把管理員給的 <code>km-openwrt.pem</code> 放進路由器的
     <code>/etc/apk/keys/</code>（之後升級不用再放）；24.10 以前用 <code>.ipk</code>。</p>
-    <p>注意：Release／feed 的 LuCI 套件<strong>內建唯讀 token，等同密鑰，不要外流</strong>，
-    所以它不在本站公開下載，需要的話向管理員索取。</p>
+    <p>LuCI 套件目前不在本站公開下載，需要的話向管理員索取；
+    feed 是公開的，安裝時 token 欄留空即可。</p>
   </div>
 
   <h2>安全須知</h2>
@@ -154,7 +154,7 @@ footer{margin-top:48px;color:var(--muted);font-size:0.9rem;border-top:1px solid 
     <p><strong>含秘密的設定檔等同鑰匙。</strong><code>kmvpn-installer.json</code> 裡有 KM
     帳號密碼、feed token，可能還有路由器 root 密碼。不要外流、不要進版控；
     macOS／Linux 上 <code>chmod 600</code>；寫了 root 密碼的話，裝完就刪掉那個檔案。
-    儲存設定檔時也可以選擇不含秘密，之後要用 CLI 前再補回。</p>
+    儲存設定檔時也可以選擇不含秘密；CLI 照樣能讀，root 密碼執行時輸入。</p>
   </div>
   <h3>SSH host key 指紋</h3>
   <p>第一次連線時，安裝器把路由器的 host key 指紋記在
@@ -171,7 +171,7 @@ footer{margin-top:48px;color:var(--muted);font-size:0.9rem;border-top:1px solid 
 
   <footer>
     <p>本站是靜態頁面，不載入外部資源、不做追蹤。安裝器公開下載；
-    feed token 與 LuCI 套件請向管理員索取。</p>
+    LuCI 套件請向管理員索取。</p>
   </footer>
 </main>
 <script>

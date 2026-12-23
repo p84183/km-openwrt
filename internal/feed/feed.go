@@ -1,8 +1,8 @@
 // Package feed downloads kmvpn's own package feed (see docs/FEED.md) into a
 // local directory, so apk/opkg can upgrade from it as a local repository.
 //
-// The feed may sit behind a token (a private GitHub repository read through
-// the contents API), which apk and opkg cannot do by themselves: opkg's
+// A self-hosted feed may sit behind a token, which apk and opkg
+// cannot send by themselves: opkg's
 // uclient-fetch only sends credentials after a 401, and GitHub answers 404.
 //
 // Layout under the base URL (the stable channel; the test channel is
@@ -31,13 +31,13 @@ import (
 	"github.com/p84183/km-openwrt/internal/httpx"
 )
 
-// DefaultURL is the private feed repository, read through the GitHub
-// contents API (needs a token with read access to its contents).
+// DefaultURL is the public feed repository, read through the GitHub
+// contents API (no token needed).
 const DefaultURL = "https://api.github.com/repos/p84183/km-openwrt-feed/contents"
 
 // Update channels: stable is the feed root (tag builds; old routers
 // that know nothing of channels keep reading it), test is the test/
-// subdirectory (main builds). Same signing keys and token either way.
+// subdirectory (main builds). Same signing keys either way.
 const (
 	ChannelStable = "stable"
 	ChannelTest   = "test"
@@ -115,7 +115,7 @@ func (c *Client) open(ctx context.Context, name string) (*http.Response, error) 
 			hint = "（token 無效或已過期）"
 		case http.StatusNotFound:
 			if c.Token == "" {
-				hint = "（私有 feed 需要設定 token）"
+				hint = "（網址錯誤，或私有 feed 需要設定 token）"
 			} else {
 				hint = "（網址錯誤，或 token 沒有這個 repo 的讀取權限）"
 			}

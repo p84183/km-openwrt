@@ -9,8 +9,8 @@ kmvpn-upgrade         # 有新版就下載並安裝（VPN 會中斷幾秒）
 
 ## 運作方式
 
-- 兩個 channel，同一個 **private** repo `p84183/km-openwrt-feed`：**stable** 是 repo 根目錄（推 `v*` tag 時發佈），**test** 是 `test/` 子目錄（push 到 main、或手動 dispatch 選 `publish=test` 時發佈）。每次發佈只覆蓋自己那個 channel、保留另一個，repo 永遠只留 stable 與 test 各最新一版（舊 stable 在 Releases）。不知道 channel 的舊版路由器讀根目錄，照常拿到 stable。
-- `kmvpn-upgrade` 用 token 經 GitHub API 只下載自己架構的那份（約 3MB）到 `/tmp/kmvpn-feed/`，再交給 apk 或 opkg。不寫進套件來源的原因見 [DECISIONS D6](DECISIONS.md)。
+- 兩個 channel，同一個 **public** repo `p84183/km-openwrt-feed`（DECISIONS D6j）：**stable** 是 repo 根目錄（推 `v*` tag 時發佈），**test** 是 `test/` 子目錄（push 到 main、或手動 dispatch 選 `publish=test` 時發佈）。每次發佈只覆蓋自己那個 channel、保留另一個，repo 永遠只留 stable 與 test 各最新一版（舊 stable 在 Releases）。不知道 channel 的舊版路由器讀根目錄，照常拿到 stable。
+- `kmvpn-upgrade` 經 GitHub API 只下載自己架構的那份（約 3MB）到 `/tmp/kmvpn-feed/`，再交給 apk 或 opkg；公開 feed 不需要 token（自架私有來源才在設定填 token，會以 `Authorization: Bearer` 送出）。不寫進套件來源的原因見 [DECISIONS D6](DECISIONS.md)。
 - 驗證（[DECISIONS D6g](DECISIONS.md)）：
   - 只認自己的 pin 公鑰（`/usr/share/kmvpn/km-openwrt-pin.*`），不認 `/etc/apk/keys/`、`/etc/opkg/keys/` 裡的官方鑰。apk 先用 `--keys-dir` 只放 pin 公鑰逐一 `apk verify` 再 `apk add`；opkg 用 `usign -p` 驗 `Packages`，再比對每個 `.ipk` 的 SHA256。
   - 只收 `kmvpn` 與 `luci-app-kmvpn` 各一份，其他套件出現就整批拒絕；套件內部的名稱與版號必須等於 feed 的 `VERSION`。
@@ -39,13 +39,13 @@ test 版號就是 `git describe` 的拼法：上一個 tag 之後第 N 個 commi
 
 | 觸發 | job | secret | 產出 |
 |---|---|---|---|
-| PR | plain | 無（未簽章、不包 token） | artifact，不發佈 |
+| PR | plain | 無（未簽章） | artifact，不發佈 |
 | main push | test | 全部 | 推 feed test channel |
-| 手動 dispatch（`publish=verify`，預設；非 main ref 選 test 也走這裡） | verify | 簽章鑰、token（只檢查） | 無，不發佈 |
+| 手動 dispatch（`publish=verify`，預設；非 main ref 選 test 也走這裡） | verify | 簽章鑰（只檢查） | 無，不發佈 |
 | 手動 dispatch（`publish=test`、main ref） | test | 全部 | 推 feed test channel |
 | `v*` tag push | release | 全部 | Release、推 feed stable channel |
 
-只有 release 有 repo 寫入權限，PR 的程式碼碰不到簽章鑰與 token。test 與 release 的簽章、內嵌 token 規則相同（同一把鑰、同一個唯讀 token，LuCI 套件一樣等同密鑰；test 不上傳 artifact，feed 是它的散佈管道）。main push 現在會帶著 secret 建置——main 上的程式碼本來就是合併過的，跟 tag 同級信任。缺任何 secret 時在建置前失敗，不會留下半套發佈。想先驗證 secret 不用打 tag：手動觸發 build（dispatch，`publish=verify`）。stable 只能由 tag push 發佈，dispatch 與 main 最多只能發 test；dispatch 選 test 也只接受 main ref，未合併的分支程式碼拿不到 deploy key、也不能發佈——它會落回 verify，仍拿到簽章鑰與 feed token 只做檢查（既有的 verify 設計；它的 N 若比 main 大，之後 main 的 test 版還會被降版防護擋住）。test 發佈有 concurrency（只保留最新一個 pending，latest-wins）；release 不排隊，連打 tag 每版都有 GitHub Release。兩者發佈前都檢查版號單調：比 channel 現有版舊的拒絕（同版重發可以），舊 run 重跑不會把 channel 倒退。
+只有 release 有 repo 寫入權限，PR 的程式碼碰不到簽章鑰與 deploy key。test 與 release 的簽章規則相同（同一把鑰；test 不上傳 artifact，feed 是它的散佈管道）。套件不含任何秘密（D6j），test／release 的產物跟 PR 的一樣可以公開。main push 現在會帶著 secret 建置——main 上的程式碼本來就是合併過的，跟 tag 同級信任。缺任何 secret 時在建置前失敗，不會留下半套發佈。想先驗證 secret 不用打 tag：手動觸發 build（dispatch，`publish=verify`）。stable 只能由 tag push 發佈，dispatch 與 main 最多只能發 test；dispatch 選 test 也只接受 main ref，未合併的分支程式碼拿不到 deploy key、也不能發佈——它會落回 verify，仍拿到簽章鑰只做檢查（既有的 verify 設計；它的 N 若比 main 大，之後 main 的 test 版還會被降版防護擋住）。test 發佈有 concurrency（只保留最新一個 pending，latest-wins）；release 不排隊，連打 tag 每版都有 GitHub Release。兩者發佈前都檢查版號單調：比 channel 現有版舊的拒絕（同版重發可以），舊 run 重跑不會把 channel 倒退。
 
 ## 一次性設定（在自己的 Mac 上做）
 
@@ -54,7 +54,7 @@ test 版號就是 `git describe` 的拼法：上一個 tag 之後第 N 個 commi
 1. **建立 feed repo**：
 
    ```bash
-   gh repo create p84183/km-openwrt-feed --private --description "km-openwrt package feed (CI managed)"
+   gh repo create p84183/km-openwrt-feed --public --description "km-openwrt package feed (CI managed)"
    ```
 
 2. **opkg 簽章金鑰**（`genkey.sh` 保留已有的 apk 金鑰，只補缺的）：
@@ -75,15 +75,7 @@ test 版號就是 `git describe` 的拼法：上一個 tag 之後第 N 個 commi
    rm /tmp/feed-deploy /tmp/feed-deploy.pub
    ```
 
-4. **內建用的唯讀 token**：GitHub → Settings → Developer settings → Fine-grained tokens，只選 `km-openwrt-feed`，權限只開 **Contents: Read-only**，到期最長一年。這把專門給內建用，不要貼到聊天、issue 或 commit。
-
-   ```bash
-   gh secret set FEED_TOKEN -R p84183/km-openwrt < ~/.km-openwrt-keys/feed-token
-   ```
-
-   tag 建置把它包進 `luci-app-kmvpn`（`/usr/share/kmvpn-setup/feed-token`，0600）。本機建置要內建就設 `FEED_TOKEN_FILE=<路徑>`。
-
-5. 推下一個 `v*` tag。
+4. 推下一個 `v*` tag。feed 是公開的，不需要唯讀 token（D6j）；CI 寫入 feed 只靠上面的 deploy key。
 
 ### 換金鑰
 
@@ -93,9 +85,9 @@ test 版號就是 `git describe` 的拼法：上一個 tag 之後第 N 個 commi
 
 舊版路由器 pin 舊公鑰，會拒絕新鑰簽的更新：每台要先手動裝一次新版（或用新版安裝器），之後恢復自動更新。
 
-### 換 token
+### 舊版的內建 token
 
-產生新 token → 更新 `FEED_TOKEN` → 在舊 token 到期前推新 tag，路由器更新 LuCI 套件後就用新的。路由器已經更新不了時，在「更新」tab 手動貼新 token，不用重裝。
+D6j 之前 LuCI 套件內建唯讀 token，舊版路由器靠它或手動存的 token 下載。更新到拿掉內建 token 的版本後，套件裡的 token 檔會被移除；手動存過的 token 還留在 `kmvpn_feed` 設定裡、照樣送出，公開 feed 不受影響。舊的唯讀 token 若要撤銷，先確認路由器都更新過、且手動存的 token 已清掉（「更新」tab 清空 token 欄儲存），否則存著已撤銷 token 的路由器會收到 401、更新不了（清掉即可恢復）。
 
 ## 路由器設定
 
@@ -106,8 +98,8 @@ test 版號就是 `git describe` 的拼法：上一個 tag 之後第 N 個 commi
   - 「刷新」：重新檢查（用已儲存的網址和 token）。
   - 「更新」：有新版才能按；VPN 中斷幾秒，完成後頁面自動重新整理，不用重新登入。
 - **自動更新**：新安裝預設開、04:00（路由器時區）；已安裝的升級後維持原設定。有新版就安裝；開 kill switch 時那幾秒區網無法上網，不會繞過 VPN。失敗時重新啟動 VPN，隔天再試。
-- **更新來源網址**：留空為預設的私有 feed。填自訂網址時填 feed 根目錄，test channel 自動讀它下面的 `test/`。
-- **更新來源 token**：留空就用內建的；手動填的存在設定檔，套件升級不會覆寫。改網址不會把舊 token 送去新來源。
+- **更新來源網址**：留空為預設的公開 feed。填自訂網址時填 feed 根目錄，test channel 自動讀它下面的 `test/`。
+- **更新來源 token**：選填，預設的公開 feed 留空。手動填的存在設定檔，套件升級不會覆寫；改網址不會把舊 token 送去新來源。
 
 改這些設定不會重啟 VPN。自動更新由 cron 執行（`/etc/crontabs/root` 標記 `# kmvpn-upgrade auto` 那行）。結果記在 `/var/run/kmvpn/upgrade-check.json`、`upgrade.json`，過程看 `logread -e kmvpn-upgrade`。
 
@@ -149,9 +141,9 @@ apk update && apk upgrade
 
 | 訊息 | 原因 |
 |---|---|
-| `HTTP 404（私有 feed 需要設定 token）` | 還沒設定 token |
+| `HTTP 404（網址錯誤，或私有 feed 需要設定 token）` | 網址打錯，或自架私有來源還沒設定 token |
 | `HTTP 401（token 無效或已過期）` | token 打錯或過期 |
-| `HTTP 404（網址錯誤，或 token 沒有這個 repo 的讀取權限）` | token 沒選到 `km-openwrt-feed`，或 feed 還沒發佈過 |
+| `HTTP 404（網址錯誤，或 token 沒有這個 repo 的讀取權限）` | 自架私有來源的 token 沒選到該 repo，或 feed 還沒發佈過 |
 | `Packages 簽章驗證失敗` | 舊版套件沒有 pin 公鑰，或金鑰換過；先手動裝一次新版 |
 | `UNTRUSTED signature` | `/etc/apk/keys/km-openwrt.pem` 不見了（0.3.5 以前移除 kmvpn 會一起刪，見 DECISIONS D6c）或金鑰換過，再放一次 |
 | `x509: certificate has expired or is not yet valid` | 路由器時間不對，等 NTP 校時完再試 |

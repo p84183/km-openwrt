@@ -24,8 +24,8 @@ meta() {
 	# which the router does not know, so everything would belong to "nobody".
 	# (fakeroot does not work with the SDK's apk, which brings its own libc.)
 	$as_root chown -R 0:0 "$work/files"
-	# mkpkg also runs as root: the embedded feed-token is 0600, so after
-	# the chown above an unprivileged mkpkg cannot read it
+	# mkpkg also runs as root: after the chown above an unprivileged
+	# mkpkg cannot read the 0600 config files
 	$as_root "$APK" mkpkg "$@"
 	# hand the package back to the build user
 	out=

@@ -53,7 +53,5 @@ for ipk in dist/kmvpn_*.ipk; do
 	"$APK" mkndx "$@" "$d"/*.apk
 	list "$d"
 done
-# the LuCI packages may carry the embedded feed token
-find "$out" -name 'luci-app-kmvpn*' -exec chmod 600 {} +
 find "$out" -type f | sort
 du -sh "$out"

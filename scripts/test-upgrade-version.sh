@@ -391,4 +391,22 @@ else
 	echo "ok   uncreatable feed dir returns nonzero"
 fi
 
+# feed_config: no saved token = no token exported (the default feed
+# is public, no built-in fallback); a saved token passes through
+eval "$(sed -n '/^pending_restore() {/,/^}/p; /^feed_config() {/,/^}/p' "$src")"
+config_load() { :; }
+config_get() { eval "$1=\"\${stub_$3:-${4:-}}\""; }
+config_get_bool() { eval "$1=\"\${stub_$3:-${4:-}}\""; }
+KMVPN_FEED_MARKER=$work/no-marker KMVPN_FEED_MARKER_FALLBACK=$work/no-marker2
+stub_url= stub_token= stub_channel= stub_auto_upgrade= stub_upgrade_time=
+feed_config
+[ -z "$token" ] && [ -z "$KMVPN_FEED_TOKEN" ] ||
+	{ echo "FAIL empty token exported as '$KMVPN_FEED_TOKEN'"; fail=1; }
+echo "ok   feed_config empty token stays empty"
+stub_token=savedtok
+feed_config
+[ "$KMVPN_FEED_TOKEN" = savedtok ] ||
+	{ echo "FAIL saved token not exported: '$KMVPN_FEED_TOKEN'"; fail=1; }
+echo "ok   feed_config saved token exported"
+
 exit $fail

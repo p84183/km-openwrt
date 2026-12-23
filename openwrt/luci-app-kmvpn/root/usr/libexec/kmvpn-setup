@@ -1,14 +1,12 @@
 #!/bin/sh
 # First install of kmvpn from LuCI: luci-app-kmvpn is one small package for
 # every router; it installs the kmvpn package that fits this CPU.
-# The browser downloads the files from the feed (the router has no client
-# that can send the token, see DECISIONS D6b) and uploads them to $DIR; this
-# script checks and installs them. Same checks as kmvpn-upgrade, with the
+# The browser downloads the files from the feed (the router has no
+# client that can send a token for a private source, see DECISIONS
+# D6b) and uploads them to $DIR; this script checks and installs
+# them. Same checks as kmvpn-upgrade, with the
 # public keys shipped in this package.
 #   kmvpn-setup info      {"installed","arch","pm"}: what to download
-#   kmvpn-setup token     the feed token built into this package, if any
-#                         (never shown on the page; the browser needs it
-#                         to download when the token field is left empty)
 #   kmvpn-setup prepare   empty $DIR and create /etc/config/kmvpn_feed
 #   kmvpn-setup start     save $DIR/feed.json (url, token) to kmvpn_feed if
 #                         present, then install what is in $DIR in the background
@@ -330,10 +328,6 @@ info)
 	json_add_string pm "$(pkg_manager)"
 	json_dump
 	;;
-token)
-	[ -s /usr/share/kmvpn-setup/feed-token ] || die "這個套件沒有內建 token"
-	cat /usr/share/kmvpn-setup/feed-token
-	;;
 prepare)
 	take_lock "$LOCKFILE.start" 7 || die "已經在安裝中"
 	busy && die "已經在安裝中"
@@ -342,8 +336,9 @@ prepare)
 	# mkdir without -p: fails rather than following a raced-in symlink
 	mkdir -m 700 "$DIR" || die "無法建立 $DIR"
 	[ -d "$DIR" ] && [ ! -L "$DIR" ] || die "$DIR 不是目錄，拒絕使用"
-	# the token goes here, so kmvpn-upgrade can use it later; the kmvpn
-	# package keeps this file (conffile) and adds its comments as a copy
+	# the feed settings go here, so kmvpn-upgrade can use them later;
+	# the kmvpn package keeps this file (conffile) and adds its
+	# comments as a copy
 	[ -f /etc/config/kmvpn_feed ] || touch /etc/config/kmvpn_feed
 	uci -q get kmvpn_feed.feed >/dev/null || {
 		# first creation = new install: automatic updates on by
@@ -381,7 +376,7 @@ run)
 	run
 	;;
 *)
-	sed -n '2,16s/^# \{0,1\}//p' "$0"
+	sed -n '2,13s/^# \{0,1\}//p' "$0"
 	exit 2
 	;;
 esac

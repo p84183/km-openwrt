@@ -405,8 +405,8 @@ func formConfig(v url.Values, saved *config) (*config, error) {
 
 // configBytes renders the config file. Without secrets the secret
 // fields are omitted and secrets_included is false, per
-// docs/SETTINGS.md; such a file needs the secrets filled back in
-// before the CLI can use it.
+// docs/SETTINGS.md; the CLI can still use such a file (the root
+// password is prompted for, the account password is the router's).
 func configBytes(c *config, includeSecrets bool) ([]byte, error) {
 	out := *c
 	out.FeedToken = "" // carried by settings.update.token

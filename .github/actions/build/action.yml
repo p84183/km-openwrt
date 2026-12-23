@@ -1,14 +1,15 @@
 name: build packages
 description: >-
   Test and build the kmvpn packages. mode plain (PR) loads no secret
-  and builds unsigned packages without the embedded feed token; mode
-  verify (workflow_dispatch) loads the signing keys and feed token
-  and checks them but publishes nothing; mode test (main push, or
-  dispatch publish=test on main) signs like a release and publishes the feed
-  test channel; mode release (v* tag push only) signs, releases and
-  publishes the stable channel. The caller job decides the mode and
-  passes secrets only where listed, so PR code never runs with a
-  signing key or the feed token in reach.
+  and builds unsigned packages; mode verify (workflow_dispatch)
+  loads the signing keys and checks them but publishes nothing;
+  mode test (main push, or dispatch publish=test on main) signs
+  like a release and publishes the feed test channel; mode release
+  (v* tag push only) signs, releases and publishes the stable
+  channel. The caller job decides the mode and passes secrets only
+  where listed, so PR code never runs with a signing key or the
+  feed deploy key in reach. No feed token exists any more: the
+  feed is public and packages carry no secret (DECISIONS D6j).
 inputs:
   mode:
     description: plain, verify, test or release
@@ -18,9 +19,6 @@ inputs:
     default: ''
   opkg_sign_key:
     description: OPKG_SIGN_KEY secret (verify/test/release only)
-    default: ''
-  feed_token:
-    description: FEED_TOKEN secret (verify/test/release only)
     default: ''
   feed_deploy_key:
     description: FEED_DEPLOY_KEY secret (test/release only)
@@ -36,7 +34,6 @@ runs:
         MODE: ${{ inputs.mode }}
         APK_SIGN_KEY_PEM: ${{ inputs.apk_sign_key }}
         OPKG_SIGN_KEY_USIGN: ${{ inputs.opkg_sign_key }}
-        FEED_TOKEN_VALUE: ${{ inputs.feed_token }}
         FEED_DEPLOY_KEY_VALUE: ${{ inputs.feed_deploy_key }}
       shell: bash
       run: |
@@ -52,7 +49,6 @@ runs:
         missing=
         [ -n "$APK_SIGN_KEY_PEM" ] || missing="$missing APK_SIGN_KEY"
         [ -n "$OPKG_SIGN_KEY_USIGN" ] || missing="$missing OPKG_SIGN_KEY"
-        [ -n "$FEED_TOKEN_VALUE" ] || missing="$missing FEED_TOKEN"
         if [ "$MODE" != verify ]; then
           [ -n "$FEED_DEPLOY_KEY_VALUE" ] || missing="$missing FEED_DEPLOY_KEY"
         fi
@@ -127,15 +123,6 @@ runs:
         umask 077
         printf '%s\n' "$OPKG_SIGN_KEY_USIGN" > "$RUNNER_TEMP/opkg-sign.key"
         echo "OPKG_SIGN_KEY=$RUNNER_TEMP/opkg-sign.key" >> "$GITHUB_ENV"
-    - name: Load the embedded feed token (test, release and manual verify builds)
-      if: inputs.mode != 'plain'
-      env:
-        FEED_TOKEN_VALUE: ${{ inputs.feed_token }}
-      shell: bash
-      run: |
-        umask 077
-        printf '%s\n' "$FEED_TOKEN_VALUE" > "$RUNNER_TEMP/feed-token"
-        echo "FEED_TOKEN_FILE=$RUNNER_TEMP/feed-token" >> "$GITHUB_ENV"
     - shell: bash
       run: ./build.sh
     - name: Build the PC installer (Windows/macOS/Linux)
@@ -179,40 +166,22 @@ runs:
           done
         done
         [ -n "$found" ] || { echo "::error::no dist/kmvpn-*.apk built"; exit 1; }
-    - name: Check the embedded feed token is root-only in the packages
-      if: env.FEED_TOKEN_FILE != ''
+    - name: No feed token in the LuCI packages
       shell: bash
       run: |
-        # ipk: data.tar.gz listing must show -rw------- for feed-token
-        for f in dist/luci-app-kmvpn_*.ipk; do
-          tar -xzOf "$f" ./data.tar.gz | tar -tzvf - > "$RUNNER_TEMP/ipk.txt"
-          grep 'usr/share/kmvpn-setup/feed-token$' "$RUNNER_TEMP/ipk.txt"
-          grep -q '^-rw------- .*usr/share/kmvpn-setup/feed-token$' "$RUNNER_TEMP/ipk.txt" || { echo "::error::$f: feed-token is not 0600"; exit 1; }
-        done
-        # apk: adbdump acl mode for feed-token must be 0600
-        for f in dist/luci-app-kmvpn-*.apk; do
-          "$APK" adbdump "$f" > "$RUNNER_TEMP/apk.txt"
-          mode=$(awk '/name: feed-token$/{found=1} found && /mode:/{print $2; exit}' "$RUNNER_TEMP/apk.txt")
-          echo "$f: feed-token mode $mode"
-          [ "$mode" = "0600" ] || { echo "::error::$f: feed-token is not 0600"; exit 1; }
-        done
-    - name: No embedded feed token in a plain build
-      if: inputs.mode == 'plain'
-      shell: bash
-      run: |
-        # a PR/branch build loads no secret, so the LuCI packages it
-        # produces must not carry the feed token either
+        # DECISIONS D6j: no build embeds a feed token any more, so
+        # the LuCI packages are not secrets in any mode
         for f in dist/luci-app-kmvpn_*.ipk; do
           if tar -xzOf "$f" ./data.tar.gz | tar -tzf - | grep -q 'feed-token$'; then
-            echo "::error::$f: feed-token embedded in a plain build"; exit 1
+            echo "::error::$f: feed-token embedded in the package"; exit 1
           fi
         done
         for f in dist/luci-app-kmvpn-*.apk; do
           if "$APK" adbdump "$f" | grep -qE 'name: feed-token$'; then
-            echo "::error::$f: feed-token embedded in a plain build"; exit 1
+            echo "::error::$f: feed-token embedded in the package"; exit 1
           fi
         done
-        echo "no feed-token in plain-build packages"
+        echo "no feed-token in the LuCI packages"
     - name: Package internal name/version and pinned keys
       shell: bash
       run: |
@@ -269,18 +238,6 @@ runs:
             fi
           done
         done
-    - name: Check the embedded feed token works against the feed repo
-      if: inputs.mode == 'verify'
-      env:
-        FEED_REPO: ${{ inputs.feed_repo }}
-      shell: bash
-      run: |
-        code=$(printf 'header = "Authorization: Bearer %s"\n' "$(cat "$FEED_TOKEN_FILE")" |
-          curl -s -o /dev/null -w '%{http_code}' -K - \
-            -H 'Accept: application/vnd.github+json' \
-            "https://api.github.com/repos/$FEED_REPO")
-        echo "GET /repos/$FEED_REPO -> HTTP $code"
-        [ "$code" = "200" ] || { echo "::error::FEED_TOKEN cannot read $FEED_REPO (HTTP $code)"; exit 1; }
     - name: Assemble the package feed
       shell: bash
       run: scripts/mkfeed.sh
@@ -345,9 +302,8 @@ runs:
         KMVPN_TEST_FEED=$feed go test -count=1 -run 'TestInstallScriptRealFeed' -v ./cmd/kmvpn-installer
     - if: always()
       shell: bash
-      run: rm -f "$RUNNER_TEMP/apk-sign.key" "$RUNNER_TEMP/opkg-sign.key" "$RUNNER_TEMP/feed-token"
-    # no artifact for test: its packages carry the embedded feed token
-    # and the feed is their distribution channel
+      run: rm -f "$RUNNER_TEMP/apk-sign.key" "$RUNNER_TEMP/opkg-sign.key"
+    # no artifact for test: the feed is its distribution channel
     - if: inputs.mode == 'plain' || inputs.mode == 'release'
       uses: actions/upload-artifact@v7
       with:

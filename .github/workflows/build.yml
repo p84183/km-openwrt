@@ -5,8 +5,7 @@ on:
     branches: [main]
     tags: ['v*']
   pull_request:
-  # manual run: publish=verify (default) embeds the feed token and
-  # checks it (0600 in the packages, secret accepted by the feed repo)
+  # manual run: publish=verify (default) checks the signing keys
   # without publishing; publish=test publishes the test channel
   workflow_dispatch:
     inputs:
@@ -26,18 +25,17 @@ env:
 jobs:
   # Event x ref -> job/mode (the composite action does the work;
   # secrets are passed only where listed, so PR code never runs with
-  # a signing key or the feed token in reach). Feed channels:
+  # a signing key or the feed deploy key in reach). Feed channels:
   # stable = feed root, test = test/ subdirectory (docs/FEED.md).
   #   pull_request (any ref)      build   plain    no secrets, unsigned,
-  #                                                no embedded token,
   #                                                never publishes
   #   push to main                test    test     all secrets, signed,
   #                                                publishes test channel
   #   push of a v* tag            release release  all secrets, signed,
   #                                                Release + stable feed,
   #                                                contents: write
-  #   workflow_dispatch           verify  verify   signing keys + feed
-  #     publish=verify                             token, checked only:
+  #   workflow_dispatch           verify  verify   signing keys,
+  #     publish=verify                             checked only:
   #                                                no publish, read-only
   #   workflow_dispatch           test    test     publishes test channel
   #     publish=test, main ref only                (any other ref falls
@@ -47,8 +45,8 @@ jobs:
   #                                                publish a version main
   #                                                cannot supersede; it
   #                                                still runs verify with
-  #                                                the signing keys + feed
-  #                                                token, as verify does)
+  #                                                the signing keys, as
+  #                                                verify does)
   # Stable therefore still requires a tag *push*: dispatch and main
   # can only ever publish the test channel.
   build:
@@ -80,8 +78,6 @@ jobs:
           mode: verify
           apk_sign_key: ${{ secrets.APK_SIGN_KEY }}
           opkg_sign_key: ${{ secrets.OPKG_SIGN_KEY }}
-          feed_token: ${{ secrets.FEED_TOKEN }}
-          feed_repo: ${{ vars.FEED_REPO || 'p84183/km-openwrt-feed' }}
 
   test:
     if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish == 'test'))
@@ -105,7 +101,6 @@ jobs:
           mode: test
           apk_sign_key: ${{ secrets.APK_SIGN_KEY }}
           opkg_sign_key: ${{ secrets.OPKG_SIGN_KEY }}
-          feed_token: ${{ secrets.FEED_TOKEN }}
           feed_deploy_key: ${{ secrets.FEED_DEPLOY_KEY }}
           feed_repo: ${{ vars.FEED_REPO || 'p84183/km-openwrt-feed' }}
 
@@ -129,7 +124,6 @@ jobs:
           mode: release
           apk_sign_key: ${{ secrets.APK_SIGN_KEY }}
           opkg_sign_key: ${{ secrets.OPKG_SIGN_KEY }}
-          feed_token: ${{ secrets.FEED_TOKEN }}
           feed_deploy_key: ${{ secrets.FEED_DEPLOY_KEY }}
           feed_repo: ${{ vars.FEED_REPO || 'p84183/km-openwrt-feed' }}
 

@@ -46,7 +46,7 @@ gh secret set APK_SIGN_KEY -R p84183/km-openwrt < ~/.km-openwrt-keys/km-openwrt.
 
 25.12 以後用 `.apk`，24.10 以前（含 GL.iNet 原廠韌體）用 `.ipk`。三種方式：
 
-1. **只裝 LuCI 套件**（所有架構同一個檔）：打開「服務 → KM VPN」按「安裝」，頁面依 CPU 從 feed 下載 kmvpn 並安裝（[DECISIONS D6b](docs/DECISIONS.md)）。Release／feed 的 LuCI 套件內建唯讀 token，token 欄留空即可；這個套件因此等同密鑰，不要外流。自己建置的套件沒有內建 token，要手動填。路由器要能上網（缺 `kmod-tun`、`ca-bundle` 時從官方來源下載）。
+1. **只裝 LuCI 套件**（所有架構同一個檔）：打開「服務 → KM VPN」按「安裝」，頁面依 CPU 從 feed 下載 kmvpn 並安裝（[DECISIONS D6b](docs/DECISIONS.md)）。feed 是公開的，token 欄留空即可（自架私有來源才填）；套件不含任何秘密。路由器要能上網（缺 `kmod-tun`、`ca-bundle` 時從官方來源下載）。
 2. **電腦端安裝器**：經 SSH 一次裝好並套用設定，適合批次部署（[INSTALLER.md](docs/INSTALLER.md)）。
 3. **手動安裝兩個套件**，見下。
 

@@ -1,5 +1,5 @@
 // kmvpn-installer installs kmvpn on an OpenWrt router from a PC:
-// it downloads the packages from the private feed, uploads them over
+// it downloads the packages from the feed, uploads them over
 // SSH, installs them, then applies the settings with
 // "kmvpn settings import" on the router. Run without -config it
 // serves a local web form instead of reading a config file.
@@ -114,7 +114,9 @@ func loadConfig(path string) (*config, error) {
 // hand-written one with only router/feed_token has no settings --
 // neither is corruption, the form fills them in (channel is then
 // stable, and settings that are present are still fully parsed).
-// Installing (CLI or form submit) requires both.
+// Installing (CLI or form submit) requires settings; the feed
+// token is optional (the default feed is public, a token is only
+// for a self-hosted private source).
 func validateConfig(c *config, forInstall bool) error {
 	if c.Router == "" || strings.ContainsAny(c.Router, " \t/") {
 		return fmt.Errorf("router 要填路由器位址（例如 192.168.1.1）")
@@ -146,9 +148,6 @@ func validateConfig(c *config, forInstall bool) error {
 		if s.Settings.Update.Channel != nil {
 			c.channel = *s.Settings.Update.Channel
 		}
-	}
-	if forInstall && c.FeedToken == "" && c.FeedURL == "" {
-		return fmt.Errorf("私有 feed 需要 feed_token（或在 settings.update.token 填）")
 	}
 	return nil
 }

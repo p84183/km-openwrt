@@ -328,12 +328,12 @@ msgid "URL"
 msgstr "網址"
 
 #: htdocs/luci-static/resources/view/kmvpn/settings.js
-msgid "Where the router downloads new versions of KM VPN (also from SSH: <code>kmvpn-upgrade</code>). Empty = the default private source (GitHub p84183/km-openwrt-feed). For a public source enter its HTTPS URL."
-msgstr "路由器從這裡下載 KM VPN 的新版（SSH 也可以用 <code>kmvpn-upgrade</code> 指令）。留空 = 預設的私有來源（GitHub p84183/km-openwrt-feed）。公開的來源填它的 HTTPS 網址即可。"
+msgid "Where the router downloads new versions of KM VPN (also from SSH: <code>kmvpn-upgrade</code>). Empty = the default public source (GitHub p84183/km-openwrt-feed). For a custom source enter its HTTPS URL."
+msgstr "路由器從這裡下載 KM VPN 的新版（SSH 也可以用 <code>kmvpn-upgrade</code> 指令）。留空 = 預設的公開來源（GitHub p84183/km-openwrt-feed）。自訂來源填它的 HTTPS 網址即可。"
 
 #: htdocs/luci-static/resources/view/kmvpn/settings.js
-msgid "Empty = the built-in token for the default source. Fill in to use your own token, or for a custom private source; a public source needs none."
-msgstr "留空 = 用內建的 token（預設來源）。要換自己的 token 或用自訂的私有來源才填；公開來源不用填。"
+msgid "Empty = no token (the default source is public). Fill in only for a custom private source."
+msgstr "留空 = 不用 token（預設來源是公開的）。自訂的私有來源才填。"
 
 #: htdocs/luci-static/resources/view/kmvpn/settings.js
 msgid "Kill switch"
@@ -565,8 +565,8 @@ msgid "Downloading %s (%d/%d)…"
 msgstr "下載 %s（%d/%d）…"
 
 #: htdocs/luci-static/resources/view/kmvpn/settings.js
-msgid "Empty = the default private source (GitHub p84183/km-openwrt-feed)."
-msgstr "留空 = 預設的私有來源（GitHub p84183/km-openwrt-feed）。"
+msgid "Empty = the default public source (GitHub p84183/km-openwrt-feed)."
+msgstr "留空 = 預設的公開來源（GitHub p84183/km-openwrt-feed）。"
 
 #: htdocs/luci-static/resources/view/kmvpn/settings.js
 msgid "Install"
@@ -609,16 +609,13 @@ msgid "Preparing…"
 msgstr "準備中…"
 
 #: htdocs/luci-static/resources/view/kmvpn/settings.js
-msgid "Leave empty to use the saved token, or the built-in one for the default source. Fill in to use your own token; it is saved on the router for later updates."
-msgstr "留空用已存的 token，沒有存過就用內建的（預設來源）。填了就是用你自己的，會存在路由器上，之後更新也會用到。"
+msgid "Leave empty to use the saved token, or no token for the default public source. Fill in only for a custom private source; it is saved on the router for later updates."
+msgstr "留空用已存的 token，沒有存過就不用 token（預設來源是公開的）。自訂的私有來源才填；填了會存在路由器上，之後更新也會用到。"
 
 #: htdocs/luci-static/resources/view/kmvpn/settings.js
-msgid "Leave empty to use the built-in token"
-msgstr "留空使用內建 token"
+msgid "Leave empty for the default public source"
+msgstr "留空用預設的公開來源"
 
-#: htdocs/luci-static/resources/view/kmvpn/settings.js
-msgid "This package has no built-in token; enter one."
-msgstr "這個套件沒有內建 token，請填一個。"
 
 #: htdocs/luci-static/resources/view/kmvpn/settings.js
 msgid "Reading the file list…"
