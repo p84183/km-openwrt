@@ -255,6 +255,7 @@
 - 驗證：單元測試、CI 交叉編譯五個目標。未實測：真路由器（TODO）。
 - 0.3.9 修正（2026-12-23）：雲端 OpenWrt 25.12／24.10 容器實跑，release 版每台都裝不了：feed 目錄裡的 `packages.adb`、`Packages.gz` 被當成不認識的檔案拒絕；`apk --keys-dir keys` 相對路徑被 apk 當成 `/keys`，簽章永遠不過；opkg 路由器下載 `opkg/<arch>`，feed 是 `ipk/<arch>`。單元測試用假 apk/opkg 和手做的檔案，四個都沒抓到。現在 CI 在建好 feed 後，用安裝器的下載流程抓實際 feed、跑真的 `apk verify`／`adbdump`（只假裝 add；PR 建置沒有簽章鑰，先用臨時鑰重簽一份 feed），假 apk 也比照真的拒絕相對 `--keys-dir`。修正後兩個容器都裝成功、重跑只套設定、host key 不符與密碼錯都中止。
 - 表單預填（2026-12-23）：只有 `router`／`feed_token` 的設定檔原本被當成損壞，現在可以預填，方便事先發給使用者只含 token 的檔案；CLI 安裝仍要求 `settings`。
+- root 密碼預填（2026-12-23，使用者決定「不用留空，給個眼睛就好」）：prefill API 回傳已儲存的 root 密碼預填欄位，眼睛圖示切換顯示／隱藏；帳號密碼與 feed token 維持留空沿用、不進頁面，秘密暴露範圍只放大 root 這一個欄位（仍只經 127.0.0.1 隨機 port＋token 路徑，不進頁面原始碼／URL／log，`autocomplete` 關閉）。清空欄位送出＝不用已儲存的密碼（報錯要填，不再留空沿用）；未改的預填值在換 router／port 時拒絕沿用、要清空重新輸入，手打的同值放行。
 
 ### D10. 支援機型與範圍（2026-12-23，使用者決定）
 

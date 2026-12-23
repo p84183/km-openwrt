@@ -14,6 +14,10 @@
   label { display: block; font-size: 14px; margin: 12px 0 4px; }
   input[type=text], input[type=password], input[type=number], select {
     width: 100%; padding: 9px; font-size: 16px; border: 1px solid #bbb; border-radius: 6px; }
+  .pw { position: relative; }
+  .pw input { padding-right: 44px; }
+  .pw button { position: absolute; right: 2px; top: 50%; transform: translateY(-50%);
+               padding: 6px 8px; border: 0; background: none; color: #555; line-height: 0; }
   .row { display: flex; gap: 12px; }
   .row > div { flex: 1; min-width: 0; }
   .hint { color: #777; font-size: 12px; margin-top: 2px; }
@@ -56,7 +60,14 @@
       </div>
     </div>
     <label for="root_password">路由器 root 密碼</label>
-    <input type="password" id="root_password" name="root_password" autocomplete="off">
+    <div class="pw">
+      <input type="password" id="root_password" name="root_password" autocomplete="off">
+      <button type="button" id="root_password_eye" aria-label="顯示 root 密碼" aria-pressed="false" title="顯示 root 密碼">
+        <svg id="eye_on" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+        <svg id="eye_off" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="display:none"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
+      </button>
+    </div>
+    <input type="hidden" id="root_password_prefilled" name="root_password_prefilled" value="">
     <div class="hint" id="hint_root_password"></div>
     <label for="feed_token">feed token</label>
     <input type="password" id="feed_token" name="feed_token" autocomplete="off">
@@ -136,6 +147,7 @@
 "use strict";
 const $ = id => document.getElementById(id);
 let configExists = false, polling = null, wantedLine = "0";
+let savedRouter = "", savedPort = ""; // where the prefilled root password belongs
 
 function show(id, text) { const e = $(id); e.textContent = text || ""; e.style.display = text ? "block" : "none"; }
 function formData(extra) {
@@ -150,6 +162,37 @@ async function post(path, data) {
   return j;
 }
 
+// The prefilled root password belongs to the saved router: warn
+// (and let the server refuse) if the form now points elsewhere,
+// until the user edits the password field themselves.
+function rootHint() {
+  if ($("root_password_prefilled").value !== "1") return;
+  const port = $("ssh_port").value.trim() === "" ? "22" : String(parseInt($("ssh_port").value, 10));
+  const same = $("router").value.trim() === savedRouter && port === savedPort;
+  $("hint_root_password").textContent = same
+    ? "已儲存並預填；清空送出就不使用已儲存的密碼。"
+    : "已換路由器位址或 SSH port：已儲存的 root 密碼不會自動帶過去，請清空欄位後重新輸入。";
+  $("hint_root_password").classList.toggle("warn", !same);
+}
+$("root_password").addEventListener("input", () => {
+  if ($("root_password_prefilled").value !== "1") return;
+  $("root_password_prefilled").value = ""; // typed on purpose from here on
+  $("hint_root_password").textContent = "";
+  $("hint_root_password").classList.remove("warn");
+});
+for (const id of ["router", "ssh_port"]) $(id).addEventListener("input", rootHint);
+$("root_password_eye").addEventListener("click", () => {
+  const input = $("root_password"), show = input.type === "password";
+  input.type = show ? "text" : "password";
+  $("eye_on").style.display = show ? "none" : "";
+  $("eye_off").style.display = show ? "" : "none";
+  const label = show ? "隱藏 root 密碼" : "顯示 root 密碼";
+  $("root_password_eye").setAttribute("aria-label", label);
+  $("root_password_eye").setAttribute("aria-pressed", String(show));
+  $("root_password_eye").title = label;
+  input.focus();
+});
+
 async function prefill() {
   try {
     const p = await (await fetch("prefill")).json();
@@ -162,8 +205,14 @@ async function prefill() {
       if (p[k] !== undefined) $(k).value = p[k];
     for (const k of ["enabled", "kill_switch", "dns_redirect", "block_ipv6", "ntp_direct"])
       document.querySelector(`input[name="${k}"]`).checked = !!p[k];
-    // Secrets are never sent to the page; blank reuses the saved one.
-    if (p.has_root_password) $("hint_root_password").textContent = "已儲存，留空沿用。";
+    // Only the root password is sent to the page, to prefill its
+    // field; the other secrets stay blank and reuse the saved one.
+    if (p.root_password) {
+      $("root_password").value = p.root_password;
+      $("root_password_prefilled").value = "1";
+      savedRouter = p.router; savedPort = String(p.ssh_port);
+      rootHint();
+    }
     if (p.has_password) $("hint_password").textContent = "已儲存，留空沿用。";
     if (p.has_feed_token) $("hint_feed_token").textContent = "已儲存，留空沿用。";
     if (p.feed_url) $("hint_feed_token").textContent = "已儲存 feed_url：" + p.feed_url +
@@ -223,6 +272,12 @@ $("save_btn").addEventListener("click", async () => {
       r = await post("save", formData({secrets, overwrite: "1"}));
     }
     configExists = true;
+    // The server now holds this submit as the saved config, so the
+    // password in the field is the prefilled one for this router.
+    $("root_password_prefilled").value = "1";
+    savedRouter = $("router").value.trim();
+    savedPort = $("ssh_port").value.trim() === "" ? "22" : String(parseInt($("ssh_port").value, 10));
+    rootHint();
     show("notice", "已儲存到 " + r.path + (r.secrets ? "（含秘密，權限 0600）" : "（不含秘密）"));
   } catch (e) { show("error", e.message); }
 });

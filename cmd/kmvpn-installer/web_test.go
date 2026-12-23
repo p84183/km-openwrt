@@ -109,8 +109,10 @@ func TestFormConfigSecretReuse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The root password is prefilled, so the form submits it as-is;
+	// blank feed token and account password still reuse the saved ones.
 	blank := formValues()
-	blank.Set("root_password", "")
+	blank.Set("root_password_prefilled", "1")
 	blank.Set("feed_token", "")
 	blank.Set("password", "")
 	c, err := formConfig(blank, saved)
@@ -120,14 +122,33 @@ func TestFormConfigSecretReuse(t *testing.T) {
 	if c.RootPassword != "rootpw" || c.FeedToken != "feedtok" || parseSettings(c.Settings).Password != "acctpw" {
 		t.Fatalf("reuse: %+v", c)
 	}
-	// A different router or account must not inherit the old secret.
-	other := formValues()
-	other.Set("router", "192.168.2.1")
-	other.Set("root_password", "")
-	if _, err := formConfig(other, saved); err == nil {
-		t.Error("root password reused for another router")
+	// Clearing the prefilled root password means not using the saved
+	// one: blank is an error, never a reuse, even for the same router.
+	cleared := formValues()
+	cleared.Set("root_password", "")
+	if _, err := formConfig(cleared, saved); err == nil {
+		t.Error("cleared root password reused the saved one")
 	}
-	other = formValues()
+	// An untouched prefilled root password must not follow the form
+	// to a different router or port; typing it (no marker) is the
+	// user's own choice and stays allowed.
+	for name, mutate := range map[string]func(url.Values){
+		"router": func(v url.Values) { v.Set("router", "192.168.2.1") },
+		"port":   func(v url.Values) { v.Set("ssh_port", "2222") },
+	} {
+		other := formValues()
+		mutate(other)
+		other.Set("root_password_prefilled", "1")
+		if _, err := formConfig(other, saved); err == nil {
+			t.Errorf("prefilled root password carried to another %s", name)
+		}
+		other.Del("root_password_prefilled")
+		if _, err := formConfig(other, saved); err != nil {
+			t.Errorf("typed root password for another %s: %v", name, err)
+		}
+	}
+	// A different account must not inherit the old password.
+	other := formValues()
 	other.Set("account", "99999")
 	other.Set("password", "")
 	if _, err := formConfig(other, saved); err == nil {
@@ -349,7 +370,8 @@ func TestWebPrefillSaveOverwriteAndCorrupt(t *testing.T) {
 	if got := resp.Header.Get("Referrer-Policy"); got != "no-referrer" {
 		t.Errorf("Referrer-Policy %q, want no-referrer", got)
 	}
-	// Prefill returns non-secrets and flags only.
+	// Prefill returns the root password (to prefill its field) but
+	// never the account password or feed token, only their flags.
 	resp, err = http.Get(base + "prefill")
 	if err != nil {
 		t.Fatal(err)
@@ -357,8 +379,13 @@ func TestWebPrefillSaveOverwriteAndCorrupt(t *testing.T) {
 	raw, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
 	for _, secret := range []string{"rootpw", "acctpw", "feedtok"} {
-		if strings.Contains(string(page), secret) || strings.Contains(string(raw), secret) {
-			t.Errorf("secret %s leaked to the page/prefill", secret)
+		if strings.Contains(string(page), secret) {
+			t.Errorf("secret %s leaked into the page source", secret)
+		}
+	}
+	for _, secret := range []string{"acctpw", "feedtok"} {
+		if strings.Contains(string(raw), secret) {
+			t.Errorf("secret %s leaked to prefill", secret)
 		}
 	}
 	var pre map[string]any
@@ -366,7 +393,7 @@ func TestWebPrefillSaveOverwriteAndCorrupt(t *testing.T) {
 		t.Fatal(err)
 	}
 	if pre["router"] != "192.168.1.1" || pre["account"] != "12345" || pre["mode"] != "smart" ||
-		pre["has_root_password"] != true || pre["has_password"] != true || pre["has_feed_token"] != true ||
+		pre["root_password"] != "rootpw" || pre["has_password"] != true || pre["has_feed_token"] != true ||
 		pre["feed_url"] != "https://example.com/feed" || pre["config_exists"] != true {
 		t.Fatalf("prefill: %v", pre)
 	}
@@ -416,7 +443,7 @@ func TestWebPrefillSaveOverwriteAndCorrupt(t *testing.T) {
 	}
 
 	// That no-secrets file (no feed_url either) must reopen in the
-	// form: non-secret fields prefill, has_* all false, and it is
+	// form: non-secret fields prefill, no secret is saved, and it is
 	// not reported as corrupt. The CLI accepts it too now that the
 	// feed token is optional: the root password is prompted for
 	// and the account password stays whatever the router has.
@@ -436,15 +463,16 @@ func TestWebPrefillSaveOverwriteAndCorrupt(t *testing.T) {
 	}
 	if pre["load_error"] != "" || pre["router"] != "192.168.1.1" || pre["account"] != "12345" ||
 		pre["mode"] != "smart" || pre["line_id"] != float64(7) ||
-		pre["has_root_password"] != false || pre["has_password"] != false || pre["has_feed_token"] != false {
+		pre["root_password"] != "" || pre["has_password"] != false || pre["has_feed_token"] != false {
 		t.Fatalf("no-secrets reopen prefill: %v", pre)
 	}
 }
 
 // Saving without secrets keeps this submit's secrets in memory
-// (only the file omits them): a later blank field reuses the
-// secrets just typed, not older saved ones or nothing. Covers
-// both the first-ever save and changing secrets over an old save.
+// (only the file omits them): a later blank account/feed field
+// reuses the secrets just typed, not older saved ones or nothing.
+// Covers both the first-ever save and changing secrets over an
+// old save.
 func TestWebSaveWithoutSecretsKeepsMemorySecrets(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "kmvpn-installer.json")
 	w, srv := newTestWeb(t, path)
@@ -471,10 +499,12 @@ func TestWebSaveWithoutSecretsKeepsMemorySecrets(t *testing.T) {
 				t.Fatalf("no-secrets file contains %s", s)
 			}
 		}
-		// Blank secrets now reuse the ones just submitted: saving
-		// with secrets writes exactly those back.
+		// Blank account/feed fields now reuse the ones just
+		// submitted (the root password is submitted as prefilled):
+		// saving with secrets writes exactly those back.
 		blank := formValues()
-		blank.Set("root_password", "")
+		blank.Set("root_password", secrets[0])
+		blank.Set("root_password_prefilled", "1")
 		blank.Set("password", "")
 		blank.Set("feed_token", "")
 		blank.Set("secrets", "1")

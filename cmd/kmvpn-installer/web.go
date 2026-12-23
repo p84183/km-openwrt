@@ -5,9 +5,16 @@ package main
 // It builds the same config the CLI reads, runs the same
 // installConfig flow, and can save the config to
 // ./kmvpn-installer.json for the next run to prefill from. Secrets
-// are never rendered into the page: prefill returns only non-secret
-// fields plus "a secret is saved" flags, and a blank secret field
-// reuses the saved value on the server side.
+// are never rendered into the page itself: prefill returns
+// non-secret fields plus "a secret is saved" flags, and a blank
+// secret field reuses the saved value on the server side. The one
+// exception is the root password, which prefill returns so the
+// field can show it (behind an eye toggle) instead of staying
+// blank; it still never appears in the page source, a URL, or a
+// log, and only reaches the page over the token-guarded loopback
+// API. The account password and feed token stay blank-and-reuse,
+// keeping the exposed-secret surface as small as the request
+// allows.
 
 import (
 	"context"
@@ -254,9 +261,11 @@ func parseSettings(raw json.RawMessage) settingsFields {
 	return f
 }
 
-// prefill returns the non-secret form values from the saved config.
-// Secret values never leave the server; the page only learns that
-// one is saved, so a blank field can reuse it.
+// prefill returns the form values from the saved config. The
+// account password and feed token never leave the server; the page
+// only learns that one is saved, so a blank field can reuse it.
+// The root password is the exception: it is returned so the page
+// can prefill the field (see the package comment).
 func (w *webServer) prefill() map[string]any {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -281,7 +290,7 @@ func (w *webServer) prefill() map[string]any {
 	out["dns_redirect"] = f.DNSRedirect
 	out["block_ipv6"] = f.BlockIPv6
 	out["ntp_direct"] = f.NTPDirect
-	out["has_root_password"] = w.saved.RootPassword != ""
+	out["root_password"] = w.saved.RootPassword
 	out["has_password"] = f.Password != ""
 	out["has_feed_token"] = w.saved.FeedToken != ""
 	out["feed_url"] = w.saved.FeedURL // shown on the page, not silently reused
@@ -289,10 +298,17 @@ func (w *webServer) prefill() map[string]any {
 }
 
 // formConfig builds the installer config from the submitted form.
-// A blank secret field reuses the saved one, except the root
-// password is only reused for the same router and the account
-// password only for the same account, so editing those fields
-// cannot silently send an old secret somewhere new.
+// A blank account-password or feed-token field reuses the saved
+// one, the account password only for the same account, so editing
+// that field cannot silently send an old secret somewhere new.
+// The root password is prefilled instead, so blank means the user
+// cleared it and it is not reused; an untouched prefilled value
+// (root_password_prefilled=1, cleared by the page on any edit) is
+// likewise refused for a different router or port, so the saved
+// password cannot silently follow the form to another router. The
+// marker is not an attacker boundary — whoever holds the form
+// token can read the prefill anyway — it only distinguishes
+// "carried over untouched" from "typed on purpose".
 func formConfig(v url.Values, saved *config) (*config, error) {
 	port := 22
 	if s := strings.TrimSpace(v.Get("ssh_port")); s != "" {
@@ -352,8 +368,9 @@ func formConfig(v url.Values, saved *config) (*config, error) {
 	password := v.Get("password")
 	if saved != nil {
 		c.FeedURL = saved.FeedURL // no form field; keep the saved one
-		if c.RootPassword == "" && c.Router == saved.Router && c.SSHPort == saved.SSHPort {
-			c.RootPassword = saved.RootPassword
+		if v.Get("root_password_prefilled") == "1" && c.RootPassword != "" &&
+			(c.Router != saved.Router || c.SSHPort != saved.SSHPort) {
+			return nil, fmt.Errorf("換了路由器位址或 SSH port，請清空 root 密碼欄位後重新輸入（已儲存的密碼不會自動帶過去）")
 		}
 		if c.FeedToken == "" {
 			c.FeedToken = saved.FeedToken
