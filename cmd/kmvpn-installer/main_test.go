@@ -429,13 +429,12 @@ func runInstallScript(t *testing.T, pm string, extra map[string]string, env ...s
 		t.Fatal(err)
 	}
 	log := filepath.Join(root, "log")
-	stubs := map[string]string{
-		"uci":   "true",
-		"apk":   `[ "$1" = adbdump ] && { case "$2" in *luci*) echo "name: luci-app-kmvpn" ;; *) echo "name: ${STUB_NAME:-kmvpn}" ;; esac; echo "version: ${STUB_VER:-0.3.9-r0}"; exit 0; }
-[ "$3" = verify ] && [ -n "$STUB_VERIFY_FAIL" ] && exit 1; true`,
-		"opkg":  `[ "$1" = status ] && echo "Status: install user installed"; true`,
-		"usign": `[ -z "$STUB_USIGN_FAIL" ]`,
-	}
+	stubs := map[string]string{}
+	stubs["uci"] = "true"
+	stubs["apk"] = `[ "$1" = adbdump ] && { case "$2" in *luci*) echo "name: luci-app-kmvpn" ;; *) echo "name: ${STUB_NAME:-kmvpn}" ;; esac; echo "version: ${STUB_VER:-0.3.9-r0}"; exit 0; }
+[ "$3" = verify ] && [ -n "$STUB_VERIFY_FAIL" ] && exit 1; true`
+	stubs["opkg"] = `[ "$1" = status ] && echo "Status: install user installed"; true`
+	stubs["usign"] = `[ -z "$STUB_USIGN_FAIL" ]`
 	for name, body := range stubs {
 		script := "#!/bin/sh\necho \"" + name + " $*\" >> \"$LOG\"\n" + body + "\n"
 		if err := os.WriteFile(filepath.Join(bin, name), []byte(script), 0o755); err != nil {
@@ -518,25 +517,27 @@ func TestInstallScriptOnRouter(t *testing.T) {
 	// refused before any add/install: unknown file, duplicate
 	// package, internal name/version not the feed version, and a
 	// failed signature check
-	for name, tc := range map[string]struct {
+	type installCase struct {
+		name  string
 		pm    string
 		extra map[string]string
 		env   []string
-	}{
-		"unknown file":       {"apk", map[string]string{"evil.apk": "X"}, nil},
-		"duplicate apk":      {"apk", map[string]string{"kmvpn-0.3.9-r0-aarch64.apk": "KM2"}, nil},
-		"duplicate ipk":      {"opkg", map[string]string{"kmvpn_0.3.9_aarch64.ipk": mkIPK(t, "kmvpn", "0.3.9")}, nil},
-		"old internal apk":   {"apk", nil, []string{"STUB_VER=0.3.8-r0"}},
-		"wrong internal apk": {"apk", nil, []string{"STUB_NAME=evil"}},
-		"apk verify fails":   {"apk", nil, []string{"STUB_VERIFY_FAIL=1"}},
-		"usign fails":        {"opkg", nil, []string{"STUB_USIGN_FAIL=1"}},
+	}
+	for _, tc := range []installCase{
+		{"unknown file", "apk", map[string]string{"evil.apk": "X"}, nil},
+		{"duplicate apk", "apk", map[string]string{"kmvpn-0.3.9-r0-aarch64.apk": "KM2"}, nil},
+		{"duplicate ipk", "opkg", map[string]string{"kmvpn_0.3.9_aarch64.ipk": mkIPK(t, "kmvpn", "0.3.9")}, nil},
+		{"old internal apk", "apk", nil, []string{"STUB_VER=0.3.8-r0"}},
+		{"wrong internal apk", "apk", nil, []string{"STUB_NAME=evil"}},
+		{"apk verify fails", "apk", nil, []string{"STUB_VERIFY_FAIL=1"}},
+		{"usign fails", "opkg", nil, []string{"STUB_USIGN_FAIL=1"}},
 	} {
 		_, got, err := runInstallScript(t, tc.pm, tc.extra, tc.env...)
 		if err == nil {
-			t.Errorf("%s: accepted\n%s", name, got)
+			t.Errorf("%s: accepted\n%s", tc.name, got)
 		}
 		if strings.Contains(got, "apk add") || strings.Contains(got, "opkg install") {
-			t.Errorf("%s: installed anyway\n%s", name, got)
+			t.Errorf("%s: installed anyway\n%s", tc.name, got)
 		}
 	}
 	// internal version older than the feed version, ipk spelling
