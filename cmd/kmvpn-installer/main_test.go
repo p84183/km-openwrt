@@ -4,11 +4,14 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,6 +20,8 @@ import (
 	"testing"
 
 	"golang.org/x/crypto/ssh"
+
+	"github.com/p84183/km-openwrt/internal/feed"
 )
 
 func writeConfig(t *testing.T, body string) string {
@@ -432,6 +437,8 @@ func runInstallScript(t *testing.T, pm string, extra map[string]string, env ...s
 	stubs := map[string]string{}
 	stubs["uci"] = "true"
 	stubs["apk"] = `[ "$1" = adbdump ] && { case "$2" in *luci*) echo "name: luci-app-kmvpn" ;; *) echo "name: ${STUB_NAME:-kmvpn}" ;; esac; echo "version: ${STUB_VER:-0.3.9-r0}"; exit 0; }
+# like the real apk: a relative --keys-dir is taken from the root (/keys)
+[ "$3" = verify ] && case "$2" in /*) ;; *) echo "$4: UNTRUSTED signature"; exit 1 ;; esac
 [ "$3" = verify ] && [ -n "$STUB_VERIFY_FAIL" ] && exit 1; true`
 	stubs["opkg"] = `[ "$1" = status ] && echo "Status: install user installed"; true`
 	stubs["usign"] = `[ -z "$STUB_USIGN_FAIL" ]`
@@ -445,6 +452,7 @@ func runInstallScript(t *testing.T, pm string, extra map[string]string, env ...s
 	if pm == "apk" {
 		files["kmvpn-0.3.9-r0-armv7.apk"] = "KM"
 		files["luci-app-kmvpn-0.3.9-r0.apk"] = "LUCI"
+		files["packages.adb"] = "ADB"
 		files["km-openwrt.pem"] = string(apkPubKey)
 	} else {
 		km := mkIPK(t, "kmvpn", "0.3.9")
@@ -454,6 +462,7 @@ func runInstallScript(t *testing.T, pm string, extra map[string]string, env ...s
 		files["km-openwrt.usign.pub"] = string(usignPubKey)
 		files["Packages"] = "Package: kmvpn\nFilename: kmvpn_0.3.9_armv7.ipk\nSHA256sum: " + sum(km) +
 			"\n\nPackage: luci-app-kmvpn\nFilename: luci-app-kmvpn_0.3.9_all.ipk\nSHA256sum: " + sum(luci) + "\n"
+		files["Packages.gz"] = "gz"
 		files["Packages.sig"] = "sig"
 	}
 	for name, body := range extra {
@@ -464,8 +473,9 @@ func runInstallScript(t *testing.T, pm string, extra map[string]string, env ...s
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		if strings.HasSuffix(name, ".apk") || strings.HasSuffix(name, ".ipk") ||
-			name == "Packages" || name == "Packages.sig" {
+		// scripts/mkfeed.sh lists every file of the feed directory;
+		// the key is the installer's own
+		if name != "km-openwrt.pem" && name != "km-openwrt.usign.pub" {
 			list.WriteString(sum(body) + "  " + name + "\n")
 		}
 	}
@@ -492,7 +502,7 @@ func TestInstallScriptOnRouter(t *testing.T) {
 			t.Fatalf("%s: install script failed: %v\n%s", pm, err, got)
 		}
 		if pm == "apk" {
-			if !strings.Contains(got, "apk --keys-dir keys verify ./kmvpn-0.3.9-r0-armv7.apk") ||
+			if !strings.Contains(got, "apk --keys-dir "+filepath.Join(root, "upload", "keys")+" verify ./kmvpn-0.3.9-r0-armv7.apk") ||
 				!strings.Contains(got, "apk add --force-reinstall") {
 				t.Errorf("apk log:\n%s", got)
 			}
@@ -546,5 +556,103 @@ func TestInstallScriptOnRouter(t *testing.T) {
 	})
 	if err == nil || strings.Contains(got, "opkg install") {
 		t.Errorf("old internal ipk accepted: %v\n%s", err, got)
+	}
+}
+
+func TestFeedSubdir(t *testing.T) {
+	// scripts/mkfeed.sh: apk/<label>/ and ipk/<label>/
+	for pm, want := range map[string]string{"apk": "apk/armv7", "opkg": "ipk/armv7"} {
+		if got := feedSubdir(pm, "armv7"); got != want {
+			t.Errorf("%s: %s, want %s", pm, got, want)
+		}
+	}
+	mk, err := os.ReadFile("../../scripts/mkfeed.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []string{"d=$out/ipk/$label", "d=$out/apk/$label"} {
+		if !strings.Contains(string(mk), d) {
+			t.Errorf("scripts/mkfeed.sh no longer has %q: update feedSubdir", d)
+		}
+	}
+}
+
+// The installer against the feed CI has just built (scripts/mkfeed.sh,
+// signed) instead of hand-made files: download it through the feed
+// client the way install does, upload set = that directory plus the
+// embedded key, then the router-side script with the real apk for
+// verify/adbdump (only add/update are stubbed). The stubbed tests above
+// missed packages.adb, Packages.gz, the relative --keys-dir and the
+// ipk/ directory name. CI: KMVPN_TEST_FEED=dist/feed APK=<sdk apk>.
+func TestInstallScriptRealFeed(t *testing.T) {
+	feedDir, realAPK := os.Getenv("KMVPN_TEST_FEED"), os.Getenv("APK")
+	if feedDir == "" || runtime.GOOS == "windows" {
+		t.Skip("set KMVPN_TEST_FEED to a built feed (and APK to apk-tools)")
+	}
+	ver, err := os.ReadFile(filepath.Join(feedDir, "VERSION"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	latest := strings.TrimSpace(string(ver))
+	srv := httptest.NewTLSServer(http.FileServer(http.Dir(feedDir)))
+	defer srv.Close()
+	fc := &feed.Client{URL: srv.URL, HTTP: srv.Client()}
+	for _, pm := range []string{"apk", "opkg"} {
+		if pm == "apk" && realAPK == "" {
+			t.Log("APK not set: apk half skipped")
+			continue
+		}
+		root := t.TempDir()
+		dir, bin := filepath.Join(root, "upload"), filepath.Join(root, "bin")
+		if err := fc.Sync(context.Background(), feedSubdir(pm, "x86_64"), dir, t.Logf); err != nil {
+			t.Fatalf("%s: download: %v", pm, err)
+		}
+		keyName, key := "km-openwrt.usign.pub", usignPubKey
+		if pm == "apk" {
+			keyName, key = "km-openwrt.pem", apkPubKey
+			// PR builds: CI re-signed the feed with a throwaway key
+			if p := os.Getenv("KMVPN_TEST_APK_PUB"); p != "" {
+				if key, err = os.ReadFile(p); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		if err := os.WriteFile(filepath.Join(dir, keyName), key, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(bin, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		stubs := map[string]string{
+			"uci": "true",
+			// real verify and adbdump, nothing installed on the runner
+			"apk":   `case " $* " in *" verify "*|*" adbdump "*) exec "$REAL_APK" "$@" ;; esac; true`,
+			"opkg":  `[ "$1" = status ] && echo "Status: install user installed"; true`,
+			"usign": "true", // not on the runner; the CI step before checks Packages.sig
+		}
+		for name, body := range stubs {
+			script := "#!/bin/sh\necho \"" + name + " $*\" >> \"$LOG\"\n" + body + "\n"
+			if err := os.WriteFile(filepath.Join(bin, name), []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		log := filepath.Join(root, "log")
+		cmd := exec.Command("sh", "-s", "--", dir, pm, "0", "0", "0", "0", latest)
+		cmd.Stdin = strings.NewReader(installScript)
+		cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "LOG="+log,
+			"REAL_APK="+realAPK, "KMVPN_APK_KEYS_DIR="+filepath.Join(root, "apk-keys"))
+		out, err := cmd.CombinedOutput()
+		b, _ := os.ReadFile(log)
+		got := string(b) + string(out)
+		if err != nil {
+			t.Fatalf("%s: install script failed: %v\n%s", pm, err, got)
+		}
+		want := "opkg install --force-reinstall"
+		if pm == "apk" {
+			want = "apk add --force-reinstall"
+		}
+		if !strings.Contains(got, want) {
+			t.Errorf("%s: never installed\n%s", pm, got)
+		}
 	}
 }
