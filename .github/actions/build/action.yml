@@ -23,6 +23,9 @@ inputs:
   feed_deploy_key:
     description: FEED_DEPLOY_KEY secret (release only)
     default: ''
+  feed_repo:
+    description: feed repository (vars context is not available in composite actions)
+    default: p84183/km-openwrt-feed
 runs:
   using: composite
   steps:
@@ -221,7 +224,7 @@ runs:
     - name: Check the embedded feed token works against the feed repo
       if: inputs.mode == 'verify'
       env:
-        FEED_REPO: ${{ vars.FEED_REPO || 'p84183/km-openwrt-feed' }}
+        FEED_REPO: ${{ inputs.feed_repo }}
       shell: bash
       run: |
         code=$(printf 'header = "Authorization: Bearer %s"\n' "$(cat "$FEED_TOKEN_FILE")" |
@@ -299,7 +302,7 @@ runs:
       if: inputs.mode == 'release'
       env:
         FEED_DEPLOY_KEY: ${{ inputs.feed_deploy_key }}
-        FEED_REPO: ${{ vars.FEED_REPO || 'p84183/km-openwrt-feed' }}
+        FEED_REPO: ${{ inputs.feed_repo }}
       shell: bash
       run: scripts/publish-feed.sh
 

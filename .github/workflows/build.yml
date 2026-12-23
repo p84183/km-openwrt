@@ -62,6 +62,7 @@ jobs:
           apk_sign_key: ${{ secrets.APK_SIGN_KEY }}
           opkg_sign_key: ${{ secrets.OPKG_SIGN_KEY }}
           feed_token: ${{ secrets.FEED_TOKEN }}
+          feed_repo: ${{ vars.FEED_REPO || 'p84183/km-openwrt-feed' }}
 
   release:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
@@ -80,6 +81,7 @@ jobs:
           opkg_sign_key: ${{ secrets.OPKG_SIGN_KEY }}
           feed_token: ${{ secrets.FEED_TOKEN }}
           feed_deploy_key: ${{ secrets.FEED_DEPLOY_KEY }}
+          feed_repo: ${{ vars.FEED_REPO || 'p84183/km-openwrt-feed' }}
 
   # OpenWrt 19.07 ships nftables 0.9.2: the rules kmvpn loads (kill switch,
   # DNS redirect, IPv6 block, NTP direct) must parse there too (DECISIONS D4g)
