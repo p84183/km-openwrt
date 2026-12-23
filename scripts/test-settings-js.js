@@ -1,6 +1,8 @@
-// Regression tests for the pure helpers in the LuCI settings page.
-// The functions are lifted out of settings.js so no LuCI environment
-// is needed; runSetup must keep using httpsUrlValidate rather than
+// Regression tests for the pure helpers in the LuCI settings page
+// (URL/token decisions, rate sampling, install polling, exec and
+// table helpers). The functions are lifted out of settings.js so no
+// LuCI environment is needed; runSetup must keep using
+// httpsUrlValidate rather than
 // its own weaker check (a userinfo URL once slipped past it and the
 // feed token went to the attacker's host).
 'use strict';
@@ -28,6 +30,213 @@ for (const u of ['http://example.com', 'https://api.github.com@evil.example/x',
 	'https://example.com?x=1', "https://example.com/x'y",
 	'https://exa mple.com', 'https:///x', 'ftp://example.com'])
 	assert.notStrictEqual(httpsUrlValidate(null, u), true, u);
+
+
+// --- sampleRate: rate from counter deltas, keyed off "updated" ---
+let RATE_POINTS = 60, rateHist = [], rateLast = null, rateSeen = false;
+const sampleRate = eval(extract('sampleRate') + ';sampleRate');
+let now = 1000000;
+const realNow = Date.now;
+Date.now = () => now;
+const conn = (rx, tx, extra) => Object.assign({ state: 'connected',
+	rx_bytes: rx, tx_bytes: tx, since: 1, reconnects: 0,
+	updated: now / 1000 }, extra);
+// before the first connection there is nothing to draw
+assert.deepStrictEqual(sampleRate({ state: 'stopped' }), { rx: 0, tx: 0 });
+assert.strictEqual(rateHist.length, 0);
+// first connected sample is only a baseline
+assert.deepStrictEqual(sampleRate(conn(3000, 600)), { rx: 0, tx: 0 });
+now += 3000;
+assert.deepStrictEqual(sampleRate(conn(9000, 1500)), { rx: 2000, tx: 300 });
+assert.strictEqual(rateHist.length, 2);
+// same "updated" stamp: no new counters, keep the last rate, no point
+now += 3000;
+assert.deepStrictEqual(sampleRate(conn(9000, 1500,
+	{ updated: (now - 3000) / 1000 })), { rx: 2000, tx: 300 });
+assert.strictEqual(rateHist.length, 2);
+// still no new counters after 7s: the tunnel is idle, drop to zero
+now += 5000;
+assert.deepStrictEqual(sampleRate(conn(9000, 1500,
+	{ updated: (now - 8000) / 1000 })), { rx: 0, tx: 0 });
+// new counters again, measured from the idle point
+now += 3000;
+assert.deepStrictEqual(sampleRate(conn(15000, 2400)), { rx: 2000, tx: 300 });
+// counters restarted smaller: zero, not a negative rate
+now += 3000;
+assert.deepStrictEqual(sampleRate(conn(100, 100)), { rx: 0, tx: 0 });
+// reconnected (new "since"): fresh baseline, no spike
+now += 3000;
+assert.deepStrictEqual(sampleRate(conn(999999, 999999, { since: 2 })),
+	{ rx: 0, tx: 0 });
+// a gap over 15s (background tab) starts the chart over
+now += 60000;
+assert.deepStrictEqual(sampleRate(conn(1009999, 1009999, { since: 2 })),
+	{ rx: 0, tx: 0 });
+assert.strictEqual(rateHist.length, 1);
+// disconnected: zero point, and the history is capped
+assert.deepStrictEqual(sampleRate({ state: 'stopped' }), { rx: 0, tx: 0 });
+for (let i = 0; i < 70; i++)
+	sampleRate({ state: 'stopped' });
+assert.strictEqual(rateHist.length, RATE_POINTS);
+// no counters at all counts as disconnected
+assert.deepStrictEqual(sampleRate(conn('x', 'y')), { rx: 0, tx: 0 });
+// a sample spanning two poll intervals fills two slots
+rateHist = []; rateLast = null; rateSeen = false;
+sampleRate(conn(0, 0));
+now += 6000;
+assert.deepStrictEqual(sampleRate(conn(12000, 6000)), { rx: 2000, tx: 1000 });
+assert.strictEqual(rateHist.length, 3);
+Date.now = realNow;
+
+// --- poll outcomes and the shared poll loop ---
+const upgradeOutcome = eval(extract('upgradeOutcome') + ';upgradeOutcome');
+const setupOutcome = eval(extract('setupOutcome') + ';setupOutcome');
+assert.strictEqual(upgradeOutcome({ state: 'done', newer: true }), 'reload');
+assert.strictEqual(upgradeOutcome({ state: 'done' }), 'finish');
+assert.strictEqual(upgradeOutcome({ state: 'failed' }), 'finish');
+assert.strictEqual(upgradeOutcome({ state: 'upgrading' }), 'wait');
+assert.strictEqual(upgradeOutcome({}), 'wait');
+assert.strictEqual(setupOutcome({ state: 'done' }), 'reload');
+assert.strictEqual(setupOutcome({ state: 'failed' }), 'finish');
+assert.strictEqual(setupOutcome({ state: 'installing' }), 'wait');
+assert.strictEqual(setupOutcome({}), 'wait');
+assert(src.includes('pollState(readUpgrade, upgradeOutcome'), 'waitUpgrade uses pollState');
+assert(src.includes('setupOutcome, function(outcome, st)'), 'waitSetup uses pollState');
+// busy while reloading/waiting, in both waitUpgrade and waitSetup
+assert((src.match(/outcome == 'reload' \|\| outcome == 'wait'/g) || []).length == 2,
+	'busy is set for reload and wait outcomes');
+assert(src.includes('pendingWrite = d.write;'),
+	'tokenDecision write is kept for after the download');
+
+// a thenable that settles synchronously, so the promise code below
+// can be tested without making the whole file async
+const settled = (value, error) => ({
+	then: fn => {
+		if (error) return settled(null, error);
+		try { return settled(fn(value)); }
+		catch (e) { return settled(null, e); }
+	},
+	catch: fn => error ? settled(fn(error)) : settled(value)
+});
+let timers = [];
+const window = { setTimeout: fn => timers.push(fn) };
+const pollState = eval(extract('pollState') + ';pollState');
+function runPoll(states, decide) {
+	const shown = [];
+	timers = [];
+	pollState(() => {
+		const st = states.shift();
+		return st instanceof Error ? settled(null, st) : settled(st);
+	}, decide, outcome => shown.push(outcome));
+	return shown;
+}
+// wait, wait, finish; a timer is queued only while waiting
+let shown = runPoll([{ state: 'upgrading' }, { state: 'upgrading' },
+	{ state: 'failed' }], upgradeOutcome);
+assert.deepStrictEqual(shown, ['wait']);
+assert.strictEqual(timers.length, 1);
+timers.shift()();
+assert.deepStrictEqual(shown, ['wait', 'wait']);
+timers.shift()();
+assert.deepStrictEqual(shown, ['wait', 'wait', 'finish']);
+assert.strictEqual(timers.length, 0);
+// a failed read (rpcd reloading) is retried, not an outcome
+shown = runPoll([new Error('rpcd'), { state: 'done' }], setupOutcome);
+assert.deepStrictEqual(shown, []);
+timers.shift()();
+assert.deepStrictEqual(shown, ['reload']);
+// still waiting after 5 minutes: timeout; but a finished install
+// after the deadline is still finished, not a timeout
+now = 2000000;
+Date.now = () => now;
+shown = runPoll([{ state: 'upgrading' }, { state: 'upgrading' }], upgradeOutcome);
+now += 6 * 60 * 1000;
+timers.shift()();
+assert.deepStrictEqual(shown, ['wait', 'timeout']);
+now = 2000000;
+shown = runPoll([{ state: 'upgrading' }, { state: 'done', newer: true }],
+	upgradeOutcome);
+now += 6 * 60 * 1000;
+timers.shift()();
+assert.deepStrictEqual(shown, ['wait', 'reload']);
+Date.now = realNow;
+
+// --- execChecked: non-zero exit becomes a throw with the output ---
+let execArgs = null, execResult = null;
+fs.exec = (cmd, args) => { execArgs = [cmd, args]; return settled(execResult); };
+const execChecked = eval(extract('execChecked') + ';execChecked');
+execResult = { code: 0, stdout: 'ok' };
+let got = null, err = null;
+execChecked('/usr/bin/kmvpn', ['settings', 'export']).then(r => { got = r; });
+assert.deepStrictEqual(execArgs, ['/usr/bin/kmvpn', ['settings', 'export']]);
+assert.strictEqual(got, execResult);
+execResult = { code: 1, stderr: 'oops\n', stdout: 'detail\n' };
+execChecked('x', []).catch(e => { err = e; });
+assert.strictEqual(err.message, 'oops\ndetail');
+execResult = { code: 3, stderr: '', stdout: '' };
+execChecked('x', []).catch(e => { err = e; });
+assert.strictEqual(err.message, 'exit 3');
+// a null result throws, like the old direct res.code reads did
+execResult = null; err = null;
+execChecked('x', []).catch(e => { err = e; });
+assert(err instanceof TypeError);
+
+// --- infoTable: label/value rows at the given label width ---
+const E = (tag, attrs, children) => ({ tag, attrs, children });
+const infoTable = eval(extract('infoTable') + ';infoTable');
+const table = infoTable([['A', '1'], ['B', ['x']]], '33%');
+assert.strictEqual(table.tag, 'table');
+assert.strictEqual(table.attrs.class, 'table');
+assert.strictEqual(table.children.length, 2);
+assert.strictEqual(table.children[0].children[0].attrs.width, '33%');
+assert.strictEqual(table.children[0].children[0].children, 'A');
+assert.deepStrictEqual(table.children[1].children[1].children, ['x']);
+
+// --- feed URL normalization and the token decision tree ---
+const FEED_DEFAULT = src.match(/FEED_DEFAULT = '([^']+)'/)[1];
+const normalizeFeedUrl = eval(extract('normalizeFeedUrl') + ';normalizeFeedUrl');
+const tokenDecision = eval(extract('tokenDecision') + ';tokenDecision');
+assert.strictEqual(normalizeFeedUrl(''), '');
+assert.strictEqual(normalizeFeedUrl(FEED_DEFAULT), '');
+assert.strictEqual(normalizeFeedUrl(FEED_DEFAULT + '/'), '');
+assert.strictEqual(normalizeFeedUrl('https://example.com/feed///'),
+	'https://example.com/feed');
+assert.strictEqual(normalizeFeedUrl('https://example.com'),
+	'https://example.com');
+// typed token: used and saved, whatever was saved before
+assert.deepStrictEqual(tokenDecision('tok', 'https://a', 'https://b', 'saved'),
+	{ token: 'tok', write: { url: 'https://a', token: 'tok' }, builtin: false });
+assert.deepStrictEqual(tokenDecision('tok', '', '', ''),
+	{ token: 'tok', write: { url: '', token: 'tok' }, builtin: false });
+// empty, same URL, saved token: used as-is, nothing written
+assert.deepStrictEqual(tokenDecision('', 'https://a', 'https://a', 'saved'),
+	{ token: 'saved', write: null, builtin: false });
+assert.deepStrictEqual(tokenDecision('', '', '', 'saved'),
+	{ token: 'saved', write: null, builtin: false });
+// empty, default source, nothing saved: the built-in token
+assert.deepStrictEqual(tokenDecision('', '', '', ''),
+	{ token: '', write: null, builtin: true });
+// empty, URL changed: the saved token is dropped, never sent to the
+// new source; back to the default source the built-in one serves
+assert.deepStrictEqual(tokenDecision('', 'https://new', 'https://old', 'saved'),
+	{ token: '', write: { url: 'https://new', token: '' }, builtin: false });
+assert.deepStrictEqual(tokenDecision('', '', 'https://old', 'saved'),
+	{ token: '', write: { url: '', token: '' }, builtin: true });
+// empty, same custom URL, nothing saved: a public source, no token
+assert.deepStrictEqual(tokenDecision('', 'https://a', 'https://a', ''),
+	{ token: '', write: null, builtin: false });
+
+// paragraphs set their own line-height instead of trusting the
+// theme (a small theme line-height overlaps wrapped lines)
+assert(src.includes("var para = 'line-height:1.6;margin:0 0 .8em'"),
+	'paragraphs set line-height explicitly');
+assert((src.match(/\{ 'style': para \}/g) || []).length >= 15,
+	'all paragraphs use it');
+assert(!src.includes("E('p', {},") && !src.includes("E('p', {})") &&
+	!src.includes("E('p', _") && !src.includes("E('p', c &&"),
+	'no bare paragraph without the shared style');
+assert((src.match(/line-height:1\.5/g) || []).length >= 2,
+	'install field descriptions set line-height explicitly');
 
 const sum = 'AB'.repeat(32);
 assert.deepStrictEqual(parseFileList(sum + '  x.apk\n' + sum + '  ../evil\n'),

@@ -16,6 +16,11 @@
 var LINES_CACHE = '/etc/kmvpn/lines.json',          // last list from the API (survives reboots)
     LINES_DEFAULT = '/usr/share/kmvpn/lines.json';  // built-in: the API's GetLines answer at build time
 
+// Paragraph line-height and spacing are set here, not left to the
+// theme: a theme line-height below the font size makes the wrapped
+// lines of a paragraph overlap each other
+var para = 'line-height:1.6;margin:0 0 .8em';
+
 var stateText = {
 	starting: _('Starting'),
 	connecting: _('Connecting'),
@@ -336,6 +341,17 @@ function rateChart(st) {
 	]);
 }
 
+// label/value rows; a value may be text, a node or an array (LuCI
+// adds array items as text, so feed/package output stays text)
+function infoTable(rows, width) {
+	return E('table', { 'class': 'table' }, rows.map(function(r) {
+		return E('tr', { 'class': 'tr' }, [
+			E('td', { 'class': 'td left', 'width': width }, r[0]),
+			E('td', { 'class': 'td left' }, r[1])
+		]);
+	}));
+}
+
 function renderStatus(node, st, lines) {
 	var color = st.state == 'connected' ? 'green' : (st.state == 'error' ? 'red' : 'inherit');
 	var rows = [
@@ -387,12 +403,7 @@ function renderStatus(node, st, lines) {
 		rows.push([_('Firewall backend'), st.fw_backend == 'iptables' ? 'iptables + ipset' : 'nftables']);
 
 	dom.content(node, E('div', {}, [
-		E('table', { 'class': 'table' }, rows.map(function(r) {
-			return E('tr', { 'class': 'tr' }, [
-				E('td', { 'class': 'td left', 'width': '25%' }, r[0]),
-				E('td', { 'class': 'td left' }, r[1])
-			]);
-		})),
+		infoTable(rows, '25%'),
 		rateChart(st)
 	]));
 }
@@ -423,6 +434,16 @@ function fmtTime(t) {
 function canUpgrade(u) {
 	// newer: kmvpn-upgrade compares the versions (an older feed is no update)
 	return u.latest && !u.error && u.newer && u.state != 'upgrading';
+}
+
+// fs.exec resolves even on a non-zero exit; turn that into a throw
+// carrying the command's output, so callers can use .catch
+function execChecked(cmd, args) {
+	return fs.exec(cmd, args).then(function(res) {
+		if (res.code)
+			throw new Error(((res.stderr || '') + (res.stdout || '')).trim() || ('exit ' + res.code));
+		return res;
+	});
 }
 
 // node: the container; note: optional line shown at the bottom (in progress, errors).
@@ -477,14 +498,9 @@ function renderUpgrade(node, u, note, busy) {
 	}, _('Update'));
 
 	dom.content(node, [
-		E('table', { 'class': 'table' }, rows.map(function(r) {
-			return E('tr', { 'class': 'tr' }, [
-				E('td', { 'class': 'td left', 'width': '33%' }, r[0]),
-				E('td', { 'class': 'td left' }, r[1])
-			]);
-		})),
+		infoTable(rows, '33%'),
 		E('div', { 'class': 'right' }, [ refreshBtn, ' ', upgradeBtn ]),
-		note ? E('p', {}, E('em', {}, [ note ])) : ''
+		note ? E('p', { 'style': para }, E('em', {}, [ note ])) : ''
 	]);
 }
 
@@ -505,8 +521,8 @@ function checkUpgrade(node) {
 
 function confirmUpgrade(node, u) {
 	ui.showModal(_('Update KM VPN'), [
-		E('p', {}, [ _('Install version %s (now KM VPN %s, LuCI %s)?').format(u.latest, u.current || '-', u.ui_current || '-') ]),
-		E('p', {}, E('strong', {}, _('The VPN disconnects for a few seconds while the new version is installed (with the kill switch on, LAN devices have no internet during that time).'))),
+		E('p', { 'style': para }, [ _('Install version %s (now KM VPN %s, LuCI %s)?').format(u.latest, u.current || '-', u.ui_current || '-') ]),
+		E('p', { 'style': para }, E('strong', {}, _('The VPN disconnects for a few seconds while the new version is installed (with the kill switch on, LAN devices have no internet during that time).'))),
 		E('div', { 'class': 'right' }, [
 			E('button', { 'class': 'cbi-button cbi-button-neutral', 'click': ui.hideModal }, _('Cancel')),
 			' ',
@@ -524,46 +540,56 @@ function confirmUpgrade(node, u) {
 function startUpgrade(node) {
 	return readUpgrade().then(function(u) {
 		renderUpgrade(node, u, _('Updating… the VPN disconnects for a few seconds. This page reloads when done.'), true);
-		return fs.exec('/usr/sbin/kmvpn-upgrade', [ 'start' ]);
-	}).then(function(res) {
-		if (res && res.code)
-			throw new Error(((res.stderr || '') + (res.stdout || '')).trim() || ('exit ' + res.code));
+		return execChecked('/usr/sbin/kmvpn-upgrade', [ 'start' ]);
+	}).then(function() {
 		return waitUpgrade(node);
 	}).catch(function(e) {
 		return readUpgrade().then(function(u) { renderUpgrade(node, u, String(e.message || e)); });
 	});
 }
 
-// polls the state file until the background install ends; installing
-// luci-app-kmvpn reloads rpcd (it re-execs, keeping the session), so a
-// read may fail briefly around that; keep polling through it
-function waitUpgrade(node) {
+// Polls a state file until a background install ends; installing
+// luci-app-kmvpn reloads rpcd (it re-execs, keeping the session), so
+// a read may fail briefly around that; keep polling through it.
+// decide maps the state to 'reload' | 'finish' | 'wait' (a state
+// still 'wait' after 5 minutes becomes 'timeout'); show renders it.
+function pollState(read, decide, show) {
 	var deadline = Date.now() + 5 * 60 * 1000;
 	return new Promise(function(resolve) {
 		(function poll() {
-			readUpgrade().then(function(u) {
-				// installed: the check before the install found a newer
-				// version (a "done" without it is the last record, put back
-				// because there was nothing to install)
-				if (u.state == 'done' && u.newer) {
-					renderUpgrade(node, u, _('Done, reloading…'), true);
-					window.setTimeout(function() { location.reload(); }, 2000);
-					return resolve();
-				}
-				// failed, or nothing to install. No state at all: the file
-				// could not be read (rpcd reloading), keep waiting
-				if (u.state && u.state != 'upgrading') {
-					renderUpgrade(node, u);
-					return resolve();
-				}
-				if (Date.now() > deadline) {
-					renderUpgrade(node, u, _('Still not finished after 5 minutes. Reload the page later, or check the system log (logread -e kmvpn-upgrade).'));
-					return resolve();
-				}
-				renderUpgrade(node, u, _('Updating… the VPN disconnects for a few seconds. This page reloads when done.'), true);
-				window.setTimeout(poll, 2000);
+			read().then(function(st) {
+				var outcome = decide(st);
+				if (outcome == 'wait' && Date.now() > deadline)
+					outcome = 'timeout';
+				show(outcome, st);
+				if (outcome == 'wait')
+					window.setTimeout(poll, 2000);
+				else
+					resolve();
 			}).catch(function() { window.setTimeout(poll, 2000); });
 		})();
+	});
+}
+
+function upgradeOutcome(u) {
+	// installed: the check before the install found a newer version
+	// (a "done" without it is the last record, put back because
+	// there was nothing to install). No state at all: the file
+	// could not be read (rpcd reloading), keep waiting
+	if (u.state == 'done' && u.newer)
+		return 'reload';
+	return u.state && u.state != 'upgrading' ? 'finish' : 'wait';
+}
+
+function waitUpgrade(node) {
+	return pollState(readUpgrade, upgradeOutcome, function(outcome, u) {
+		renderUpgrade(node, u, {
+			reload: _('Done, reloading…'),
+			timeout: _('Still not finished after 5 minutes. Reload the page later, or check the system log (logread -e kmvpn-upgrade).'),
+			wait: _('Updating… the VPN disconnects for a few seconds. This page reloads when done.')
+		}[outcome], outcome == 'reload' || outcome == 'wait');
+		if (outcome == 'reload')
+			window.setTimeout(function() { location.reload(); }, 2000);
 	});
 }
 
@@ -581,9 +607,7 @@ function downloadSettings(includeSecrets, note) {
 	var args = [ 'settings', 'export' ];
 	if (includeSecrets)
 		args.push('-secrets');
-	return fs.exec('/usr/bin/kmvpn', args).then(function(res) {
-		if (res.code)
-			throw new Error(((res.stderr || '') + (res.stdout || '')).trim() || ('exit ' + res.code));
+	return execChecked('/usr/bin/kmvpn', args).then(function(res) {
 		var blob = new Blob([ res.stdout ], { type: 'application/json' }),
 		    a = E('a', { 'href': URL.createObjectURL(blob),
 		                 'download': 'kmvpn-settings.json' });
@@ -601,8 +625,8 @@ function downloadSettings(includeSecrets, note) {
 
 function confirmExportSecrets(note) {
 	ui.showModal(_('Export settings with secrets?'), [
-		E('p', {}, E('strong', {}, _('The file will contain your account password/token and the update source token. Anyone who gets it can use your account, like a key.'))),
-		E('p', {}, _('Only export with secrets if you will store the file somewhere safe.')),
+		E('p', { 'style': para }, E('strong', {}, _('The file will contain your account password/token and the update source token. Anyone who gets it can use your account, like a key.'))),
+		E('p', { 'style': para }, _('Only export with secrets if you will store the file somewhere safe.')),
 		E('div', { 'class': 'right' }, [
 			E('button', { 'class': 'cbi-button cbi-button-neutral', 'click': ui.hideModal }, _('Cancel')),
 			' ',
@@ -622,16 +646,12 @@ function importSettings(file, note) {
 	note(_('Importing…'));
 	// prepare-import makes a root-owned 0700 upload directory, so a
 	// pre-planted symlink at the upload path cannot redirect the file
-	return fs.exec('/usr/bin/kmvpn', [ 'settings', 'prepare-import' ]).then(function(res) {
-		if (res.code)
-			throw new Error(((res.stderr || '') + (res.stdout || '')).trim() || ('exit ' + res.code));
+	return execChecked('/usr/bin/kmvpn', [ 'settings', 'prepare-import' ]).then(function() {
 		return uploadBlob(SETTINGS_IMPORT, file);
 	}).then(function() {
-		return fs.exec('/usr/bin/kmvpn',
+		return execChecked('/usr/bin/kmvpn',
 			[ 'settings', 'import', '-file', SETTINGS_IMPORT, '-delete-input' ]);
 	}).then(function(res) {
-		if (res.code)
-			throw new Error(((res.stderr || '') + (res.stdout || '')).trim() || ('exit ' + res.code));
 		var r = {};
 		try { r = JSON.parse(res.stdout); } catch (e) {}
 		note(r.changed && r.changed.length
@@ -645,8 +665,8 @@ function importSettings(file, note) {
 
 function confirmImport(file, note) {
 	ui.showModal(_('Import settings?'), [
-		E('p', {}, [ _('Import %s (%s)?').format(file.name, fmtBytes(file.size)) ]),
-		E('p', {}, _('The settings in the file replace the current ones (fields the file does not contain, and secrets it does not carry, stay as they are; changing the update source URL without a token clears the saved update token). The current settings are backed up on the router first, and the VPN service is restarted to match the imported on/off state. Save or discard any unsaved changes on this page first: importing reloads the page and unsaved changes are lost.')),
+		E('p', { 'style': para }, [ _('Import %s (%s)?').format(file.name, fmtBytes(file.size)) ]),
+		E('p', { 'style': para }, _('The settings in the file replace the current ones (fields the file does not contain, and secrets it does not carry, stay as they are; changing the update source URL without a token clears the saved update token). The current settings are backed up on the router first, and the VPN service is restarted to match the imported on/off state. Save or discard any unsaved changes on this page first: importing reloads the page and unsaved changes are lost.')),
 		E('div', { 'class': 'right' }, [
 			E('button', { 'class': 'cbi-button cbi-button-neutral', 'click': ui.hideModal }, _('Cancel')),
 			' ',
@@ -660,7 +680,7 @@ function confirmImport(file, note) {
 
 function renderBackup(node) {
 	var state = { secrets: false, file: null },
-	    noteNode = E('p', {});
+	    noteNode = E('p', { 'style': para });
 	var note = function(msg, isError) {
 		dom.content(noteNode, E('span',
 			{ 'style': isError ? 'color:red' : '' }, [ msg ]));
@@ -676,7 +696,7 @@ function renderBackup(node) {
 			else
 				downloadSettings(false, note);
 		} }, _('Export settings'));
-	var fileInput = E('input', { 'type': 'file', 'id': 'kmvpn-import-file',
+	var fileInput = E('input', { 'type': 'file', 'id': 'kmvpn-import-file', 'style': 'max-width:100%',
 		'accept': '.json,application/json',
 		'change': function(ev) {
 			state.file = ev.target.files[0] || null;
@@ -690,7 +710,7 @@ function renderBackup(node) {
 				confirmImport(state.file, note);
 		} }, _('Import settings'));
 	dom.content(node, [
-		E('p', {}, _('Export the KM VPN settings (account, line, mode, protections, on/off and update settings) to a file, or import them from one — for example when moving to another router. The same file format is used by the computer-side installer.')),
+		E('p', { 'style': para }, _('Export the KM VPN settings (account, line, mode, protections, on/off and update settings) to a file, or import them from one — for example when moving to another router. The same file format is used by the computer-side installer.')),
 		E('div', { 'style': 'display:flex;flex-wrap:wrap;align-items:center;gap:.5em' }, [
 			exportBtn,
 			E('label', { 'for': 'kmvpn-export-secrets' }, [ secretsBox, ' ',
@@ -718,14 +738,6 @@ var SETUP = '/usr/libexec/kmvpn-setup',
 function readSetupInfo() {
 	return L.resolveDefault(fs.exec(SETUP, [ 'info' ]), null).then(function(res) {
 		try { return JSON.parse(res.stdout); } catch (e) { return null; }
-	});
-}
-
-function execOK(args) {
-	return fs.exec(SETUP, args).then(function(res) {
-		if (res.code)
-			throw new Error(((res.stderr || '') + (res.stdout || '')).trim() || ('exit ' + res.code));
-		return res;
 	});
 }
 
@@ -814,21 +826,16 @@ function renderSetup(node, info, note, busy) {
 
 	var rows = [
 		[ _('Router CPU'), [ info.arch ? '%s (%s, %s)'.format(info.arch, info.distrib_arch || '-', info.pm) : E('span', { 'style': 'color:red' }, [ _('Not supported: %s').format(info.distrib_arch || '-') ]) ] ],
-		[ _('Token'), E([], [ tokenInput, E('div', { 'class': 'cbi-value-description' }, _('Leave empty to use the saved token, or the built-in one for the default source. Fill in to use your own token; it is saved on the router for later updates.')) ]) ],
-		[ _('URL'), E([], [ urlInput, E('div', { 'class': 'cbi-value-description' }, _('Empty = the default private source (GitHub p84183/km-openwrt-feed).')) ]) ]
+		[ _('Token'), E([], [ tokenInput, E('div', { 'class': 'cbi-value-description', 'style': 'line-height:1.5;margin-top:.3em' }, _('Leave empty to use the saved token, or the built-in one for the default source. Fill in to use your own token; it is saved on the router for later updates.')) ]) ],
+		[ _('URL'), E([], [ urlInput, E('div', { 'class': 'cbi-value-description', 'style': 'line-height:1.5;margin-top:.3em' }, _('Empty = the default private source (GitHub p84183/km-openwrt-feed).')) ]) ]
 	];
 
 	dom.content(node, [
-		E('p', {}, _('KM VPN itself is not installed yet. This page downloads the version for this router and installs it; the VPN can be set up after that. Downloading uses this computer\'s internet connection.')),
-		E('p', {}, _('On a new install, automatic updates are on by default: every day at 04:00 (the router\'s time zone) a new version is installed if there is one. The VPN disconnects for a few seconds while updating; with the kill switch on, LAN devices have no internet during that time instead of bypassing the VPN. You can change or turn this off afterwards in the KM VPN updates tab.')),
-		E('table', { 'class': 'table' }, rows.map(function(r) {
-			return E('tr', { 'class': 'tr' }, [
-				E('td', { 'class': 'td left', 'width': '33%' }, r[0]),
-				E('td', { 'class': 'td left' }, r[1])
-			]);
-		})),
+		E('p', { 'style': para }, _('KM VPN itself is not installed yet. This page downloads the version for this router and installs it; the VPN can be set up after that. Downloading uses this computer\'s internet connection.')),
+		E('p', { 'style': para }, _('On a new install, automatic updates are on by default: every day at 04:00 (the router\'s time zone) a new version is installed if there is one. The VPN disconnects for a few seconds while updating; with the kill switch on, LAN devices have no internet during that time instead of bypassing the VPN. You can change or turn this off afterwards in the KM VPN updates tab.')),
+		infoTable(rows, '33%'),
 		E('div', { 'class': 'right' }, [ btn ]),
-		note ? E('p', {}, E('em', {}, [ note ])) : ''
+		note ? E('p', { 'style': para }, E('em', {}, [ note ])) : ''
 	]);
 }
 
@@ -847,13 +854,32 @@ function noAutofill(node) {
 	return node;
 }
 
-function runSetup(node, info, token, url) {
-	// spelling the default source out (or a trailing slash) is the
-	// same choice as leaving it empty: built-in/saved token included
+// Spelling the default source out (or a trailing slash) is the same
+// choice as leaving it empty: built-in/saved token included
+function normalizeFeedUrl(url) {
 	if (/^https:\/\//.test(url))
 		url = url.replace(/\/+$/, '');
-	if (url == FEED_DEFAULT)
-		url = '';
+	return url == FEED_DEFAULT ? '' : url;
+}
+
+// Which token an install uses, and what to save for later updates:
+// a typed token is saved; left empty, a saved token for the same URL
+// is used as-is, and with none saved the built-in one serves the
+// default source (never written to the config or shown). Changing
+// the URL drops the saved token instead of sending it to the new
+// source. write is applied only after the download succeeds, so a
+// failed attempt leaves the saved source untouched.
+function tokenDecision(token, url, savedUrl, savedToken) {
+	if (token)
+		return { token: token, write: { url: url, token: token }, builtin: false };
+	if (url == savedUrl && savedToken)
+		return { token: savedToken, write: null, builtin: false };
+	return { token: '', builtin: !url,
+	         write: url != savedUrl ? { url: url, token: '' } : null };
+}
+
+function runSetup(node, info, token, url) {
+	url = normalizeFeedUrl(url);
 	var base = url || FEED_DEFAULT,
 	    dir = (info.pm == 'apk' ? 'apk/' : 'ipk/') + info.arch;
 	var say = function(msg) { renderSetup(node, info, msg, true); };
@@ -869,37 +895,17 @@ function runSetup(node, info, token, url) {
 	}
 
 	say(_('Preparing…'));
-	return execOK([ 'prepare' ]).then(function() {
+	return execChecked(SETUP, [ 'prepare' ]).then(function() {
 		return uci.load('kmvpn_feed').catch(function() {
 			throw new Error(_('Cannot read the saved update source settings.'));
 		});
 	}).then(function() {
-		var savedUrl = uci.get('kmvpn_feed', 'feed', 'url') || '',
-		    savedToken = uci.get('kmvpn_feed', 'feed', 'token') || '';
-		// A token typed here is saved for later updates. Left empty, an
-		// already saved token is used as-is; with no saved token the
-		// built-in one is used for the default source, and never
-		// written to the config or shown. Changing the URL drops the
-		// saved token instead of sending it to the new source. Config
-		// changes are only applied after the download succeeds, so a
-		// failed attempt (wrong URL, bad token) leaves the saved
-		// source untouched.
-		if (token) {
-			pendingWrite = { url: url, token: token };
-			return null;
-		}
-		if (url == savedUrl && savedToken) {
-			token = savedToken;
-			return null;
-		}
-		if (url != savedUrl) {
-			// source changed: clear the saved token so later updates
-			// match this choice
-			pendingWrite = { url: url, token: '' };
-		}
-		return null;
-	}).then(function() {
-		if (!token && !url)
+		var d = tokenDecision(token, url,
+			uci.get('kmvpn_feed', 'feed', 'url') || '',
+			uci.get('kmvpn_feed', 'feed', 'token') || '');
+		token = d.token;
+		pendingWrite = d.write;
+		if (d.builtin)
 			return fs.exec(SETUP, [ 'token' ]).then(function(res) {
 				token = (res.stdout || '').trim();
 				if (!token)
@@ -940,7 +946,7 @@ function runSetup(node, info, token, url) {
 			new Blob([ JSON.stringify(pendingWrite) ], { type: 'application/json' }));
 	}).then(function() {
 		say(_('Installing…'));
-		return execOK([ 'start' ]);
+		return execChecked(SETUP, [ 'start' ]);
 	}).then(function() {
 		return waitSetup(node, info);
 	}).catch(function(e) {
@@ -948,31 +954,22 @@ function runSetup(node, info, token, url) {
 	});
 }
 
-// polls the state file until the background install ends; installing
-// luci-app-kmvpn reloads rpcd (it re-execs, keeping the session), so a
-// read may fail briefly around that; keep polling through it
+function setupOutcome(st) {
+	if (st.state == 'done')
+		return 'reload';
+	return st.state == 'failed' ? 'finish' : 'wait';
+}
+
 function waitSetup(node, info) {
-	var deadline = Date.now() + 5 * 60 * 1000;
-	return new Promise(function(resolve) {
-		(function poll() {
-			readJSON(SETUP_STATE).then(function(st) {
-				if (st.state == 'done') {
-					renderSetup(node, info, _('Installed, reloading…'), true);
-					window.setTimeout(function() { location.reload(); }, 2000);
-					return resolve();
-				}
-				if (st.state == 'failed') {
-					renderSetup(node, info, st.message || _('Installation failed'));
-					return resolve();
-				}
-				if (Date.now() > deadline) {
-					renderSetup(node, info, _('Still not finished after 5 minutes. Reload the page later, or check the system log (logread -e kmvpn-setup).'));
-					return resolve();
-				}
-				renderSetup(node, info, _('Installing… this takes up to a minute.'), true);
-				window.setTimeout(poll, 2000);
-			}).catch(function() { window.setTimeout(poll, 2000); });
-		})();
+	return pollState(function() { return readJSON(SETUP_STATE); }, setupOutcome, function(outcome, st) {
+		renderSetup(node, info, {
+			reload: _('Installed, reloading…'),
+			finish: st.message || _('Installation failed'),
+			timeout: _('Still not finished after 5 minutes. Reload the page later, or check the system log (logread -e kmvpn-setup).'),
+			wait: _('Installing… this takes up to a minute.')
+		}[outcome], outcome == 'reload' || outcome == 'wait');
+		if (outcome == 'reload')
+			window.setTimeout(function() { location.reload(); }, 2000);
 	});
 }
 
@@ -1163,7 +1160,7 @@ return view.extend({
 
 		lineOpt.onreload = function() {
 			return refresh().catch(function(e) {
-				ui.addNotification(null, E('p', _('Loading lines failed: %s').format(e.message || e)), 'danger');
+				ui.addNotification(null, E('p', { 'style': para }, _('Loading lines failed: %s').format(e.message || e)), 'danger');
 			});
 		};
 
@@ -1187,14 +1184,14 @@ return view.extend({
 				if (r.code != 0)
 					throw new Error((r.stderr || r.stdout || '').trim());
 				return readCnip().then(function(c) {
-					ui.addNotification(null, E('p', c && c.changed
+					ui.addNotification(null, E('p', { 'style': para }, c && c.changed
 						? _('Mainland China IP list updated: %s').format(cnipText(c))
 						: _('Mainland China IP list unchanged: %s').format(cnipText(c))), 'info');
 					var el = document.querySelector('[data-name="cn_update"] .cbi-value-description');
 					if (el) el.innerHTML = cnipDesc(c);
 				});
 			}).catch(function(e) {
-				ui.addNotification(null, E('p', _('Updating the mainland China IP list failed: %s').format(e.message || e)), 'danger');
+				ui.addNotification(null, E('p', { 'style': para }, _('Updating the mainland China IP list failed: %s').format(e.message || e)), 'danger');
 			});
 		};
 
