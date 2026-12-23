@@ -651,7 +651,7 @@ function renderSetup(node, info, note, busy) {
 
 	dom.content(node, [
 		E('p', {}, _('KM VPN itself is not installed yet. This page downloads the version for this router and installs it; the VPN can be set up after that. Downloading uses this computer\'s internet connection.')),
-		E('p', {}, _('On a new install, automatic updates are on by default: every day at 04:00 (the router\'s time zone) a new version is installed if there is one. The VPN disconnects for a few seconds while updating; with the kill switch on, LAN devices have no internet during that time instead of bypassing the VPN. You can change or turn this off afterwards in the Updates tab.')),
+		E('p', {}, _('On a new install, automatic updates are on by default: every day at 04:00 (the router\'s time zone) a new version is installed if there is one. The VPN disconnects for a few seconds while updating; with the kill switch on, LAN devices have no internet during that time instead of bypassing the VPN. You can change or turn this off afterwards in the KM VPN updates tab.')),
 		E('table', { 'class': 'table' }, rows.map(function(r) {
 			return E('tr', { 'class': 'tr' }, [
 				E('td', { 'class': 'td left', 'width': '33%' }, r[0]),

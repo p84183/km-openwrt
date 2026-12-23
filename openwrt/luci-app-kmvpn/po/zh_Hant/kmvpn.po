@@ -581,7 +581,7 @@ msgid "KM VPN itself is not installed yet. This page downloads the version for t
 msgstr "還沒安裝 KM VPN 主程式。這個頁面會下載適合這台路由器的版本並安裝，裝好後才能設定 VPN。下載用的是這台電腦的網路。"
 
 #: htdocs/luci-static/resources/view/kmvpn/settings.js
-msgid "On a new install, automatic updates are on by default: every day at 04:00 (the router's time zone) a new version is installed if there is one. The VPN disconnects for a few seconds while updating; with the kill switch on, LAN devices have no internet during that time instead of bypassing the VPN. You can change or turn this off afterwards in the Updates tab."
+msgid "On a new install, automatic updates are on by default: every day at 04:00 (the router's time zone) a new version is installed if there is one. The VPN disconnects for a few seconds while updating; with the kill switch on, LAN devices have no internet during that time instead of bypassing the VPN. You can change or turn this off afterwards in the KM VPN updates tab."
 msgstr "新安裝時自動更新預設開啟：每天 04:00（路由器的時區）檢查，有新版就安裝。更新時 VPN 會中斷幾秒；開啟 kill switch 時，這段時間區網裝置會暫時無法上網，不會繞過 VPN。裝好後可以在「更新」tab 改時間或關閉。"
 
 #: htdocs/luci-static/resources/view/kmvpn/settings.js
