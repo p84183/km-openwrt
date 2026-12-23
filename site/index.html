@@ -154,7 +154,7 @@ footer{margin-top:48px;color:var(--muted);font-size:0.9rem;border-top:1px solid 
     <p><strong>含秘密的設定檔等同鑰匙。</strong><code>kmvpn-installer.json</code> 裡有 KM
     帳號密碼、feed token，可能還有路由器 root 密碼。不要外流、不要進版控；
     macOS／Linux 上 <code>chmod 600</code>；寫了 root 密碼的話，裝完就刪掉那個檔案。
-    儲存設定檔時也可以選擇不含秘密；CLI 照樣能讀，root 密碼執行時輸入。</p>
+    表單儲存設定檔時一律包含秘密。</p>
   </div>
   <h3>SSH host key 指紋</h3>
   <p>第一次連線時，安裝器把路由器的 host key 指紋記在

@@ -104,7 +104,7 @@
         <label for="mode">模式</label>
         <select id="mode" name="mode">
           <option value="global" selected>全域（全部流量走 VPN）</option>
-          <option value="smart">智能（只有大陸 IP 走 VPN）</option>
+          <option value="smart">智能（只有大陸 IP 走 VPN，只有大陸線路生效）</option>
         </select>
       </div>
     </div>
@@ -116,13 +116,6 @@
       <label class="check"><input type="checkbox" name="ntp_direct" checked> NTP 直連（校時不走 VPN）</label>
     </fieldset>
     <label class="check"><input type="checkbox" name="enabled"> 安裝後開啟 VPN</label>
-    <fieldset>
-      <legend>儲存設定檔</legend>
-      <label class="check"><input type="checkbox" id="save_secrets" checked>
-        <span>儲存時包含秘密（root 密碼、帳號密碼、feed token）<br>
-        <span class="warn">含秘密的檔案等同鑰匙：拿到的人能登入帳號與路由器。檔案權限 0600，不要外流。</span></span></label>
-      <div class="hint">「儲存設定檔」寫到 <span id="config_path">./kmvpn-installer.json</span>，下次開啟自動預填；不含秘密的檔案 CLI 照樣能讀，root 密碼執行時輸入。</div>
-    </fieldset>
     <div class="buttons">
       <button type="submit" class="primary" id="install_btn">安裝</button>
       <button type="button" id="save_btn">儲存設定檔</button>
@@ -197,7 +190,6 @@ async function prefill() {
   try {
     const p = await (await fetch("prefill")).json();
     configExists = !!p.config_exists;
-    if (p.config_path) $("config_path").textContent = p.config_path.includes("/") ? p.config_path : "./" + p.config_path;
     if (p.load_error) $("loaderror").textContent =
       "既有設定檔讀取失敗：" + p.load_error + "。可以直接重新填寫，儲存時會覆蓋它。";
     if (p.router === undefined) return;
@@ -257,19 +249,17 @@ $("form").addEventListener("submit", async ev => {
 
 $("save_btn").addEventListener("click", async () => {
   show("error", ""); show("notice", "");
-  const secrets = $("save_secrets").checked ? "1" : "0";
-  if (secrets === "1" && !confirm("儲存的檔案將包含 root 密碼、帳號密碼與 feed token，等同鑰匙。確定要含秘密儲存嗎？")) return;
   const overwrite = configExists &&
     confirm("設定檔已存在，覆蓋後舊內容會遺失（表單以外的設定不會保留）。確定覆蓋嗎？");
   if (configExists && !overwrite) return;
   try {
     let r;
     try {
-      r = await post("save", formData(overwrite ? {secrets, overwrite: "1"} : {secrets}));
+      r = await post("save", formData(overwrite ? {overwrite: "1"} : {}));
     } catch (e) {
       if (!e.body || !e.body.exists) throw e;
       if (!confirm("設定檔已存在，覆蓋後舊內容會遺失（表單以外的設定不會保留）。確定覆蓋嗎？")) return;
-      r = await post("save", formData({secrets, overwrite: "1"}));
+      r = await post("save", formData({overwrite: "1"}));
     }
     configExists = true;
     // The server now holds this submit as the saved config, so the
@@ -278,7 +268,7 @@ $("save_btn").addEventListener("click", async () => {
     savedRouter = $("router").value.trim();
     savedPort = $("ssh_port").value.trim() === "" ? "22" : String(parseInt($("ssh_port").value, 10));
     rootHint();
-    show("notice", "已儲存到 " + r.path + (r.secrets ? "（含秘密，權限 0600）" : "（不含秘密）"));
+    show("notice", "已儲存到 " + r.path);
   } catch (e) { show("error", e.message); }
 });
 

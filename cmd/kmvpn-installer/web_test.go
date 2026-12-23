@@ -156,18 +156,18 @@ func TestFormConfigSecretReuse(t *testing.T) {
 	}
 }
 
-func TestConfigBytesSecrets(t *testing.T) {
+func TestConfigBytes(t *testing.T) {
 	c, err := formConfig(formValues(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	with, err := configBytes(c, true)
+	with, err := configBytes(c)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, secret := range []string{"rootpw", "acctpw", "feedtok"} {
 		if !strings.Contains(string(with), secret) {
-			t.Errorf("with-secrets file missing %s", secret)
+			t.Errorf("saved file missing %s", secret)
 		}
 	}
 	// The saved file is a CLI config: loadConfig accepts it.
@@ -178,18 +178,6 @@ func TestConfigBytesSecrets(t *testing.T) {
 	}
 	if loaded.FeedToken != "feedtok" || loaded.RootPassword != "rootpw" {
 		t.Fatalf("loaded: %+v", loaded)
-	}
-	without, err := configBytes(c, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, secret := range []string{"rootpw", "acctpw", "feedtok"} {
-		if strings.Contains(string(without), secret) {
-			t.Errorf("without-secrets file contains %s", secret)
-		}
-	}
-	if !strings.Contains(string(without), `"secrets_included": false`) {
-		t.Errorf("without-secrets file: %s", without)
 	}
 }
 
@@ -202,7 +190,7 @@ func TestSaveConfigPerms(t *testing.T) {
 	if err := os.WriteFile(path, []byte("old"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := saveConfig(path, c, true); err != nil {
+	if err := saveConfig(path, c); err != nil {
 		t.Fatal(err)
 	}
 	if runtime.GOOS != "windows" {
@@ -354,7 +342,7 @@ func TestWebPrefillSaveOverwriteAndCorrupt(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.FeedURL = "https://example.com/feed"
-	if err := saveConfig(path, c, true); err != nil {
+	if err := saveConfig(path, c); err != nil {
 		t.Fatal(err)
 	}
 	w, srv := newTestWeb(t, path)
@@ -400,7 +388,6 @@ func TestWebPrefillSaveOverwriteAndCorrupt(t *testing.T) {
 
 	// Saving over the existing file needs explicit overwrite.
 	v := formValues()
-	v.Set("secrets", "1")
 	if code, body := postForm(t, base+"save", v); code != http.StatusConflict || body["exists"] != true {
 		t.Fatalf("save without overwrite: %d %v", code, body)
 	}
@@ -429,7 +416,6 @@ func TestWebPrefillSaveOverwriteAndCorrupt(t *testing.T) {
 		t.Fatalf("corrupt prefill: %v", pre)
 	}
 	v2 := formValues()
-	v2.Set("secrets", "0")
 	v2.Set("overwrite", "1")
 	if code, _ := postForm(t, base2+"save", v2); code != http.StatusOK {
 		t.Fatalf("overwrite corrupt: %d", code)
@@ -438,17 +424,16 @@ func TestWebPrefillSaveOverwriteAndCorrupt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(b), "rootpw") {
-		t.Fatal("no-secrets save kept the root password")
+	for _, secret := range []string{"rootpw", "acctpw", "feedtok"} {
+		if !strings.Contains(string(b), secret) {
+			t.Fatalf("saved file missing %s", secret)
+		}
 	}
 
-	// That no-secrets file (no feed_url either) must reopen in the
-	// form: non-secret fields prefill, no secret is saved, and it is
-	// not reported as corrupt. The CLI accepts it too now that the
-	// feed token is optional: the root password is prompted for
-	// and the account password stays whatever the router has.
+	// That saved file must reopen in the form: fields prefill, the
+	// root password included, and it is not reported as corrupt.
 	if _, err := loadConfig(path); err != nil {
-		t.Fatalf("CLI loadConfig refused a no-secrets file: %v", err)
+		t.Fatalf("CLI loadConfig refused the saved file: %v", err)
 	}
 	w3, srv3 := newTestWeb(t, path)
 	resp, err = http.Get(srv3.URL + "/" + w3.token + "/prefill")
@@ -463,17 +448,16 @@ func TestWebPrefillSaveOverwriteAndCorrupt(t *testing.T) {
 	}
 	if pre["load_error"] != "" || pre["router"] != "192.168.1.1" || pre["account"] != "12345" ||
 		pre["mode"] != "smart" || pre["line_id"] != float64(7) ||
-		pre["root_password"] != "" || pre["has_password"] != false || pre["has_feed_token"] != false {
-		t.Fatalf("no-secrets reopen prefill: %v", pre)
+		pre["root_password"] != "rootpw" || pre["has_password"] != true || pre["has_feed_token"] != true {
+		t.Fatalf("reopen prefill: %v", pre)
 	}
 }
 
-// Saving without secrets keeps this submit's secrets in memory
-// (only the file omits them): a later blank account/feed field
-// reuses the secrets just typed, not older saved ones or nothing.
-// Covers both the first-ever save and changing secrets over an
-// old save.
-func TestWebSaveWithoutSecretsKeepsMemorySecrets(t *testing.T) {
+// Saving keeps this submit's secrets in memory: a later blank
+// account/feed field reuses the secrets just typed, not older
+// saved ones or nothing. Covers both the first-ever save and
+// changing secrets over an old save.
+func TestWebSaveKeepsMemorySecrets(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "kmvpn-installer.json")
 	w, srv := newTestWeb(t, path)
 	base := srv.URL + "/" + w.token + "/"
@@ -485,29 +469,27 @@ func TestWebSaveWithoutSecretsKeepsMemorySecrets(t *testing.T) {
 		v.Set("root_password", secrets[0])
 		v.Set("password", secrets[1])
 		v.Set("feed_token", secrets[2])
-		v.Set("secrets", "0")
 		v.Set("overwrite", "1")
 		if code, body := postForm(t, base+"save", v); code != http.StatusOK {
-			t.Fatalf("save without secrets %v: %d %v", secrets, code, body)
+			t.Fatalf("save %v: %d %v", secrets, code, body)
 		}
 		b, err := os.ReadFile(path)
 		if err != nil {
 			t.Fatal(err)
 		}
 		for _, s := range secrets {
-			if strings.Contains(string(b), s) {
-				t.Fatalf("no-secrets file contains %s", s)
+			if !strings.Contains(string(b), s) {
+				t.Fatalf("saved file missing %s", s)
 			}
 		}
 		// Blank account/feed fields now reuse the ones just
 		// submitted (the root password is submitted as prefilled):
-		// saving with secrets writes exactly those back.
+		// saving again writes exactly those back.
 		blank := formValues()
 		blank.Set("root_password", secrets[0])
 		blank.Set("root_password_prefilled", "1")
 		blank.Set("password", "")
 		blank.Set("feed_token", "")
-		blank.Set("secrets", "1")
 		blank.Set("overwrite", "1")
 		if code, body := postForm(t, base+"save", blank); code != http.StatusOK {
 			t.Fatalf("blank reuse save %v: %d %v", secrets, code, body)

@@ -271,7 +271,6 @@ func (w *webServer) prefill() map[string]any {
 	defer w.mu.Unlock()
 	_, statErr := os.Stat(w.configPath)
 	out := map[string]any{
-		"config_path":   w.configPath,
 		"config_exists": statErr == nil,
 		"load_error":    w.loadErr,
 	}
@@ -420,35 +419,10 @@ func formConfig(v url.Values, saved *config) (*config, error) {
 	return c, nil
 }
 
-// configBytes renders the config file. Without secrets the secret
-// fields are omitted and secrets_included is false, per
-// docs/SETTINGS.md; the CLI can still use such a file (the root
-// password is prompted for, the account password is the router's).
-func configBytes(c *config, includeSecrets bool) ([]byte, error) {
+// configBytes renders the config file, secrets included.
+func configBytes(c *config) ([]byte, error) {
 	out := *c
 	out.FeedToken = "" // carried by settings.update.token
-	if !includeSecrets {
-		out.RootPassword = ""
-		var doc map[string]any
-		if err := json.Unmarshal(c.Settings, &doc); err != nil {
-			return nil, err
-		}
-		doc["secrets_included"] = false
-		if settings, ok := doc["settings"].(map[string]any); ok {
-			if vpn, ok := settings["vpn"].(map[string]any); ok {
-				delete(vpn, "password")
-				delete(vpn, "token")
-			}
-			if update, ok := settings["update"].(map[string]any); ok {
-				delete(update, "token")
-			}
-		}
-		raw, err := json.Marshal(doc)
-		if err != nil {
-			return nil, err
-		}
-		out.Settings = raw
-	}
 	b, err := json.MarshalIndent(&out, "", "  ")
 	if err != nil {
 		return nil, err
@@ -459,8 +433,8 @@ func configBytes(c *config, includeSecrets bool) ([]byte, error) {
 // saveConfig writes the config file 0600 (best effort on Windows)
 // via a temp file in the same directory, so a crash cannot leave a
 // half-written file with secrets in it.
-func saveConfig(path string, c *config, includeSecrets bool) error {
-	b, err := configBytes(c, includeSecrets)
+func saveConfig(path string, c *config) error {
+	b, err := configBytes(c)
 	if err != nil {
 		return err
 	}
@@ -634,19 +608,17 @@ func (w *webServer) handleSave(rw http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	includeSecrets := r.Form.Get("secrets") == "1"
-	if err := saveConfig(w.configPath, c, includeSecrets); err != nil {
+	if err := saveConfig(w.configPath, c); err != nil {
 		writeErr(rw, http.StatusInternalServerError, fmt.Errorf("寫入 %s 失敗: %w", w.configPath, err))
 		return
 	}
 	w.mu.Lock()
-	// Either way the in-memory config is what was just submitted,
-	// so a later blank secret field reuses this save's secrets;
-	// configBytes alone decides what the file carries.
+	// The in-memory config is what was just submitted, so a later
+	// blank secret field reuses this save's secrets.
 	w.saved = c
 	w.loadErr = ""
 	w.mu.Unlock()
-	writeJSON(rw, http.StatusOK, map[string]any{"ok": true, "path": w.configPath, "secrets": includeSecrets})
+	writeJSON(rw, http.StatusOK, map[string]any{"ok": true, "path": w.configPath})
 }
 
 func (w *webServer) handleClose(rw http.ResponseWriter) {

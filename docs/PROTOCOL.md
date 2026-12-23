@@ -75,5 +75,5 @@ LOGIN 的 result：1 成功、2 帳號/token 錯、3 IP 連線數上限、4 無�
 ## 4. 路由模式
 
 - 全域：Android 用 `addRoute("0.0.0.0", 0)`；路由器用 `0.0.0.0/1` + `128.0.0.0/1` 指向 kmvpn0，伺服器 IP 另外加 /32 走 WAN。
-- 智能（`SpeedUpMode.SMART`）：只把中國大陸 IP 段（`res/raw/cn_ip.txt`）加進 VPN 路由，只用在中國線路（見 DECISIONS D4）。
+- 智能（`SpeedUpMode.SMART`）：只把中國大陸 IP 段（`res/raw/cn_ip.txt`）加進 VPN 路由，只用在大陸線路（見 DECISIONS D4）。
   DNS 比照 App 的 `DnsInterruptManager`：回應不是大陸 IP 時改用境外 DNS（8.8.8.8）的答案。
