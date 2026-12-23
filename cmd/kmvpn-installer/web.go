@@ -642,7 +642,9 @@ func (w *webServer) handleClose(rw http.ResponseWriter) {
 	}
 	writeJSON(rw, http.StatusOK, map[string]bool{"ok": true})
 	if w.srv != nil {
-		go func() { _ = w.srv.Close() }()
+		// Shutdown, not Close: it waits for this handler to flush
+		// the response instead of cutting the connection under it.
+		go func() { _ = w.srv.Shutdown(context.Background()) }()
 	}
 }
 
