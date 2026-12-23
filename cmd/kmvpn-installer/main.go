@@ -1,0 +1,698 @@
+// kmvpn-installer installs kmvpn on an OpenWrt router from a PC:
+// it downloads the packages from the private feed, uploads them over
+// SSH, installs them, then applies the settings with
+// "kmvpn settings import" on the router. See docs/INSTALLER.md.
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/p84183/km-openwrt/internal/feed"
+	"golang.org/x/crypto/ssh"
+	"golang.org/x/term"
+)
+
+var version = "dev"
+
+// config is the installer file: installer data outside, the shared
+// settings document (docs/SETTINGS.md) inside "settings", passed to
+// the router unchanged for "kmvpn settings import" to validate.
+type config struct {
+	Router       string          `json:"router"`
+	SSHPort      int             `json:"ssh_port,omitempty"`
+	RootPassword string          `json:"root_password,omitempty"`
+	FeedURL      string          `json:"feed_url,omitempty"`
+	FeedToken    string          `json:"feed_token,omitempty"`
+	Settings     json.RawMessage `json:"settings"`
+}
+
+func loadConfig(path string) (*config, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	if runtime.GOOS != "windows" {
+		if st, err := os.Stat(path); err == nil && st.Mode().Perm()&0o077 != 0 {
+			fmt.Fprintf(os.Stderr, "警告: %s 其他使用者可讀，裡面有秘密，建議 chmod 600\n", path)
+		}
+	}
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	var c config
+	if err := dec.Decode(&c); err != nil {
+		return nil, fmt.Errorf("設定檔格式錯誤: %w", err)
+	}
+	if dec.More() {
+		return nil, fmt.Errorf("設定檔格式錯誤: 多餘的內容")
+	}
+	if c.Router == "" || strings.ContainsAny(c.Router, " \t/") {
+		return nil, fmt.Errorf("router 要填路由器位址（例如 192.168.1.1）")
+	}
+	if c.SSHPort == 0 {
+		c.SSHPort = 22
+	}
+	if c.SSHPort < 1 || c.SSHPort > 65535 {
+		return nil, fmt.Errorf("ssh_port 不在 1-65535")
+	}
+	if c.FeedURL != "" {
+		u, err := url.Parse(c.FeedURL)
+		if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil ||
+			strings.ContainsAny(c.FeedURL, " \t\r\n'\"\\") {
+			return nil, fmt.Errorf("feed_url 必須是 https:// 網址（不含帳號密碼），token 不能明文送出")
+		}
+	}
+	if len(c.Settings) == 0 || len(c.Settings) > 64<<10 || !json.Valid(c.Settings) {
+		return nil, fmt.Errorf("settings 要是 docs/SETTINGS.md 的設定文件（上限 64 KiB）")
+	}
+	if c.FeedToken == "" {
+		// reuse the token the settings will store on the router
+		var s struct {
+			Settings struct {
+				Update struct {
+					Token string `json:"token"`
+				} `json:"update"`
+			} `json:"settings"`
+		}
+		_ = json.Unmarshal(c.Settings, &s)
+		c.FeedToken = s.Settings.Update.Token
+	}
+	if c.FeedToken == "" && c.FeedURL == "" {
+		return nil, fmt.Errorf("私有 feed 需要 feed_token（或在 settings.update.token 填）")
+	}
+	return &c, nil
+}
+
+// feedArch maps DISTRIB_ARCH to the feed directory label, the same
+// mapping as kmvpn-setup on the router.
+func feedArch(distrib string) (string, error) {
+	switch {
+	case strings.HasPrefix(distrib, "mipsel_"):
+		return "mipsel", nil
+	case strings.HasPrefix(distrib, "mips_"):
+		return "mips", nil
+	case strings.HasPrefix(distrib, "aarch64_"):
+		return "aarch64", nil
+	case distrib == "x86_64":
+		return "x86_64", nil
+	case strings.HasPrefix(distrib, "i386_"):
+		return "i386", nil
+	case strings.HasPrefix(distrib, "arm_cortex-a"):
+		return "armv7", nil
+	case strings.HasPrefix(distrib, "arm_arm926ej-s"), strings.HasPrefix(distrib, "arm_xscale"),
+		strings.HasPrefix(distrib, "arm_arm1176jzf-s"), strings.HasPrefix(distrib, "arm_mpcore"):
+		return "armv5", nil
+	}
+	return "", fmt.Errorf("不支援這台路由器的 CPU（%s）", distrib)
+}
+
+var verRe = regexp.MustCompile(`^([0-9]+)\.([0-9]+)\.([0-9]+)(?:-([0-9]+)(?:-g[0-9a-f]+)?|_p([0-9]+))?(?:-r[0-9]+|-dirty)?$`)
+
+// sameVersion compares build.sh versions the way kmvpn-upgrade does:
+// 0.3.8-5-gabc (feed), 0.3.8-5 (opkg) and 0.3.8_p5-r0 (apk) are equal.
+func versionKey(v string) (string, bool) {
+	m := verRe.FindStringSubmatch(strings.TrimSpace(v))
+	if m == nil {
+		return "", false
+	}
+	n := m[4] + m[5]
+	if n == "" {
+		n = "0"
+	}
+	parts := []string{m[1], m[2], m[3], n}
+	for i, p := range parts {
+		x, _ := strconv.Atoi(p)
+		parts[i] = fmt.Sprintf("%09d", x)
+	}
+	return strings.Join(parts, ""), true
+}
+
+func sameVersion(a, b string) bool {
+	ka, oka := versionKey(a)
+	kb, okb := versionKey(b)
+	return oka && okb && ka == kb
+}
+
+func newerVersion(a, b string) bool {
+	ka, oka := versionKey(a)
+	kb, okb := versionKey(b)
+	return oka && okb && ka > kb
+}
+
+// ---- host key pinning ------------------------------------------------------
+
+// hostKeys records first-seen SSH host key fingerprints, one
+// "host:port SHA256:..." per line. A later mismatch aborts: the
+// settings (with secrets) must not go to a different machine.
+type hostKeys struct{ path string }
+
+func (h *hostKeys) callback(addr string) ssh.HostKeyCallback {
+	return func(_ string, _ net.Addr, key ssh.PublicKey) error {
+		fp := ssh.FingerprintSHA256(key)
+		b, err := os.ReadFile(h.path)
+		if err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("讀取 %s 失敗，中止（不重新信任 host key）: %w", h.path, err)
+		}
+		if err == nil && runtime.GOOS != "windows" {
+			if st, err := os.Stat(h.path); err != nil {
+				return err
+			} else if st.Mode().Perm()&0o077 != 0 {
+				if err := os.Chmod(h.path, 0o600); err != nil {
+					return err
+				}
+			}
+		}
+		for _, line := range strings.Split(string(b), "\n") {
+			f := strings.Fields(line)
+			if len(f) == 0 {
+				continue
+			}
+			if len(f) != 2 || !strings.HasPrefix(f[1], "SHA256:") {
+				return fmt.Errorf("%s 內容損壞，中止（不重新信任 host key）；修好或刪掉該檔再重跑", h.path)
+			}
+			if f[0] == addr {
+				if f[1] != fp {
+					return fmt.Errorf("路由器 SSH host key 變了（記錄 %s，現在 %s），中止；確定換了路由器才刪掉 %s 裡那一行", f[1], fp, h.path)
+				}
+				return nil
+			}
+		}
+		fmt.Printf("第一次連線，記錄路由器 SSH host key 指紋 %s（%s）\n", fp, h.path)
+		if err := os.MkdirAll(filepath.Dir(h.path), 0o700); err != nil {
+			return err
+		}
+		f, err := os.OpenFile(h.path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		if err := f.Chmod(0o600); err != nil {
+			return err
+		}
+		_, err = fmt.Fprintf(f, "%s %s\n", addr, fp)
+		return err
+	}
+}
+
+// ---- remote ----------------------------------------------------------------
+
+type remote interface {
+	run(cmd string, stdin []byte) (string, error)
+	upload(path string, data []byte, mode os.FileMode) error
+}
+
+type sshRemote struct{ client *ssh.Client }
+
+func (r *sshRemote) run(cmd string, stdin []byte) (string, error) {
+	s, err := r.client.NewSession()
+	if err != nil {
+		return "", err
+	}
+	defer s.Close()
+	if stdin != nil {
+		s.Stdin = bytes.NewReader(stdin)
+	}
+	out, err := s.CombinedOutput(cmd)
+	if err != nil {
+		return string(out), fmt.Errorf("%s: %w", cmd, err)
+	}
+	return string(out), nil
+}
+
+// upload writes through the SSH channel (Dropbear has no sftp-server
+// by default); the file content never appears in a command line.
+func (r *sshRemote) upload(path string, data []byte, mode os.FileMode) error {
+	cmd := fmt.Sprintf("cat > %s && chmod %04o %s", path, mode.Perm(), path)
+	_, err := r.run(cmd, data)
+	return err
+}
+
+func dial(c *config, password, knownHosts string) (*sshRemote, error) {
+	addr := net.JoinHostPort(c.Router, strconv.Itoa(c.SSHPort))
+	cfg := &ssh.ClientConfig{
+		User: "root",
+		Auth: []ssh.AuthMethod{
+			ssh.Password(password),
+			ssh.KeyboardInteractive(func(_, _ string, questions []string, _ []bool) ([]string, error) {
+				answers := make([]string, len(questions))
+				for i := range answers {
+					answers[i] = password
+				}
+				return answers, nil
+			}),
+		},
+		HostKeyCallback: (&hostKeys{knownHosts}).callback(addr),
+		Timeout:         15 * time.Second,
+	}
+	client, err := ssh.Dial("tcp", addr, cfg)
+	if err != nil {
+		return nil, fmt.Errorf("SSH 連線 %s 失敗: %w", addr, err)
+	}
+	return &sshRemote{client}, nil
+}
+
+// detect reads what the install needs from the router in one go.
+type routerInfo struct {
+	distrib, arch, pm, current, uiCurrent   string
+	kmvpnEnabled, kmvpnRunning, feedEnabled, feedRunning bool
+}
+
+const detectScript = `
+. /etc/openwrt_release 2>/dev/null || { echo "not-openwrt"; exit 1; }
+echo "distrib=$DISTRIB_ARCH"
+if command -v apk >/dev/null 2>&1; then
+  echo "pm=apk"
+  echo "ui=$(apk list --installed luci-app-kmvpn 2>/dev/null | awk '$1 ~ /^luci-app-kmvpn-/ { sub(/^luci-app-kmvpn-/, "", $1); print $1; exit }')"
+else
+  echo "pm=opkg"
+  echo "ui=$(opkg status luci-app-kmvpn 2>/dev/null | awk '/^Status:.* installed/ { i=1 } /^Version:/ { v=$2 } END { if (i) print v }')"
+fi
+echo "current=$(/usr/bin/kmvpn version 2>/dev/null)"
+[ -x /etc/init.d/kmvpn ] && /etc/init.d/kmvpn enabled 2>/dev/null && echo "kmvpn_enabled=1"
+pid=$(cat /var/run/kmvpn/owner.pid 2>/dev/null)
+[ -n "$pid" ] && [ "$(cat /proc/$pid/comm 2>/dev/null)" = kmvpn ] && echo "kmvpn_running=1"
+[ -x /etc/init.d/kmvpn-feed ] && /etc/init.d/kmvpn-feed enabled 2>/dev/null && echo "feed_enabled=1"
+grep -qF '# kmvpn-upgrade auto' /etc/crontabs/root 2>/dev/null && echo "feed_running=1"
+true
+`
+
+func detect(r remote) (*routerInfo, error) {
+	out, err := r.run("sh -s", []byte(detectScript))
+	if err != nil {
+		return nil, fmt.Errorf("偵測路由器失敗（是 OpenWrt 嗎？）: %v\n%s", err, out)
+	}
+	info := &routerInfo{}
+	for _, line := range strings.Split(out, "\n") {
+		k, v, ok := strings.Cut(strings.TrimSpace(line), "=")
+		if !ok {
+			continue
+		}
+		switch k {
+		case "distrib":
+			info.distrib = v
+		case "pm":
+			info.pm = v
+		case "current":
+			info.current = v
+		case "ui":
+			info.uiCurrent = v
+		case "kmvpn_enabled":
+			info.kmvpnEnabled = v == "1"
+		case "kmvpn_running":
+			info.kmvpnRunning = v == "1"
+		case "feed_enabled":
+			info.feedEnabled = v == "1"
+		case "feed_running":
+			info.feedRunning = v == "1"
+		}
+	}
+	if info.pm != "apk" && info.pm != "opkg" {
+		return nil, fmt.Errorf("偵測路由器失敗: %s", strings.TrimSpace(out))
+	}
+	if info.arch, err = feedArch(info.distrib); err != nil {
+		return nil, err
+	}
+	return info, nil
+}
+
+// restoreScript puts the services back to their pre-install state after
+// a failed install: $1 kmvpn boot-enabled, $2 kmvpn running, $3
+// kmvpn-feed boot-enabled, $4 its auto-update cron entry present
+// (each 0/1, recorded by detect). opkg prerm
+// stops and disables the services and does not undo it, but a router
+// whose VPN was deliberately off must not be switched on by a failure.
+const restoreScript = `
+restore_services() {
+  init=${KMVPN_INIT_DIR:-/etc/init.d}
+  if [ -x "$init/kmvpn" ]; then
+    [ "$2" = 1 ] || "$init/kmvpn" stop >/dev/null 2>&1
+    if [ "$1" = 1 ]; then "$init/kmvpn" enable 2>/dev/null; else "$init/kmvpn" disable 2>/dev/null; fi
+    [ "$2" = 1 ] && "$init/kmvpn" start >/dev/null 2>&1
+  fi
+  if [ -x "$init/kmvpn-feed" ]; then
+    [ "$4" = 1 ] || "$init/kmvpn-feed" stop >/dev/null 2>&1
+    if [ "$3" = 1 ]; then "$init/kmvpn-feed" enable 2>/dev/null; else "$init/kmvpn-feed" disable 2>/dev/null; fi
+    [ "$4" = 1 ] && "$init/kmvpn-feed" start >/dev/null 2>&1
+  fi
+  true
+}
+`
+
+// installScript runs on the router with the uploaded files in $1.
+// Same checks as kmvpn-setup/kmvpn-upgrade: files.txt checksums, then
+// apk signature (key placed only when missing) or the usign-signed
+// Packages index. Kill switch stays blocking while kmvpn is replaced.
+const installScript = restoreScript + `
+set -u
+dir=$1 pm=$2
+cd "$dir" || exit 1
+for f in *; do
+  [ "$f" = files.txt ] && continue
+  case "$f" in *.apk|*.ipk|Packages|Packages.sig) ;;
+    *) continue ;;
+  esac
+  want=$(awk -v n="$f" '$2 == n { print $1; exit }' files.txt)
+  [ -n "$want" ] && [ "$want" = "$(sha256sum "$f" | cut -d' ' -f1)" ] || {
+    echo "$f 的 checksum 跟 files.txt 不符"; exit 1; }
+done
+# keep LAN traffic blocked while the old kmvpn is stopped (DECISIONS D6)
+hold=
+if [ "$(uci -q get kmvpn.main.enabled)" = 1 ]; then
+  case "$(uci -q get kmvpn.main.kill_switch)" in
+    0|false|off|no) ;;
+    *) mkdir -p /var/run/kmvpn && touch /var/run/kmvpn/shutdown && hold=1 ;;
+  esac
+fi
+rc=0
+if [ "$pm" = apk ]; then
+  if [ ! -f /etc/apk/keys/km-openwrt.pem ]; then
+    mkdir -p /etc/apk/keys && cp km-openwrt.pem /etc/apk/keys/km-openwrt.pem || rc=1
+  fi
+  [ $rc = 0 ] && { apk update >/dev/null 2>&1; apk add --force-reinstall ./kmvpn-*.apk ./luci-app-kmvpn-*.apk || rc=1; }
+else
+  # Always verify with the uploaded key, like kmvpn-setup: a stock
+  # router's /etc/opkg/keys holds OpenWrt's own keys, not ours.
+  usign -V -q -m Packages -x Packages.sig -p km-openwrt.usign.pub || rc=1
+  if [ $rc != 0 ]; then echo "Packages 簽章驗證失敗"; fi
+  if [ $rc = 0 ]; then
+    for f in ./*.ipk; do
+      name=${f#./}
+      want=$(awk -v n="$name" '$1 == "Filename:" { hit = ($2 == n) } hit && $1 == "SHA256sum:" { print $2; exit }' Packages)
+      [ -n "$want" ] && [ "$want" = "$(sha256sum "$f" | cut -d' ' -f1)" ] || {
+        echo "$name 的 checksum 跟簽章過的 Packages 不符"; rc=1; }
+    done
+  fi
+  if [ $rc = 0 ]; then
+    if ! opkg status kmod-tun 2>/dev/null | grep -q '^Status:.* installed' \
+       || ! opkg status ca-bundle 2>/dev/null | grep -q '^Status:.* installed'; then
+      opkg update >/dev/null 2>&1
+    fi
+    opkg install --force-reinstall ./kmvpn_*.ipk ./luci-app-kmvpn_*.ipk || rc=1
+  fi
+fi
+[ $rc != 0 ] && restore_services "$3" "$4" "$5" "$6"
+if [ -n "$hold" ]; then
+  n=0
+  while [ -e /var/run/kmvpn/shutdown ] && [ $n -lt 60 ]; do sleep 2; n=$((n+2)); done
+  if [ -e /var/run/kmvpn/shutdown ]; then
+    pid=$(cat /var/run/kmvpn/owner.pid 2>/dev/null)
+    if { [ -n "$pid" ] && [ "$(cat /proc/$pid/comm 2>/dev/null)" = kmvpn ]; } || pidof kmvpn >/dev/null 2>&1; then
+      echo "kmvpn 還在啟動，kill switch 繼續封鎖（不解除）"
+    else
+      echo "VPN 沒有在執行，解除 kill switch 封鎖"
+      rm -f /var/run/kmvpn/shutdown
+      [ -x /usr/bin/kmvpn ] && /usr/bin/kmvpn cleanup >/dev/null 2>&1
+    fi
+  fi
+fi
+exit $rc
+`
+
+func install(r remote, c *config, info *routerInfo, latest string, out io.Writer) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+	url := c.FeedURL
+	if url == "" {
+		url = feed.DefaultURL
+	}
+	fc := &feed.Client{URL: url, Token: c.FeedToken, HTTP: &http.Client{Timeout: 5 * time.Minute}}
+
+	dir, err := os.MkdirTemp("", "kmvpn-installer-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+	sub := info.pm + "/" + info.arch
+	fmt.Fprintf(out, "下載 %s（%s）…\n", latest, sub)
+	if err := fc.Sync(ctx, sub, dir, func(f string, a ...any) {
+		fmt.Fprintf(out, "  "+f+"\n", a...)
+	}); err != nil {
+		return fmt.Errorf("從 feed 下載失敗: %w", err)
+	}
+	keyName := "km-openwrt.usign.pub"
+	if info.pm == "apk" {
+		keyName = "km-openwrt.pem"
+	}
+	key, err := fc.File(ctx, keyName, 64<<10)
+	if err != nil {
+		return fmt.Errorf("從 feed 下載公鑰失敗: %w", err)
+	}
+
+	tmp, err := remoteTempDir(r)
+	if err != nil {
+		return err
+	}
+	defer r.run("rm -rf "+tmp, nil)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		data, err := os.ReadFile(filepath.Join(dir, e.Name()))
+		if err != nil {
+			return err
+		}
+		if err := r.upload(tmp+"/"+e.Name(), data, 0o644); err != nil {
+			return fmt.Errorf("上傳 %s 失敗: %w", e.Name(), err)
+		}
+	}
+	if err := r.upload(tmp+"/"+keyName, key, 0o644); err != nil {
+		return fmt.Errorf("上傳公鑰失敗: %w", err)
+	}
+	fmt.Fprintf(out, "安裝 %s 到路由器（VPN 會中斷幾秒）…\n", latest)
+	bit := func(b bool) int {
+		if b {
+			return 1
+		}
+		return 0
+	}
+	cmd := fmt.Sprintf("sh -s -- %s %s %d %d %d %d", tmp, info.pm,
+		bit(info.kmvpnEnabled), bit(info.kmvpnRunning), bit(info.feedEnabled), bit(info.feedRunning))
+	if outStr, err := r.run(cmd, []byte(installScript)); err != nil {
+		return fmt.Errorf("安裝失敗: %v\n%s", err, outStr)
+	} else if strings.TrimSpace(outStr) != "" {
+		fmt.Fprint(out, outStr)
+	}
+	return nil
+}
+
+var tmpDirRe = regexp.MustCompile(`^/tmp/kmvpn-installer\.[A-Za-z0-9]+$`)
+
+func remoteTempDir(r remote) (string, error) {
+	out, err := r.run(`d=$(mktemp -d /tmp/kmvpn-installer.XXXXXX) && chmod 700 "$d" && echo "$d"`, nil)
+	if dir := strings.TrimSpace(out); tmpDirRe.MatchString(dir) {
+		return dir, nil
+	}
+	return "", fmt.Errorf("無法在路由器建立暫存目錄: %v %s", err, out)
+}
+
+func applySettings(r remote, c *config, out io.Writer) error {
+	tmp, err := remoteTempDir(r)
+	if err != nil {
+		return err
+	}
+	defer r.run("rm -rf "+tmp, nil)
+	if err := r.upload(tmp+"/settings.json", c.Settings, 0o600); err != nil {
+		return fmt.Errorf("上傳設定失敗: %w", err)
+	}
+	outStr, err := r.run("/usr/bin/kmvpn settings import -file "+tmp+"/settings.json -delete-input", nil)
+	if err != nil {
+		return fmt.Errorf("套用設定失敗: %v\n%s", err, outStr)
+	}
+	fmt.Fprintf(out, "設定已套用: %s", outStr)
+	return nil
+}
+
+// expectedEnabled is the on/off the settings ask for; absent means the
+// router value stays, so read it back after the import.
+func expectedEnabled(r remote, c *config) (bool, error) {
+	var s struct {
+		Settings struct {
+			VPN struct {
+				Enabled *bool `json:"enabled"`
+			} `json:"vpn"`
+		} `json:"settings"`
+	}
+	if json.Unmarshal(c.Settings, &s) == nil && s.Settings.VPN.Enabled != nil {
+		return *s.Settings.VPN.Enabled, nil
+	}
+	out, err := r.run("uci -q get kmvpn.main.enabled", nil)
+	if err != nil {
+		return false, fmt.Errorf("讀取 kmvpn enabled 設定失敗: %v\n%s", err, out)
+	}
+	return strings.TrimSpace(out) == "1", nil
+}
+
+func reportStatus(r remote, c *config, out io.Writer) error {
+	enabled, err := expectedEnabled(r, c)
+	if err != nil {
+		return err
+	}
+	return pollStatus(r, enabled, 15, 2*time.Second, out)
+}
+
+type status struct {
+	State      string `json:"state"`
+	Message    string `json:"message"`
+	Server     string `json:"server"`
+	FWBackend  string `json:"fw_backend"`
+	GuardError string `json:"guard_error"`
+	NTPError   string `json:"ntp_error"`
+	AccelError string `json:"accel_error"`
+}
+
+func pollStatus(r remote, enabled bool, attempts int, interval time.Duration, out io.Writer) error {
+	// Only the expected success state returns early: the import's
+	// restart is asynchronous, so early polls can still read the
+	// pre-import status (synthetic stopped on a fresh install, the
+	// old error, or connected while disabling). Anything else is
+	// retried until the attempts run out, then reported as-is.
+	var last string
+	var st status
+	var errs []string
+	for i := 0; i < attempts; i++ {
+		s, err := r.run("/usr/bin/kmvpn status", nil)
+		if err != nil {
+			return fmt.Errorf("讀取狀態失敗: %v\n%s", err, s)
+		}
+		last = strings.TrimSpace(s)
+		st = status{}
+		errs = nil
+		if json.Unmarshal([]byte(last), &st) == nil {
+			for _, e := range []struct{ name, msg string }{
+				{"防護", st.GuardError}, {"NTP 直連", st.NTPError}, {"硬體加速", st.AccelError},
+			} {
+				if e.msg != "" {
+					errs = append(errs, e.name+": "+e.msg)
+				}
+			}
+			if len(errs) == 0 {
+				if enabled && st.State == "connected" {
+					fmt.Fprintf(out, "VPN 已連線（%s，防火牆後端 %s）\n", st.Server, st.FWBackend)
+					return nil
+				}
+				if !enabled && st.State == "stopped" {
+					fmt.Fprintln(out, "VPN 目前是關閉狀態（依設定）")
+					return nil
+				}
+			}
+		}
+		if i+1 < attempts {
+			time.Sleep(interval)
+		}
+	}
+	switch {
+	case len(errs) > 0:
+		return fmt.Errorf("防護沒有生效: %s", strings.Join(errs, "；"))
+	case st.State == "error":
+		return fmt.Errorf("VPN 狀態錯誤: %s", st.Message)
+	case enabled && st.State == "stopped":
+		return fmt.Errorf("設定 enabled=true，但 VPN 是 stopped（服務沒有起來）")
+	default:
+		return fmt.Errorf("等不到 VPN 連線（狀態 %s）", last)
+	}
+}
+
+func run(configPath, knownHosts string, out io.Writer) error {
+	c, err := loadConfig(configPath)
+	if err != nil {
+		return err
+	}
+	password := c.RootPassword
+	if password == "" {
+		if !term.IsTerminal(int(os.Stdin.Fd())) {
+			return fmt.Errorf("config 沒有 root_password，又不是在終端機執行，無法輸入密碼")
+		}
+		fmt.Fprintf(os.Stderr, "路由器 root 密碼（%s）: ", c.Router)
+		b, err := term.ReadPassword(int(os.Stdin.Fd()))
+		fmt.Fprintln(os.Stderr)
+		if err != nil {
+			return err
+		}
+		password = string(b)
+	}
+	r, err := dial(c, password, knownHosts)
+	if err != nil {
+		return err
+	}
+	defer r.client.Close()
+
+	info, err := detect(r)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "路由器 %s：%s，%s，目前 kmvpn %s、LuCI %s\n",
+		c.Router, info.distrib, info.pm, orNone(info.current), orNone(info.uiCurrent))
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	url := c.FeedURL
+	if url == "" {
+		url = feed.DefaultURL
+	}
+	latest, err := (&feed.Client{URL: url, Token: c.FeedToken}).Version(ctx)
+	if err != nil {
+		return fmt.Errorf("讀取 feed 版本失敗: %w", err)
+	}
+	if sameVersion(info.current, latest) && sameVersion(info.uiCurrent, latest) {
+		fmt.Fprintf(out, "已是最新版 %s，只套用設定\n", latest)
+	} else {
+		if newerVersion(info.current, latest) || newerVersion(info.uiCurrent, latest) {
+			fmt.Fprintf(out, "警告: 路由器上的版本比 feed 的 %s 新，將降版重裝\n", latest)
+		}
+		if err := install(r, c, info, latest, out); err != nil {
+			return err
+		}
+	}
+	if err := applySettings(r, c, out); err != nil {
+		return err
+	}
+	v, err := r.run("/usr/bin/kmvpn version", nil)
+	if err != nil {
+		return fmt.Errorf("安裝後 kmvpn 無法執行: %v\n%s", err, v)
+	}
+	fmt.Fprintf(out, "kmvpn 版本 %s\n", strings.TrimSpace(v))
+	return reportStatus(r, c, out)
+}
+
+func orNone(s string) string {
+	if s == "" {
+		return "未安裝"
+	}
+	return s
+}
+
+func main() {
+	fs := flag.NewFlagSet("kmvpn-installer", flag.ExitOnError)
+	configPath := fs.String("config", "kmvpn-installer.json", "安裝設定檔（見 docs/INSTALLER.md）")
+	home, _ := os.UserHomeDir()
+	knownHosts := fs.String("known-hosts", filepath.Join(home, ".kmvpn-installer-known-hosts"), "記錄路由器 SSH host key 指紋的檔案")
+	showVersion := fs.Bool("version", false, "顯示版本")
+	fs.Usage = func() {
+		fmt.Fprintf(os.Stderr, "kmvpn-installer %s：從電腦安裝 kmvpn 到 OpenWrt 路由器\n\n用法: kmvpn-installer [-config 檔案] [-known-hosts 檔案]\n\n", version)
+		fs.PrintDefaults()
+	}
+	_ = fs.Parse(os.Args[1:])
+	if *showVersion {
+		fmt.Println(version)
+		return
+	}
+	if err := run(*configPath, *knownHosts, os.Stdout); err != nil {
+		fmt.Fprintf(os.Stderr, "失敗: %v\n", err)
+		os.Exit(1)
+	}
+}

@@ -91,6 +91,17 @@ jobs:
           printf '%s\n' "$FEED_TOKEN_VALUE" > "$RUNNER_TEMP/feed-token"
           echo "FEED_TOKEN_FILE=$RUNNER_TEMP/feed-token" >> "$GITHUB_ENV"
       - run: ./build.sh
+      - name: Build the PC installer (Windows/macOS/Linux)
+        run: |
+          version=$(git describe --tags --always --dirty 2>/dev/null | sed 's/^v//')
+          case "$version" in [0-9]*) ;; *) version="0.0.0-$version" ;; esac
+          for t in windows/amd64 darwin/arm64 darwin/amd64 linux/amd64 linux/arm64; do
+            out="dist/kmvpn-installer-${t%/*}-${t#*/}"
+            [ "${t%/*}" = windows ] && out="$out.exe"
+            CGO_ENABLED=0 GOOS=${t%/*} GOARCH=${t#*/} go build -trimpath \
+              -ldflags "-s -w -X main.version=$version" -o "$out" ./cmd/kmvpn-installer
+          done
+          ls -lh dist/kmvpn-installer-*
       - name: The kmvpn packages run preinst before unpacking (auto-update default record)
         run: |
           # DECISIONS D6f: preinst records the existing auto_upgrade
@@ -196,6 +207,7 @@ jobs:
             dist/*.apk
             dist/km-openwrt.pem
             dist/km-openwrt.usign.pub
+            dist/kmvpn-installer-*
       - if: startsWith(github.ref, 'refs/tags/v') && github.event_name != 'workflow_dispatch'
         uses: softprops/action-gh-release@v3
         with:
@@ -204,6 +216,7 @@ jobs:
             dist/*.apk
             dist/km-openwrt.pem
             dist/km-openwrt.usign.pub
+            dist/kmvpn-installer-*
       - name: Publish the package feed
         if: startsWith(github.ref, 'refs/tags/v') && github.event_name != 'workflow_dispatch'
         env:

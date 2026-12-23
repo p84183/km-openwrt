@@ -5,7 +5,7 @@ KM VPN 的 OpenWrt 路由器版，協定與行為移植自 km-android、km-ios�
 - `kmvpn`：常駐程式（Go，靜態編譯）
 - `luci-app-kmvpn`：LuCI 設定頁（服務 → KM VPN）
 
-文件：[協定](docs/PROTOCOL.md)、[決策](docs/DECISIONS.md)、[待辦](docs/TODO.md)、[測試](docs/TESTING.md)、[更新來源](docs/FEED.md)、[設定檔格式](docs/SETTINGS.md)。
+文件：[協定](docs/PROTOCOL.md)、[決策](docs/DECISIONS.md)、[待辦](docs/TODO.md)、[測試](docs/TESTING.md)、[更新來源](docs/FEED.md)、[設定檔格式](docs/SETTINGS.md)、[電腦端安裝器](docs/INSTALLER.md)。
 
 ## 建置
 
@@ -47,6 +47,8 @@ gh secret set APK_SIGN_KEY -R p84183/km-openwrt < ~/.km-openwrt-keys/km-openwrt.
 25.12 以後用 `.apk`，24.10 以前（含 GL.iNet 原廠韌體）用 `.ipk`。
 
 **只裝 LuCI 套件**（所有架構同一個檔）：Release／feed 的 `luci-app-kmvpn` 內建了私有 feed 的唯讀 token（tag 建置時由 CI secret 注入，見 [FEED.md](docs/FEED.md)），裝好後打開「服務 → KM VPN」按「安裝」即可，token 欄留空就是用內建的（不會顯示）；頁面會依路由器的 CPU 從 feed 下載對應的 kmvpn 並安裝（瀏覽器下載、路由器驗簽章，見 [DECISIONS D6b](docs/DECISIONS.md)）。這個套件因此等同密鑰，不要外流。25.12 第一次安裝 `luci-app-kmvpn-*.apk` 時一樣要先放公鑰或用 `--allow-untrusted`（見下）。路由器本身也要能上網：缺 `kmod-tun`、`ca-bundle` 時會從 OpenWrt 官方來源下載。自己建置的套件沒有內建 token，安裝頁面要手動填。
+
+也可以用電腦端安裝器經 SSH 一次裝好並套用設定（批次部署用，見 [INSTALLER.md](docs/INSTALLER.md)）。
 
 也可以兩個套件一起手動安裝：
 
@@ -100,6 +102,7 @@ logread -e kmvpn
 
 ```
 cmd/kmvpn/               主程式
+cmd/kmvpn-installer/     電腦端安裝器（Windows/macOS/Linux，SSH 安裝到路由器）
 internal/proto/          封包格式
 internal/api/            HTTP API 與網域備援
 internal/tunnel/         UDP / TCP 傳輸

@@ -191,3 +191,11 @@
 - 秘密：匯出預設不含帳號密碼/token 與 feed token（欄位完全省略），勾選含秘密要先確認警告「檔案等同鑰匙」。匯入時秘密欄位不存在或為空 = 不動現有秘密，匯入不能清除秘密。`secrets_included: false` 卻帶秘密欄位視為格式錯誤。
 - 匯入語意：欄位不存在 = 不動現有值（部分設定檔可用）；未知欄位、重複 key、型別錯誤、超範圍、控制字元、非 https 網址一律拒絕不部分套用；檔案上限 64 KiB。套用前備份兩個 UCI config 到 `/etc/kmvpn/settings-backup/`（0700/0600，只留最新），寫入、commit 或啟停服務失敗就還原備份並回到原本服務狀態。套用後重啟 kmvpn（依 `enabled` 決定跑不跑）與 kmvpn-feed（重生排程）。有未 commit 的 UCI 變更、或自動更新記錄待還原（D6f）時拒絕匯入。
 - 驗證：Go 測試涵蓋匯出→匯入往返、含/不含秘密且匯入不洗掉既有秘密、損壞與惡意檔案（未知/重複欄位、型別、範圍、控制字元、超大）、commit 與服務失敗還原、未 commit 變更與待還原記錄拒絕；headless Chromium 以 LuCI stub 點匯出（含秘密警告）與匯入流程，桌面與手機寬度。未實測：真路由器匯入後服務啟停與備份還原（TODO）。
+
+### D9. 電腦端安裝器（2026-12-23）
+
+- 使用者決定一鍵安裝走電腦端而不是路由器端 bundle：路由器上的 script 用不了 LuCI 的瀏覽器下載路徑（D6b），bundle 就得包主程式又很快過期；電腦端安裝器每次從 feed 下載最新版。LuCI 設定匯入／匯出（D8）先做、共用格式，安裝器第二步重用：外層放路由器位址、feed token、root 密碼（選填，有寫就用、沒寫執行時輸入不回顯），`settings` 原樣交給 `kmvpn settings import`，不重寫驗證。細節見 [INSTALLER.md](INSTALLER.md)。
+- Go 單一執行檔（Windows/macOS/Linux，CI 交叉編譯、隨 Release 附上）。SSH 用 `golang.org/x/crypto/ssh`（標準庫沒有 SSH client），密碼不回顯用 `golang.org/x/term`；選與既有 `x/sys` 對齊的版本，不連帶升級路由器 binary 的依賴。執行檔約 5MB，不含任何秘密（token 在使用者的設定檔裡，檔案等同鑰匙，文件警告）。
+- host key 第一次記錄指紋、之後比對，不符中止；不無條件信任，因為設定含秘密。只支援 root 密碼登入（OpenWrt 預設），不做 SSH 金鑰。
+- 下載與驗證比照既有流程：`internal/feed` 同步（files.txt 校驗）、路由器端再驗 checksum + apk 簽章／usign 簽章索引；公鑰從 feed 下載，apk 已有就不覆寫，opkg 一律用上傳的公鑰驗索引（全新機 `/etc/opkg/keys/` 只有官方公鑰，審查 2026-12-23）。`feed_url` 強制 https，token 不明文。安裝期間 kill switch 維持封鎖（D6），失敗還原到安裝前的服務啟停狀態（原本關閉的不打開）；status 判定帶 enabled 期望，guard／ntp／accel error 與連線逾時都非零結束。已是最新版只套用設定，重跑冪等；比 feed 新會警告降版。
+- 驗證：單元測試（config 解析、架構對照、版本比較、host key 記錄／不符中止、假 remote 的偵測與套用流程）、CI 交叉編譯五個目標。未實測：真路由器 SSH 安裝（TODO）。
