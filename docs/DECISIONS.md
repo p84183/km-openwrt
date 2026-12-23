@@ -31,7 +31,7 @@
 - 模式：全域、智能（只有大陸 IP 走 VPN）。
 - **智能模式只在中國線路分流**（2026-12-17）：比照 Android `BaseFragment.startVpnConnectService`、iOS `isChina()`，線路 `LineImage` 是 `CN` 才分流，其他線路（香港等）的路由、DNS、kill switch、IPv6 封鎖都照全域；清單裡找不到線路時維持使用者選的模式。選智能模式時，每次連線前向 API 取最新清單核對（取不到就用已存的）；旗幟變了就在同一個程序內切換模式，換到全域時丟掉大陸 IP 清單並停止每日更新。LuCI 狀態表的「模式」顯示實際生效的模式。
 - **只改模式不重啟**（2026-12-17）：init script 把模式以外的設定算成雜湊交給 procd；只有模式變時送 SIGHUP。切換順序：加新路由 → 換 kill switch 規則 → 換 DNS 並清 dnsmasq 快取 → 刪舊路由，中途不外洩。新路由任一條失敗或 DNS 轉發器起不來就退回原模式，每 5 秒重試，3 次失敗在 LuCI 顯示。
-- **SHOULD_CHANGE_SERVER**：關掉目前連線，立即重新呼叫 CheckAvailable 取新清單（kill switch 不放開）。CheckAvailable 的 `Identity` 固定送 1：Android `connectIdentity`、iOS `CheckAvailable.identity` 都從 0 開始、只在使用者按連線時加 1，重連和換線不變；kmvpn 啟動一次等於按一次連線（2026-12-21 前從 0 開始、每次換線加 1）。
+- **SHOULD_CHANGE_SERVER**：關掉目前連線，立即重新呼叫 CheckAvailable 取新清單（kill switch 不放開）。CheckAvailable 的 `Identity` 固定送 1：Android `connectIdentity`、iOS `CheckAvailable.identity` 都從 0 開始、只在使用者按連線時加 1，重連和換線不變；kmvpn 啟動一次等於按一次連線（2026-12-21 前從 0 開始、每次換線加 1）。2026-12-23 用模擬伺服器（`tools/mockserver -servers 2 -change-after`）在 OpenWrt 24.10 容器測過：換線、指定線路只連那台、指定的不在清單（TESTING.md「換線與指定線路」）；真實伺服器送出的情況未實測。
 - 大陸 IP 清單用 `scripts/gen-cn-ip.sh` 從 APNIC 產生，不複製 App 的檔案。
 - LAN 流量經防火牆區域 `kmvpn`（綁 `kmvpn0`、masquerade、MSS clamping）轉出。
 

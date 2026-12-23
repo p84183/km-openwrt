@@ -197,6 +197,24 @@ logread -e kmvpn | grep 'mainland list'
 - 展開選單顯示訊號格，收起不顯示；`kmvpn lines -ping` 看毫秒數（-1 = 逾時）。
 - System → System → Language 切 English，頁面與線路名稱變英文。
 
+### 換線與指定線路（模擬伺服器）
+
+模擬伺服器開第二台並定時要求換線：
+
+```bash
+go run ./tools/mockserver -servers 2 -change-after 20s
+```
+
+同一條「測試線路」有 71「測試伺服器」（udp 18443／tcp 18444）和 73「測試伺服器 2」（udp 18453／tcp 18454）。每次登入 20 秒後伺服器送 `SHOULD_CHANGE_SERVER`，之後 CheckAvailable 把另一台排第一。CheckAvailable 一律回兩台，不管 `LineServerId`，指定線路要靠 kmvpn 自己過濾。
+
+| 設定（`uci set kmvpn.main.server_id=…`） | 預期（同 App，DECISIONS D4、D4f） |
+|---|---|
+| `0`（國家線路） | log 每 20 秒 `server asked to change server`，1 秒內連上另一台；模擬伺服器 log 的 CheckAvailable `Identity=1` 不變；`nft list table ip kmvpn_guard` 全程都在 |
+| `73`（指定線路） | CheckAvailable 帶 `LineServerId=73`；換線後仍只連 73，不換到 71 |
+| `99`（不在清單） | 狀態 `error`「當前線路繁忙，請嘗試其它線路」，`kill_switch_paused: true`，10 分鐘後重試 |
+
+虛擬機以外（例如 Docker 跑的 OpenWrt）伺服器位址不是 10.0.2.2 時加 `-ip <主機位址>`，UDP 回覆的來源位址要和 kmvpn 連的位址相同。
+
 ## D. 穩定度測試
 
 每天 8–10 小時、連續 3–5 天；看一天內記憶體是否持續上升，並每 5 分鐘故意斷線一次。數據存在 Mac 的 `~/git/km-openwrt-soak/`。需要 `kmvpn status` 有 `server_ip`、`goroutines`、`heap_kb` 欄位的版本（`scripts/vm.sh ssh 25 'kmvpn status'` 確認）；沒有 `server_ip` 時故意斷線會全部略過（記為 skipped），不是恢復成功。

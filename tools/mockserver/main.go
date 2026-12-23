@@ -5,18 +5,73 @@
 //	go run ./tools/mockserver
 //
 // API on :18080, VPN on udp :18443 and tcp :18444. The servers it hands out
-// point at 10.0.2.2, the host as seen from a QEMU user-network VM.
+// point at 10.0.2.2, the host as seen from a QEMU user-network VM (-ip to
+// change it).
+//
+// Testing server changes (docs/TESTING.md "換線與指定線路"):
+//
+//	-servers 2        a second server on the line, 73 "測試伺服器 2" on
+//	                  udp :18453 / tcp :18454
+//	-change-after 20s each VPN server sends SHOULD_CHANGE_SERVER that long
+//	                  after a login; CheckAvailable then lists the other
+//	                  server first, like a server moving its users away
 package main
 
 import (
 	"encoding/binary"
+	"flag"
 	"fmt"
 	"io"
 	"log"
 	"net"
 	"net/http"
+	"strings"
+	"sync"
 	"sync/atomic"
+	"time"
 )
+
+type server struct {
+	id       int
+	name     string
+	udp, tcp int
+}
+
+var (
+	servers = []server{
+		{71, "測試伺服器", 18443, 18444},
+		{73, "測試伺服器 2", 18453, 18454},
+	}
+	serverIP    = flag.String("ip", "10.0.2.2", "server IP handed out by the API")
+	nServers    = flag.Int("servers", 1, "servers on the line (1 or 2)")
+	changeAfter = flag.Duration("change-after", 0, "send SHOULD_CHANGE_SERVER this long after each login (0 = never)")
+	first       atomic.Int64 // index of the server CheckAvailable lists first
+	udpArmed    sync.Map     // "<idx> <client addr>" -> change timer started
+)
+
+// serverList is the JSON server array, starting at index first.
+func serverList(start int, proto func(server) string) string {
+	var parts []string
+	for i := 0; i < *nServers; i++ {
+		s := servers[(start+i)%*nServers]
+		parts = append(parts, fmt.Sprintf(`{"LineServerId":%d,"ServerName":"%s","ServerIP":"%s","UdpPort":%d,"TcpPort":%d,"ProtocolPriority":"%s"}`,
+			s.id, s.name, *serverIP, s.udp, s.tcp, proto(s)))
+	}
+	return "[" + strings.Join(parts, ",") + "]"
+}
+
+// askChange sends SHOULD_CHANGE_SERVER after -change-after and makes the
+// API list the next server first.
+func askChange(idx int, send func()) {
+	if *changeAfter <= 0 {
+		return
+	}
+	time.AfterFunc(*changeAfter, func() {
+		first.Store(int64((idx + 1) % *nServers))
+		log.Printf("server %d: SHOULD_CHANGE_SERVER", servers[idx].id)
+		send()
+	})
+}
 
 var pings, logins atomic.Int64
 
@@ -58,13 +113,18 @@ func echoReply(p []byte) []byte {
 var loginOK = []byte{1, 10, 99, 0, 2, 10, 99, 0, 1, 10, 99, 0, 1}
 
 func main() {
+	flag.Parse()
+	if *nServers < 1 || *nServers > len(servers) {
+		log.Fatalf("-servers must be 1..%d", len(servers))
+	}
 	http.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		log.Printf("api %s %s", r.URL.Path, r.URL.RawQuery)
 		switch r.URL.Path {
 		case "/Member/Login":
 			fmt.Fprint(w, `{"Status":1,"Msg":"","Data":{"Account":123,"Token":"tok123"}}`)
 		case "/Member/GetLines":
-			fmt.Fprint(w, `{"Status":1,"Msg":"","Data":[{"LineId":7,"LineName":"測試線路","LineNameEN":"Test","Servers":[{"LineServerId":71,"ServerName":"測試伺服器","ServerIP":"10.0.2.2","UdpPort":18443,"TcpPort":18444,"ProtocolPriority":"udp,tcp"}]}]}`)
+			fmt.Fprintf(w, `{"Status":1,"Msg":"","Data":[{"LineId":7,"LineName":"測試線路","LineNameEN":"Test","Servers":%s}]}`,
+				serverList(0, func(server) string { return "udp,tcp" }))
 		case "/Member/CheckAvailable":
 			proto := "udp,tcp"
 			if r.URL.Query().Get("LineServerId") == "72" {
@@ -74,15 +134,25 @@ func main() {
 			if r.URL.Query().Get("Account") == "999" {
 				code = 7 // account 999: free mode expired, to test account errors
 			}
-			fmt.Fprintf(w, `{"Status":1,"Msg":"","Data":{"Code":%d,"Value":0,"MemberIP":"1.2.3.4","Timeout":1000,"TryTimes":3,"ServerPriority":0,"Servers":[{"LineServerId":71,"ServerName":"測試伺服器","ServerIP":"10.0.2.2","UdpPort":18443,"TcpPort":18444,"ProtocolPriority":"%s"}]}}`, code, proto)
+			// all servers, whatever LineServerId asks for: kmvpn must
+			// filter a specified server itself (like the apps)
+			fmt.Fprintf(w, `{"Status":1,"Msg":"","Data":{"Code":%d,"Value":0,"MemberIP":"1.2.3.4","Timeout":1000,"TryTimes":3,"ServerPriority":0,"Servers":%s}}`,
+				code, serverList(int(first.Load()), func(server) string { return proto }))
 		default:
 			fmt.Fprint(w, `{"Status":0,"Msg":"unknown","Data":null}`)
 		}
 	})
 	go func() { log.Fatal(http.ListenAndServe(":18080", nil)) }()
+	for i := 1; i < *nServers; i++ {
+		go serve(i)
+	}
+	serve(0)
+}
 
+func serve(idx int) {
+	srv := servers[idx]
 	go func() {
-		ln, err := net.Listen("tcp", ":18444")
+		ln, err := net.Listen("tcp", fmt.Sprintf(":%d", srv.tcp))
 		if err != nil {
 			log.Fatal(err)
 		}
@@ -91,11 +161,11 @@ func main() {
 			if err != nil {
 				continue
 			}
-			go serveTCP(c)
+			go serveTCP(idx, c)
 		}
 	}()
 
-	u, err := net.ListenUDP("udp", &net.UDPAddr{Port: 18443})
+	u, err := net.ListenUDP("udp", &net.UDPAddr{Port: srv.udp})
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -111,10 +181,14 @@ func main() {
 			case 1:
 				logins.Add(1)
 				acct := binary.BigEndian.Uint32(b[2:6])
-				log.Printf("udp login from %s account=%d type=%d token=%q n=%d", from, acct, b[6], cstr(b[7:263]), n)
+				log.Printf("server %d: udp login from %s account=%d type=%d token=%q n=%d", srv.id, from, acct, b[6], cstr(b[7:263]), n)
 				u.WriteToUDP(append([]byte{0, 2}, loginOK...), from)
+				// login retries come from the same socket: one timer for it
+				if _, dup := udpArmed.LoadOrStore(fmt.Sprint(idx, from), true); !dup {
+					askChange(idx, func() { u.WriteToUDP([]byte{0, 15}, from) })
+				}
 			case 4:
-				log.Printf("udp logout from %s", from)
+				log.Printf("server %d: udp logout from %s", srv.id, from)
 			case 5:
 				u.WriteToUDP(b, from)
 			}
@@ -129,7 +203,7 @@ func main() {
 	}
 }
 
-func serveTCP(c net.Conn) {
+func serveTCP(idx int, c net.Conn) {
 	defer c.Close()
 	h := make([]byte, 4)
 	for {
@@ -149,8 +223,9 @@ func serveTCP(c net.Conn) {
 			switch h[1] {
 			case 1:
 				logins.Add(1)
-				log.Printf("tcp login account=%d len=%d", binary.BigEndian.Uint32(body), len(body))
+				log.Printf("server %d: tcp login account=%d len=%d", servers[idx].id, binary.BigEndian.Uint32(body), len(body))
 				c.Write(frame(0, 2, loginOK))
+				askChange(idx, func() { c.Write(frame(0, 15, nil)) })
 			case 5:
 				c.Write(frame(0, 5, body))
 			}
