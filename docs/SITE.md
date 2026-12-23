@@ -13,20 +13,21 @@
 
 ## 下載連結與檔案
 
-下載檔不在本站、也不進版控：五平台 installer 在公開 feed repo 的
-`installer/`，是 zip 包（裸執行檔下載後失去執行權限、macOS 會當文字檔開；
-zip 內執行檔保留 0755），頁面直接連 raw 連結，檔名不寫死版本：
+下載檔不在本站、也不進版控：installer 在公開 feed repo 的 `installer/`，
+頁面直接連 raw 連結，檔名不寫死版本。macOS 是 `.command` 啟動器的 zip
+（裸執行檔與 .command 下載後都失去執行權限、Finder 雙擊不了，zip 內保留
+0755；啟動器雙擊後下載對應 CPU 的 darwin 安裝器、chmod +x、清 quarantine
+並啟動），Linux 是執行檔的 zip，Windows 是裸 .exe：
 
 ```
-https://raw.githubusercontent.com/p84183/km-openwrt-feed/main/installer/kmvpn-installer-windows-amd64.exe.zip
-https://raw.githubusercontent.com/p84183/km-openwrt-feed/main/installer/kmvpn-installer-darwin-arm64.zip
-https://raw.githubusercontent.com/p84183/km-openwrt-feed/main/installer/kmvpn-installer-darwin-amd64.zip
+https://raw.githubusercontent.com/p84183/km-openwrt-feed/main/installer/kmvpn-installer-windows-amd64.exe
+https://raw.githubusercontent.com/p84183/km-openwrt-feed/main/installer/kmvpn-installer-macos.command.zip
 https://raw.githubusercontent.com/p84183/km-openwrt-feed/main/installer/kmvpn-installer-linux-amd64.zip
 https://raw.githubusercontent.com/p84183/km-openwrt-feed/main/installer/kmvpn-installer-linux-arm64.zip
 ```
 
-stable 發佈（推 `v*` tag）時 `scripts/publish-feed.sh` 會把該版五個 installer
-打包成 zip 一併放進 feed 的 `installer/`，連結自動跟最新 stable；test channel 發佈不覆寫
+stable 發佈（推 `v*` tag）時 `scripts/publish-feed.sh` 會把該版 installer
+（與 `scripts/kmvpn-installer-macos.command` 啟動器）一併放進 feed 的 `installer/`，連結自動跟最新 stable；test channel 發佈不覆寫
 `installer/`。主 repo 是 private、其 Release 資產未授權下載不到，所以不要改連
 Release；LuCI 套件同樣從公開 feed 下載（頁面方式三有說明）。
 

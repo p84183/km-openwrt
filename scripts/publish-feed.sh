@@ -44,7 +44,7 @@ installers="kmvpn-installer-windows-amd64.exe kmvpn-installer-darwin-arm64
 kmvpn-installer-darwin-amd64 kmvpn-installer-linux-amd64
 kmvpn-installer-linux-arm64"
 if [ "$channel" = stable ]; then
-	command -v python3 >/dev/null || { echo "::error::python3 missing: cannot zip the installers"; exit 1; }
+	command -v python3 >/dev/null || { echo "::error::python3 missing: cannot zip the Linux installers and macOS launcher"; exit 1; }
 	for f in $installers; do
 		[ -s "dist/$f" ] || { echo "::error::dist/$f missing or empty: refusing to publish stable without all five installers"; exit 1; }
 	done
@@ -118,15 +118,20 @@ while :; do
 	else
 		cp -a "$feed"/. "$tmp/tree/"
 		mkdir -p "$tmp/tree/installer"
-		python3 - "$tmp/tree/installer" $installers <<'PYEOF'
+		cp -a dist/kmvpn-installer-windows-amd64.exe \
+			dist/kmvpn-installer-darwin-arm64 dist/kmvpn-installer-darwin-amd64 \
+			"$tmp/tree/installer/"
+		python3 - "$tmp/tree/installer" dist/kmvpn-installer-linux-amd64 \
+			dist/kmvpn-installer-linux-arm64 scripts/kmvpn-installer-macos.command <<'PYEOF'
 import os, sys, zipfile
-dest, names = sys.argv[1], sys.argv[2:]
-for name in names:
+dest, paths = sys.argv[1], sys.argv[2:]
+for path in paths:
+    name = os.path.basename(path)
     info = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
     info.create_system = 3  # unix, so external_attr carries the mode
     info.external_attr = 0o100755 << 16  # regular file, 0755
     info.compress_type = zipfile.ZIP_DEFLATED
-    with open(os.path.join("dist", name), "rb") as fh, \
+    with open(path, "rb") as fh, \
             zipfile.ZipFile(os.path.join(dest, name + ".zip"), "w") as z:
         z.writestr(info, fh.read())
 PYEOF
@@ -143,7 +148,8 @@ channel (tag builds$( [ -f "$tmp/tree/VERSION" ] && echo ", $(cat "$tmp/tree/VER
 test/ is the test channel (main builds$( [ -f "$tmp/tree/test/VERSION" ] && echo ", $(cat "$tmp/tree/test/VERSION")" )).
 Every publish replaces its channel and keeps the other; the repository
 holds only the latest of each. installer/ holds the PC installers of
-the latest stable as .zip files, linked by the download page. Do not edit by hand.
+the latest stable (macOS via a .command launcher), linked by the
+download page. Do not edit by hand.
 Routers use it through \`kmvpn-upgrade\` (see docs/FEED.md in km-openwrt).
 EOF
 	git -C "$tmp/tree" init -q -b main

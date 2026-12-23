@@ -1,8 +1,8 @@
 #!/bin/sh
 # publish-feed.sh channel handling, against a local bare repository:
 # publishing test keeps stable and vice versa, a stable publish puts
-# the five installers in installer/ as zips keeping mode 0755, and a
-# test publish never touches
+# the installers in installer/ (Linux and the macOS .command
+# launcher as zips keeping mode 0755), and a test publish never touches
 # them, the repository stays a single orphan commit, an older version
 # never overwrites a channel, a lease rejection retries, and a bad
 # channel / unsigned feed / stable without all installers is refused.
@@ -12,7 +12,7 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/repo/scripts" "$work/repo/dist/feed/ipk/armv7" "$work/repo/dist/feed/apk/armv7"
-cp "$root/scripts/publish-feed.sh" "$work/repo/scripts/"
+cp "$root/scripts/publish-feed.sh" "$root/scripts/kmvpn-installer-macos.command" "$work/repo/scripts/"
 git init -q --bare -b main "$work/feed.git"
 export FEED_REMOTE="$work/feed.git"
 cd "$work/repo"
@@ -50,11 +50,18 @@ fail() { echo "FAIL $1"; exit 1; }
 mkfeed 0.3.9 stable1
 publish stable
 [ "$(show VERSION)" = 0.3.9 ] || fail "stable VERSION"
-for f in $installers; do
-	[ "$(showzip "$f")" = stable1 ] || fail "installer/$f not published"
+for f in kmvpn-installer-windows-amd64.exe kmvpn-installer-darwin-arm64 \
+	kmvpn-installer-darwin-amd64; do
+	[ "$(show "installer/$f")" = stable1 ] || fail "installer/$f not published"
 done
+for f in kmvpn-installer-linux-amd64 kmvpn-installer-linux-arm64; do
+	[ "$(showzip "$f")" = stable1 ] || fail "installer/$f.zip not published"
+done
+showzip kmvpn-installer-macos.command | grep -q 'uname -m' ||
+	fail "macOS launcher not published as zip"
 show test/VERSION >/dev/null && fail "test channel appeared" || true
-for f in $installers; do
+for f in kmvpn-installer-linux-amd64 kmvpn-installer-linux-arm64 \
+	kmvpn-installer-macos.command; do
 	show "installer/$f" >/dev/null &&
 		fail "bare installer/$f published alongside the zip" || true
 done
@@ -77,7 +84,7 @@ publish stable
 [ "$(show VERSION)" = 0.4.0 ] || fail "stable VERSION not replaced"
 [ "$(show test/VERSION)" = 0.3.9-5-gabc1234 ] || fail "test lost on stable publish"
 show kmvpn-0.3.9.txt >/dev/null && fail "old stable file kept" || true
-[ "$(showzip kmvpn-installer-windows-amd64.exe)" = stable2 ] ||
+[ "$(show installer/kmvpn-installer-windows-amd64.exe)" = stable2 ] ||
 	fail "stable publish did not replace the installer"
 show README.md | grep -q "stable" && show README.md | grep -q "0.3.9-5-gabc1234" ||
 	fail "README does not name both channels"
@@ -105,7 +112,7 @@ echo "ok   older publish refused, same version republishes"
 # push, so the first push is rejected; the retry must keep the
 # winner's stable and still land our test
 mkdir -p "$work/race/scripts" "$work/race/dist/feed/ipk/armv7" "$work/race/dist/feed/apk/armv7" "$work/bin"
-cp "$root/scripts/publish-feed.sh" "$work/race/scripts/"
+cp "$root/scripts/publish-feed.sh" "$root/scripts/kmvpn-installer-macos.command" "$work/race/scripts/"
 echo 0.4.1 > "$work/race/dist/feed/VERSION"
 echo stable3 > "$work/race/dist/feed/ipk/armv7/Packages.sig"
 echo stable3 > "$work/race/dist/feed/apk/armv7/packages.adb"
@@ -133,7 +140,7 @@ RACE=1 PATH="$work/bin:$PATH" CHANNEL=test sh scripts/publish-feed.sh >/dev/null
 [ -e "$work/raced" ] || fail "race never happened"
 [ "$(show VERSION)" = 0.4.1 ] || fail "retry clobbered the winning stable"
 [ "$(show test/VERSION)" = 0.3.9-9-gabc1234 ] || fail "retry did not publish test"
-[ "$(showzip kmvpn-installer-darwin-arm64)" = stable3 ] ||
+[ "$(show installer/kmvpn-installer-darwin-arm64)" = stable3 ] ||
 	fail "retry lost the winning stable installer"
 [ "$(git --git-dir="$work/feed.git" rev-list --count main)" = 1 ] ||
 	fail "feed history grew after retry"
