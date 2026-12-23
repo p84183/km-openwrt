@@ -15,9 +15,7 @@ out=dist/feed
 rm -rf dist/feed
 mkdir -p "$out"
 cp dist/VERSION "$out/VERSION"
-for k in km-openwrt.pem km-openwrt.usign.pub; do
-	[ ! -f "dist/$k" ] || cp "dist/$k" "$out/"
-done
+cp dist/km-openwrt.pem dist/km-openwrt.usign.pub "$out/"
 
 # "<sha256>  <name>" for every file, what "kmvpn feed sync" downloads
 list() {
@@ -45,7 +43,7 @@ for ipk in dist/kmvpn_*.ipk; do
 	cp "$apk" dist/luci-app-kmvpn-*.apk "$d/"
 	# mkndx checks the packages' signatures: trust our own key for that
 	set -- --output "$d/packages.adb"
-	if [ -n "$APK_SIGN_KEY" ] && [ -f dist/km-openwrt.pem ]; then
+	if [ -n "$APK_SIGN_KEY" ]; then
 		mkdir -p dist/apk-keys
 		cp dist/km-openwrt.pem dist/apk-keys/
 		set -- "$@" --keys-dir "$PWD/dist/apk-keys" --sign-key "$APK_SIGN_KEY"

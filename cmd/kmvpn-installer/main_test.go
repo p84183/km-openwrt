@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/hex"
 	"crypto/rand"
 	"errors"
 	"os"
@@ -296,7 +298,7 @@ func TestRestoreServices(t *testing.T) {
 		t.Skip("shell script")
 	}
 	dir := t.TempDir()
-	log := filepath.Join(dir, "log")
+	log := filepath.Join(root, "log")
 	for _, name := range []string{"kmvpn", "kmvpn-feed"} {
 		script := "#!/bin/sh\necho \"$(basename $0) $1\" >> \"$LOG\"\n"
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(script), 0o755); err != nil {
@@ -338,6 +340,105 @@ func TestShellQuote(t *testing.T) {
 	} {
 		if got := shellQuote(in); got != want {
 			t.Errorf("shellQuote(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// The embedded public keys must be the pinned ones from key/ in the
+// repo; go:embed cannot reach there, so this test is the drift guard.
+func TestEmbeddedKeysMatchRepo(t *testing.T) {
+	for name, embedded := range map[string][]byte{
+		"km-openwrt.pem": apkPubKey, "km-openwrt.usign.pub": usignPubKey,
+	} {
+		want, err := os.ReadFile(filepath.Join("..", "..", "key", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(embedded, want) {
+			t.Errorf("embedded %s differs from key/%s; copy it over (docs/FEED.md)", name, name)
+		}
+	}
+}
+
+// Run the router-side install script the way the router would, with
+// stub package managers: files.txt must be there and an uppercase
+// sha256 in it (and in Packages) must still verify -- both used to
+// make every install fail. apk must verify against the pinned key
+// directory before adding.
+func TestInstallScriptOnRouter(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script")
+	}
+	sum := func(s string) string {
+		h := sha256.Sum256([]byte(s))
+		return strings.ToUpper(hex.EncodeToString(h[:]))
+	}
+	for _, pm := range []string{"apk", "opkg"} {
+		root := t.TempDir()
+		dir := filepath.Join(root, "upload")
+		bin := filepath.Join(root, "bin")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(bin, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		log := filepath.Join(root, "log")
+		for _, name := range []string{"uci", "apk", "opkg", "usign"} {
+			script := "#!/bin/sh\necho \"" + name + " $*\" >> \"$LOG\"\n"
+			if name == "opkg" {
+				script += `[ "$1" = status ] && echo "Status: install user installed"; true` + "\n"
+			}
+			if err := os.WriteFile(filepath.Join(bin, name), []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		files := map[string]string{}
+		if pm == "apk" {
+			files["kmvpn-0.3.9-r0-armv7.apk"] = "KM"
+			files["luci-app-kmvpn-0.3.9-r0.apk"] = "LUCI"
+			files["km-openwrt.pem"] = string(apkPubKey)
+		} else {
+			files["kmvpn_0.3.9_armv7.ipk"] = "KM"
+			files["luci-app-kmvpn_0.3.9_all.ipk"] = "LUCI"
+			files["km-openwrt.usign.pub"] = string(usignPubKey)
+			files["Packages"] = "Package: kmvpn\nFilename: kmvpn_0.3.9_armv7.ipk\nSHA256sum: " + sum("KM") +
+				"\n\nPackage: luci-app-kmvpn\nFilename: luci-app-kmvpn_0.3.9_all.ipk\nSHA256sum: " + sum("LUCI") + "\n"
+			files["Packages.sig"] = "sig"
+		}
+		var list strings.Builder
+		for name, body := range files {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if strings.HasSuffix(name, ".apk") || strings.HasSuffix(name, ".ipk") ||
+				name == "Packages" || name == "Packages.sig" {
+				list.WriteString(sum(body) + "  " + name + "\n")
+			}
+		}
+		if err := os.WriteFile(filepath.Join(dir, "files.txt"), []byte(list.String()), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command("sh", "-s", "--", dir, pm, "0", "0", "0", "0")
+		cmd.Stdin = strings.NewReader(installScript)
+		cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "LOG="+log,
+			"KMVPN_APK_KEYS_DIR="+filepath.Join(root, "apk-keys"))
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%s: install script failed: %v\n%s", pm, err, out)
+		}
+		b, _ := os.ReadFile(log)
+		got := string(b)
+		if pm == "apk" {
+			if !strings.Contains(got, "apk --keys-dir keys verify ./kmvpn-0.3.9-r0-armv7.apk") ||
+				!strings.Contains(got, "apk add --force-reinstall") {
+				t.Errorf("apk log:\n%s", got)
+			}
+			if strings.Index(got, "verify") > strings.Index(got, "apk add") {
+				t.Errorf("apk add before verify:\n%s", got)
+			}
+		} else if !strings.Contains(got, "usign -V -q -m Packages -x Packages.sig -p km-openwrt.usign.pub") ||
+			!strings.Contains(got, "opkg install --force-reinstall") {
+			t.Errorf("opkg log:\n%s", got)
 		}
 	}
 }

@@ -111,12 +111,6 @@ func (c *Client) Version(ctx context.Context) (string, error) {
 	return v, nil
 }
 
-// File downloads one small file from the feed root (the public keys,
-// for the PC installer placing them on a fresh router).
-func (c *Client) File(ctx context.Context, name string, max int64) ([]byte, error) {
-	return c.get(ctx, name, max)
-}
-
 func truncate(s string, n int) string {
 	if r := []rune(s); len(r) > n {
 		return string(r[:n]) + "…"
@@ -187,7 +181,13 @@ func (c *Client) Sync(ctx context.Context, sub, dir string, logf func(string, ..
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	keep := map[string]bool{}
+	// files.txt itself lands in dir too: the PC installer uploads the
+	// whole directory and the router-side script re-checks every file
+	// against it there (it was missing, so that check could never pass)
+	if err := os.WriteFile(filepath.Join(dir, "files.txt"), b, 0o644); err != nil {
+		return err
+	}
+	keep := map[string]bool{"files.txt": true}
 	for _, e := range list {
 		keep[e.name] = true
 		dst := filepath.Join(dir, e.name)

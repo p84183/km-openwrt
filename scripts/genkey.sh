@@ -8,8 +8,12 @@
 #   gh secret set APK_SIGN_KEY < ~/.km-openwrt-keys/km-openwrt.key
 #   gh secret set OPKG_SIGN_KEY < ~/.km-openwrt-keys/km-openwrt.usign.key
 # A key that already exists is kept, so running it again only adds the missing one.
-# Keep the private key out of the repository. The public key (.pem) is what
-# routers install into /etc/apk/keys/; CI also publishes it as km-openwrt.pem.
+# Keep the private key out of the repository. The public keys' home is
+# key/km-openwrt.pem and key/km-openwrt.usign.pub in the repo (every
+# build ships them as the pinned keys, and CI refuses a signing secret
+# that does not match them); after generating new keys, copy the public
+# halves there and to cmd/kmvpn-installer/ (the installer's embedded
+# copies) -- see docs/FEED.md.
 set -e
 dir=${1:-$HOME/.km-openwrt-keys}
 key=$dir/km-openwrt.key pub=$dir/km-openwrt.pem

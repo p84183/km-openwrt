@@ -33,7 +33,7 @@ push 時 GitHub Actions 建置 ipk 與 apk；`v*` tag 會發 Release。本機建
 
 ### apk 簽章金鑰
 
-CI 用 secret `APK_SIGN_KEY`（ECDSA prime256v1 私鑰，PEM）簽 `.apk`，公鑰輸出為 `dist/km-openwrt.pem`。沒設 secret 時一般 build 產生未簽章套件，`v*` tag 則直接失敗。
+CI 用 secret `APK_SIGN_KEY`（ECDSA prime256v1 私鑰，PEM）簽 `.apk`；公鑰正本在 repo 的 `key/km-openwrt.pem`（與 `key/km-openwrt.usign.pub`），每次建置都包進套件當 pin 公鑰，私鑰與正本不符時建置失敗。PR 與 main 的建置不載入任何 secret、未簽章；只有 `v*` tag 的 release job 簽章發佈，缺 secret 直接失敗（見 [FEED.md](docs/FEED.md)）。
 
 ```bash
 scripts/genkey.sh      # 產生 ~/.km-openwrt-keys/km-openwrt.key 與 .pem（私鑰另外備份）

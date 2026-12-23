@@ -17,7 +17,9 @@ fi
 # routers refuse unsigned indexes, so never publish one
 ls "$feed"/ipk/*/Packages.sig >/dev/null 2>&1 || { echo "::error::opkg index is unsigned (secret OPKG_SIGN_KEY missing)"; exit 1; }
 ls "$feed"/apk/*/packages.adb >/dev/null 2>&1 || { echo "::error::no apk feed was built"; exit 1; }
-[ -f "$feed/km-openwrt.pem" ] || { echo "::error::apk packages are unsigned (secret APK_SIGN_KEY missing)"; exit 1; }
+# apk signing is gated by the CI release job, which refuses to build
+# without APK_SIGN_KEY; the pinned public key is always in the feed,
+# so its presence here proves nothing about the signatures
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT

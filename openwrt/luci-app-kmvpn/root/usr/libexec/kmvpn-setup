@@ -135,10 +135,18 @@ install_apk() {
 	for f in "$DIR"/luci-app-kmvpn-*.apk; do
 		[ -f "$f" ] && set -- "$@" "$f"
 	done
-	# apk checks each package's signature against /etc/apk/keys; the kmvpn
-	# package then installs the same key there
+	# pinned signature first: --keys-dir holds only the public key
+	# shipped in this package, so a package signed by any other key
+	# in /etc/apk/keys (OpenWrt's official ones included) is refused.
+	# apk add below still uses /etc/apk/keys for dependencies.
+	[ -f "$KEYS/km-openwrt.pem" ] || { echo "這個 luci-app-kmvpn 沒有簽章公鑰，請改用手動安裝"; return 1; }
+	mkdir -p "$DIR/keys"
+	cp "$KEYS/km-openwrt.pem" "$DIR/keys/km-openwrt.pem"
+	for f in "$@"; do
+		apk --keys-dir "$DIR/keys" verify "$f" >/dev/null || { echo "${f##*/} 不是用 km-openwrt 公鑰簽的，拒絕安裝"; return 1; }
+	done
+	# the kmvpn package then installs the same key in /etc/apk/keys
 	if [ ! -f "$APK_KEY" ]; then
-		[ -f "$KEYS/km-openwrt.pem" ] || { echo "這個 luci-app-kmvpn 沒有簽章公鑰，請改用手動安裝"; return 1; }
 		mkdir -p "${APK_KEY%/*}"
 		cp "$KEYS/km-openwrt.pem" "$APK_KEY"
 	fi
@@ -148,11 +156,14 @@ install_apk() {
 }
 
 install_opkg() {
-	local f name want
+	local f name want pub
 	[ -f "$DIR/Packages" ] && [ -f "$DIR/Packages.sig" ] || { echo "沒有收到 Packages 索引"; return 1; }
-	# .ipk files carry no signature: check the signed index, then that every
-	# package matches the checksum in it
-	usign -V -q -m "$DIR/Packages" -x "$DIR/Packages.sig" -P "$KEYS" || {
+	# .ipk files carry no signature: check the signed index against
+	# the one pinned key shipped in this package (-p, not -P a
+	# directory), then that every package matches the checksum in it
+	pub=
+	for f in "$KEYS"/*; do case "$f" in *.pem) ;; *) pub=$f ;; esac; done
+	[ -n "$pub" ] && usign -V -q -m "$DIR/Packages" -x "$DIR/Packages.sig" -p "$pub" || {
 		echo "Packages 簽章驗證失敗"
 		return 1
 	}
@@ -160,7 +171,7 @@ install_opkg() {
 	for f in "$DIR"/kmvpn_*.ipk "$DIR"/luci-app-kmvpn_*.ipk; do
 		[ -f "$f" ] || continue
 		name=${f##*/}
-		want=$(awk -v n="$name" '$1 == "Filename:" { hit = ($2 == n) } hit && $1 == "SHA256sum:" { print $2; exit }' "$DIR/Packages")
+		want=$(awk -v n="$name" '$1 == "Filename:" { hit = ($2 == n) } hit && $1 == "SHA256sum:" { print tolower($2); exit }' "$DIR/Packages")
 		[ -n "$want" ] && [ "$want" = "$(sha256sum "$f" | cut -d' ' -f1)" ] || { echo "$name 的 checksum 跟簽章過的 Packages 不符"; return 1; }
 		set -- "$@" "$f"
 	done

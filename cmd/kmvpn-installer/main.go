@@ -7,6 +7,7 @@ package main
 import (
 	"bytes"
 	"context"
+	_ "embed"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -28,6 +29,18 @@ import (
 )
 
 var version = "dev"
+
+// The pinned public keys, embedded in the binary: the feed is not a
+// trust root, so the key that verifies its packages never comes from
+// the feed itself. Source of truth is key/ in the repo; these copies
+// exist because go:embed cannot reach outside the package, and a test
+// keeps them identical. Updating the keys: docs/FEED.md.
+//
+//go:embed km-openwrt.pem
+var apkPubKey []byte
+
+//go:embed km-openwrt.usign.pub
+var usignPubKey []byte
 
 // config is the installer file: installer data outside, the shared
 // settings document (docs/SETTINGS.md) inside "settings", passed to
@@ -361,18 +374,20 @@ restore_services() {
 
 // installScript runs on the router with the uploaded files in $1.
 // Same checks as kmvpn-setup/kmvpn-upgrade: files.txt checksums, then
-// apk signature (key placed only when missing) or the usign-signed
-// Packages index. Kill switch stays blocking while kmvpn is replaced.
+// the pinned apk signature (embedded key; placed in /etc/apk/keys only
+// when missing) or the usign-signed Packages index. Kill switch stays
+// blocking while kmvpn is replaced.
 const installScript = restoreScript + `
 set -u
 dir=$1 pm=$2
 cd "$dir" || exit 1
 for f in *; do
   [ "$f" = files.txt ] && continue
-  case "$f" in *.apk|*.ipk|Packages|Packages.sig) ;;
-    *) continue ;;
+  case "$f" in km-openwrt.pem|km-openwrt.usign.pub) continue ;;
+    kmvpn-*.apk|luci-app-kmvpn-*.apk|kmvpn_*.ipk|luci-app-kmvpn_*.ipk|Packages|Packages.sig) ;;
+    *) echo "不認識的檔案 $f，拒絕安裝"; exit 1 ;;
   esac
-  want=$(awk -v n="$f" '$2 == n { print $1; exit }' files.txt)
+  want=$(awk -v n="$f" '$2 == n { print tolower($1); exit }' files.txt)
   [ -n "$want" ] && [ "$want" = "$(sha256sum "$f" | cut -d' ' -f1)" ] || {
     echo "$f 的 checksum 跟 files.txt 不符"; exit 1; }
 done
@@ -386,8 +401,19 @@ if [ "$(uci -q get kmvpn.main.enabled)" = 1 ]; then
 fi
 rc=0
 if [ "$pm" = apk ]; then
-  if [ ! -f /etc/apk/keys/km-openwrt.pem ]; then
-    mkdir -p /etc/apk/keys && cp km-openwrt.pem /etc/apk/keys/km-openwrt.pem || rc=1
+  # pinned signature first: --keys-dir holds only the public key
+  # embedded in the installer, never one from the feed or whatever
+  # else is in /etc/apk/keys. apk add still uses /etc/apk/keys, so
+  # dependencies can come from the official repositories.
+  mkdir -p keys && cp km-openwrt.pem keys/km-openwrt.pem || rc=1
+  if [ $rc = 0 ]; then
+    for f in ./kmvpn-*.apk ./luci-app-kmvpn-*.apk; do
+      apk --keys-dir keys verify "$f" >/dev/null || { echo "$f 不是用 km-openwrt 公鑰簽的，拒絕安裝"; rc=1; }
+    done
+  fi
+  apk_keys=${KMVPN_APK_KEYS_DIR:-/etc/apk/keys}
+  if [ $rc = 0 ] && [ ! -f "$apk_keys/km-openwrt.pem" ]; then
+    mkdir -p "$apk_keys" && cp km-openwrt.pem "$apk_keys/km-openwrt.pem" || rc=1
   fi
   [ $rc = 0 ] && { apk update >/dev/null 2>&1; apk add --force-reinstall ./kmvpn-*.apk ./luci-app-kmvpn-*.apk || rc=1; }
 else
@@ -398,7 +424,7 @@ else
   if [ $rc = 0 ]; then
     for f in ./*.ipk; do
       name=${f#./}
-      want=$(awk -v n="$name" '$1 == "Filename:" { hit = ($2 == n) } hit && $1 == "SHA256sum:" { print $2; exit }' Packages)
+      want=$(awk -v n="$name" '$1 == "Filename:" { hit = ($2 == n) } hit && $1 == "SHA256sum:" { print tolower($2); exit }' Packages)
       [ -n "$want" ] && [ "$want" = "$(sha256sum "$f" | cut -d' ' -f1)" ] || {
         echo "$name 的 checksum 跟簽章過的 Packages 不符"; rc=1; }
     done
@@ -450,13 +476,9 @@ func install(r remote, c *config, info *routerInfo, latest string, out io.Writer
 	}); err != nil {
 		return fmt.Errorf("從 feed 下載失敗: %w", err)
 	}
-	keyName := "km-openwrt.usign.pub"
+	keyName, key := "km-openwrt.usign.pub", usignPubKey
 	if info.pm == "apk" {
-		keyName = "km-openwrt.pem"
-	}
-	key, err := fc.File(ctx, keyName, 64<<10)
-	if err != nil {
-		return fmt.Errorf("從 feed 下載公鑰失敗: %w", err)
+		keyName, key = "km-openwrt.pem", apkPubKey
 	}
 
 	tmp, err := remoteTempDir(r)

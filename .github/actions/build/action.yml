@@ -1,0 +1,305 @@
+name: build packages
+description: >-
+  Test and build the kmvpn packages. mode plain (PR and branch push)
+  loads no secret and builds unsigned packages without the embedded
+  feed token; mode verify (workflow_dispatch) loads the signing keys
+  and feed token and checks them but publishes nothing; mode release
+  (v* tag push only) signs, releases and publishes the feed. The
+  caller job decides the mode and passes secrets only for verify and
+  release, so PR code never runs with a secret in reach.
+inputs:
+  mode:
+    description: plain, verify or release
+    required: true
+  apk_sign_key:
+    description: APK_SIGN_KEY secret (verify/release only)
+    default: ''
+  opkg_sign_key:
+    description: OPKG_SIGN_KEY secret (verify/release only)
+    default: ''
+  feed_token:
+    description: FEED_TOKEN secret (verify/release only)
+    default: ''
+  feed_deploy_key:
+    description: FEED_DEPLOY_KEY secret (release only)
+    default: ''
+runs:
+  using: composite
+  steps:
+    - name: No new secrets in the repo
+      shell: bash
+      run: sh scripts/check-secrets.sh && sh scripts/test-check-secrets.sh
+    - uses: actions/setup-go@v7
+      with:
+        go-version-file: go.mod
+    - shell: bash
+      run: go vet ./... && go test -race ./...
+    - name: LuCI settings page syntax
+      shell: bash
+      run: node --check openwrt/luci-app-kmvpn/htdocs/luci-static/resources/view/kmvpn/settings.js && node scripts/test-settings-js.js
+    - name: kmvpn-upgrade version comparison
+      shell: bash
+      run: sh scripts/test-upgrade-version.sh
+    - name: Automatic update default for new installs only
+      shell: bash
+      run: sh scripts/test-auto-update-default.sh
+    - name: Kill switch rules in a real kernel (network namespaces)
+      shell: bash
+      run: |
+        command -v nft >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq nftables; }
+        go build -o "$RUNNER_TEMP/kmvpn" ./cmd/kmvpn
+        sudo scripts/test-guard-netns.sh "$RUNNER_TEMP/kmvpn"
+    - name: Fetch apk-tools from the OpenWrt SDK
+      shell: bash
+      run: |
+        mkdir -p "$RUNNER_TEMP/sdk"
+        curl -fsSL "$OPENWRT_SDK" | tar --zstd -x -C "$RUNNER_TEMP/sdk" --strip-components=1 --wildcards '*/staging_dir/host/*'
+        echo "APK=$RUNNER_TEMP/sdk/staging_dir/host/bin/apk" >> "$GITHUB_ENV"
+        "$RUNNER_TEMP/sdk/staging_dir/host/bin/apk" --version
+    - name: Our public key in /etc/apk/keys survives removing kmvpn
+      shell: bash
+      run: sudo env APK="$APK" scripts/test-apk-keys.sh
+    - name: Load the apk signing key
+      if: inputs.mode != 'plain'
+      env:
+        MODE: ${{ inputs.mode }}
+        APK_SIGN_KEY_PEM: ${{ inputs.apk_sign_key }}
+      shell: bash
+      run: |
+        if [ -z "$APK_SIGN_KEY_PEM" ]; then
+          echo "::warning::secret APK_SIGN_KEY is not set: .apk packages will be unsigned (see scripts/genkey.sh)"
+          case "$MODE" in release) echo "::error::refusing to release unsigned .apk packages"; exit 1 ;; esac
+          exit 0
+        fi
+        umask 077
+        printf '%s\n' "$APK_SIGN_KEY_PEM" > "$RUNNER_TEMP/apk-sign.key"
+        echo "APK_SIGN_KEY=$RUNNER_TEMP/apk-sign.key" >> "$GITHUB_ENV"
+    - name: Refresh the built-in line list from the API
+      shell: bash
+      run: |
+        if scripts/update-lines.sh; then
+          cat openwrt/kmvpn/files/usr/share/kmvpn/lines.json
+          git diff --stat
+        else
+          echo "::warning::GetLines failed: packaging the committed lines.json"
+          git checkout -- openwrt/kmvpn/files/usr/share/kmvpn/lines.json
+        fi
+    - name: Load the opkg feed signing key
+      if: inputs.mode != 'plain'
+      env:
+        OPKG_SIGN_KEY_USIGN: ${{ inputs.opkg_sign_key }}
+      shell: bash
+      run: |
+        if [ -z "$OPKG_SIGN_KEY_USIGN" ]; then
+          echo "::warning::secret OPKG_SIGN_KEY is not set: the opkg feed index will be unsigned (see docs/FEED.md)"
+          exit 0
+        fi
+        umask 077
+        printf '%s\n' "$OPKG_SIGN_KEY_USIGN" > "$RUNNER_TEMP/opkg-sign.key"
+        echo "OPKG_SIGN_KEY=$RUNNER_TEMP/opkg-sign.key" >> "$GITHUB_ENV"
+    - name: Load the embedded feed token (release and manual verify builds)
+      if: inputs.mode != 'plain'
+      env:
+        FEED_TOKEN_VALUE: ${{ inputs.feed_token }}
+      shell: bash
+      run: |
+        if [ -z "$FEED_TOKEN_VALUE" ]; then
+          echo "::error::secret FEED_TOKEN is not set: refusing to build a luci-app-kmvpn without the embedded feed token (see docs/FEED.md)"
+          exit 1
+        fi
+        umask 077
+        printf '%s\n' "$FEED_TOKEN_VALUE" > "$RUNNER_TEMP/feed-token"
+        echo "FEED_TOKEN_FILE=$RUNNER_TEMP/feed-token" >> "$GITHUB_ENV"
+    - shell: bash
+      run: ./build.sh
+    - name: Build the PC installer (Windows/macOS/Linux)
+      shell: bash
+      run: |
+        version=$(git describe --tags --always --dirty 2>/dev/null | sed 's/^v//')
+        case "$version" in [0-9]*) ;; *) version="0.0.0-$version" ;; esac
+        for t in windows/amd64 darwin/arm64 darwin/amd64 linux/amd64 linux/arm64; do
+          out="dist/kmvpn-installer-${t%/*}-${t#*/}"
+          [ "${t%/*}" = windows ] && out="$out.exe"
+          CGO_ENABLED=0 GOOS=${t%/*} GOARCH=${t#*/} go build -trimpath \
+            -ldflags "-s -w -X main.version=$version" -o "$out" ./cmd/kmvpn-installer
+        done
+        ls -lh dist/kmvpn-installer-*
+    - name: The kmvpn packages run preinst before unpacking (auto-update default record)
+      shell: bash
+      run: |
+        # DECISIONS D6f: preinst records the existing auto_upgrade
+        # settings before the conffile can be replaced. Assert on the
+        # built packages, not the build scripts, so a packaging
+        # regression cannot silently drop it. Scripts are embedded
+        # whether or not the packages are signed, so no condition.
+        found=
+        for f in dist/kmvpn_*.ipk; do
+          [ -f "$f" ] || continue
+          found=1
+          tar -xzOf "$f" ./control.tar.gz | tar -tzf - > "$RUNNER_TEMP/control.txt"
+          grep -qx './preinst' "$RUNNER_TEMP/control.txt" || { echo "::error::$f: no preinst in control.tar.gz"; cat "$RUNNER_TEMP/control.txt"; exit 1; }
+          tar -xzOf "$f" ./control.tar.gz | tar -xzOf - ./preinst > "$RUNNER_TEMP/preinst"
+          grep -q 'kmvpn-feed-prev' "$RUNNER_TEMP/preinst" || { echo "::error::$f: preinst is not the update-settings record script"; exit 1; }
+        done
+        [ -n "$found" ] || { echo "::error::no dist/kmvpn_*.ipk built"; exit 1; }
+        found=
+        for f in dist/kmvpn-*.apk; do
+          [ -f "$f" ] || continue
+          found=1
+          "$APK" adbdump "$f" > "$RUNNER_TEMP/pkg.txt"
+          for s in pre-install pre-upgrade; do
+            awk -v s="$s:" '$1 == s { on = 1; next } on && /^ *[a-z-]+:/ && $1 !~ /^#/ { on = 0 } on' "$RUNNER_TEMP/pkg.txt" > "$RUNNER_TEMP/script.txt"
+            grep -q 'kmvpn-feed-prev' "$RUNNER_TEMP/script.txt" || { echo "::error::$f: $s script is not the update-settings record script"; sed -n '/scripts:/,+12p' "$RUNNER_TEMP/pkg.txt"; exit 1; }
+          done
+        done
+        [ -n "$found" ] || { echo "::error::no dist/kmvpn-*.apk built"; exit 1; }
+    - name: Check the embedded feed token is root-only in the packages
+      if: env.FEED_TOKEN_FILE != ''
+      shell: bash
+      run: |
+        # ipk: data.tar.gz listing must show -rw------- for feed-token
+        for f in dist/luci-app-kmvpn_*.ipk; do
+          tar -xzOf "$f" ./data.tar.gz | tar -tzvf - > "$RUNNER_TEMP/ipk.txt"
+          grep 'usr/share/kmvpn-setup/feed-token$' "$RUNNER_TEMP/ipk.txt"
+          grep -q '^-rw------- .*usr/share/kmvpn-setup/feed-token$' "$RUNNER_TEMP/ipk.txt" || { echo "::error::$f: feed-token is not 0600"; exit 1; }
+        done
+        # apk: adbdump acl mode for feed-token must be 0600
+        for f in dist/luci-app-kmvpn-*.apk; do
+          "$APK" adbdump "$f" > "$RUNNER_TEMP/apk.txt"
+          mode=$(awk '/name: feed-token$/{found=1} found && /mode:/{print $2; exit}' "$RUNNER_TEMP/apk.txt")
+          echo "$f: feed-token mode $mode"
+          [ "$mode" = "0600" ] || { echo "::error::$f: feed-token is not 0600"; exit 1; }
+        done
+    - name: No embedded feed token in a plain build
+      if: inputs.mode == 'plain'
+      shell: bash
+      run: |
+        # a PR/branch build loads no secret, so the LuCI packages it
+        # produces must not carry the feed token either
+        for f in dist/luci-app-kmvpn_*.ipk; do
+          if tar -xzOf "$f" ./data.tar.gz | tar -tzf - | grep -q 'feed-token$'; then
+            echo "::error::$f: feed-token embedded in a plain build"; exit 1
+          fi
+        done
+        echo "no feed-token in plain-build packages"
+    - name: Package internal name/version and pinned keys
+      shell: bash
+      run: |
+        # kmvpn-upgrade reads the first name:/version: of apk adbdump
+        # and Package:/Version: of the ipk control, and refuses a
+        # package that is not kmvpn/luci-app-kmvpn at the feed version;
+        # assert that reading against the real built packages, and
+        # that the pinned public keys ship inside kmvpn
+        ver=$(cat dist/VERSION)
+        apkver=$(echo "$ver" | sed -E 's/^([0-9.]+)-([0-9]+)-g[0-9a-f]+.*/\1_p\2/; s/^([0-9.]+)(_p[0-9]+)?.*/\1\2/')-r0
+        for pair in "kmvpn dist/kmvpn_*.ipk" "luci-app-kmvpn dist/luci-app-kmvpn_*.ipk"; do
+          set -- $pair
+          for f in $2; do
+            tar -xzOf "$f" ./control.tar.gz | tar -xzOf - ./control > "$RUNNER_TEMP/control"
+            grep -qx "Package: $1" "$RUNNER_TEMP/control" || { echo "::error::$f: internal name is not $1"; cat "$RUNNER_TEMP/control"; exit 1; }
+            grep -qx "Version: $ver" "$RUNNER_TEMP/control" || { echo "::error::$f: internal version is not $ver"; cat "$RUNNER_TEMP/control"; exit 1; }
+            break
+          done
+        done
+        tar -xzOf dist/kmvpn_*_x86_64.ipk ./data.tar.gz | tar -tzf - > "$RUNNER_TEMP/data.txt"
+        grep -q 'usr/share/kmvpn/km-openwrt-pin.pem$' "$RUNNER_TEMP/data.txt" || { echo "::error::kmvpn ipk has no pinned apk key"; exit 1; }
+        grep -q 'usr/share/kmvpn/km-openwrt-pin.usign.pub$' "$RUNNER_TEMP/data.txt" || { echo "::error::kmvpn ipk has no pinned usign key"; exit 1; }
+        for pair in "kmvpn dist/kmvpn-*.apk" "luci-app-kmvpn dist/luci-app-kmvpn-*.apk"; do
+          set -- $pair
+          for f in $2; do
+            "$APK" adbdump "$f" > "$RUNNER_TEMP/pkg.txt"
+            name=$(awk '$1 == "name:" { print $2; exit }' "$RUNNER_TEMP/pkg.txt")
+            pver=$(awk '$1 == "version:" { print $2; exit }' "$RUNNER_TEMP/pkg.txt")
+            echo "$f: adbdump name=$name version=$pver (want $1 $apkver)"
+            [ "$name" = "$1" ] && [ "$pver" = "$apkver" ] || { echo "::error::$f: adbdump first name/version mismatch"; exit 1; }
+            break
+          done
+        done
+        "$APK" adbdump dist/kmvpn-*-x86_64.apk > "$RUNNER_TEMP/pkg.txt"
+        grep -qE 'name: km-openwrt-pin\.pem$' "$RUNNER_TEMP/pkg.txt" || { echo "::error::kmvpn apk has no pinned apk key"; exit 1; }
+        grep -qE 'name: km-openwrt-pin\.usign\.pub$' "$RUNNER_TEMP/pkg.txt" || { echo "::error::kmvpn apk has no pinned usign key"; exit 1; }
+    - name: Check the embedded feed token works against the feed repo
+      if: inputs.mode == 'verify'
+      env:
+        FEED_REPO: ${{ vars.FEED_REPO || 'p84183/km-openwrt-feed' }}
+      shell: bash
+      run: |
+        code=$(printf 'header = "Authorization: Bearer %s"\n' "$(cat "$FEED_TOKEN_FILE")" |
+          curl -s -o /dev/null -w '%{http_code}' -K - \
+            -H 'Accept: application/vnd.github+json' \
+            "https://api.github.com/repos/$FEED_REPO")
+        echo "GET /repos/$FEED_REPO -> HTTP $code"
+        [ "$code" = "200" ] || { echo "::error::FEED_TOKEN cannot read $FEED_REPO (HTTP $code)"; exit 1; }
+    - name: Assemble the package feed
+      shell: bash
+      run: scripts/mkfeed.sh
+    - name: Check the .apk signatures
+      if: env.APK_SIGN_KEY != ''
+      shell: bash
+      run: |
+        mkdir -p "$RUNNER_TEMP/keys"
+        cp dist/km-openwrt.pem "$RUNNER_TEMP/keys/"
+        for f in dist/*.apk; do "$APK" --keys-dir "$RUNNER_TEMP/keys" verify "$f"; done
+    - name: Check that the files in the .apk packages belong to root
+      shell: bash
+      run: |
+        for f in dist/*.apk; do
+          "$APK" adbdump "$f" > "$RUNNER_TEMP/pkg.txt"
+          grep -A3 "acl:" "$RUNNER_TEMP/pkg.txt" | sort | uniq -c
+          if grep -E "nobody|nogroup|(user|group): runner" "$RUNNER_TEMP/pkg.txt"; then echo "::error::$f: files not owned by root"; exit 1; fi
+        done
+    - name: The kmvpn .apk ships km-openwrt-kmvpn.pem and runs the postinst on install and upgrade
+      shell: bash
+      run: |
+        # DECISIONS D6c: never km-openwrt.pem (the hand-placed name); the
+        # postinst, which keeps an unowned km-openwrt.pem, must be both scripts
+        for f in dist/kmvpn-*.apk; do
+          "$APK" adbdump "$f" > "$RUNNER_TEMP/pkg.txt"
+          grep -n 'km-openwrt' "$RUNNER_TEMP/pkg.txt" | grep -v '#' || true
+          grep -qE 'name: km-openwrt-kmvpn\.pem$' "$RUNNER_TEMP/pkg.txt" || { echo "::error::$f: no /etc/apk/keys/km-openwrt-kmvpn.pem"; exit 1; }
+          if grep -qE 'name: km-openwrt\.pem$' "$RUNNER_TEMP/pkg.txt"; then echo "::error::$f: ships km-openwrt.pem"; exit 1; fi
+          for s in post-install post-upgrade; do
+            awk -v s="$s:" '$1 == s { on = 1; next } on && /^ *[a-z-]+:/ && $1 !~ /^#/ { on = 0 } on' "$RUNNER_TEMP/pkg.txt" > "$RUNNER_TEMP/script.txt"
+            grep -q 'apk key: begin' "$RUNNER_TEMP/script.txt" || { echo "::error::$f: $s script lacks the apk key lines"; sed -n '/scripts:/,+12p' "$RUNNER_TEMP/pkg.txt"; exit 1; }
+          done
+        done
+    - name: Check that apk can read the feed index
+      if: env.APK_SIGN_KEY != ''
+      shell: bash
+      run: |
+        idx=dist/feed/apk/x86_64/packages.adb
+        "$APK" --keys-dir "$RUNNER_TEMP/keys" verify "$idx"
+        "$APK" adbdump "$idx" | tee "$RUNNER_TEMP/index.txt"
+        grep -q 'name: kmvpn$' "$RUNNER_TEMP/index.txt"
+        grep -q 'name: luci-app-kmvpn$' "$RUNNER_TEMP/index.txt"
+    - if: always()
+      shell: bash
+      run: rm -f "$RUNNER_TEMP/apk-sign.key" "$RUNNER_TEMP/opkg-sign.key" "$RUNNER_TEMP/feed-token"
+    - if: inputs.mode != 'verify'
+      uses: actions/upload-artifact@v7
+      with:
+        name: packages
+        retention-days: 3
+        path: |
+          dist/*.ipk
+          dist/*.apk
+          dist/km-openwrt.pem
+          dist/km-openwrt.usign.pub
+          dist/kmvpn-installer-*
+    - if: inputs.mode == 'release'
+      uses: softprops/action-gh-release@v3
+      with:
+        files: |
+          dist/*.ipk
+          dist/*.apk
+          dist/km-openwrt.pem
+          dist/km-openwrt.usign.pub
+          dist/kmvpn-installer-*
+    - name: Publish the package feed
+      if: inputs.mode == 'release'
+      env:
+        FEED_DEPLOY_KEY: ${{ inputs.feed_deploy_key }}
+        FEED_REPO: ${{ vars.FEED_REPO || 'p84183/km-openwrt-feed' }}
+      shell: bash
+      run: scripts/publish-feed.sh
+
