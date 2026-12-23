@@ -98,8 +98,10 @@ done
 # With FEED_TOKEN_FILE set it also carries the private feed's read-only token
 # as the default (never shown or written to the config; the token field is
 # left empty to use it), so installing the LuCI package alone is enough.
-# That makes the LuCI package itself a secret; CI only embeds it on tag
-# builds (secret FEED_TOKEN, see docs/FEED.md).
+# That makes the LuCI package itself a secret; CI embeds it on tag
+# (stable), main (test) and verify dispatch builds (verify only
+# checks it, never uploads or publishes), never on PR builds
+# (secret FEED_TOKEN, see docs/FEED.md).
 rm -rf dist/luci-keys && mkdir -p dist/luci-keys/usr/share/kmvpn-setup/keys
 cp dist/km-openwrt.pem dist/luci-keys/usr/share/kmvpn-setup/keys/km-openwrt.pem
 cp dist/km-openwrt.usign.pub "dist/luci-keys/usr/share/kmvpn-setup/keys/$fp"

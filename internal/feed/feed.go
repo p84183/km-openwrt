@@ -5,7 +5,8 @@
 // the contents API), which apk and opkg cannot do by themselves: opkg's
 // uclient-fetch only sends credentials after a 401, and GitHub answers 404.
 //
-// Layout under the base URL:
+// Layout under the base URL (the stable channel; the test channel is
+// the same layout under test/, see ChannelURL and docs/FEED.md):
 //
 //	VERSION                    version of the packages in the feed
 //	<apk|ipk>/<label>/files.txt  "<sha256>  <name>" for every file of that directory
@@ -33,6 +34,29 @@ import (
 // DefaultURL is the private feed repository, read through the GitHub
 // contents API (needs a token with read access to its contents).
 const DefaultURL = "https://api.github.com/repos/p84183/km-openwrt-feed/contents"
+
+// Update channels: stable is the feed root (tag builds; old routers
+// that know nothing of channels keep reading it), test is the test/
+// subdirectory (main builds). Same signing keys and token either way.
+const (
+	ChannelStable = "stable"
+	ChannelTest   = "test"
+)
+
+// ChannelURL is the base URL of one channel under a feed root ("" =
+// DefaultURL). Anything but stable/test is refused, never guessed.
+func ChannelURL(base, channel string) (string, error) {
+	if base == "" {
+		base = DefaultURL
+	}
+	switch channel {
+	case "", ChannelStable:
+		return strings.TrimRight(base, "/"), nil
+	case ChannelTest:
+		return strings.TrimRight(base, "/") + "/test", nil
+	}
+	return "", fmt.Errorf("channel 必須是 stable 或 test（%q）", channel)
+}
 
 type Client struct {
 	URL   string // base URL, without trailing slash

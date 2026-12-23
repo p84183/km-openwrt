@@ -438,6 +438,16 @@ function fmtTime(t) {
 	return t ? new Date(t * 1000).toLocaleString() : '-';
 }
 
+// same version ignoring the commit hash: 0.3.9-5-gabc1234 installed
+// and 0.3.9-5-gdef5678 on the feed are equal, not a downgrade
+function sameVersion(a, b) {
+	var norm = function(v) {
+		return String(v || '').replace(/_p([0-9]+)(-r[0-9]+)?$/, '-$1')
+			.replace(/-g[0-9a-f]+/, '').replace(/-(r[0-9]+|dirty)$/, '');
+	};
+	return !!a && norm(a) == norm(b);
+}
+
 function canUpgrade(u) {
 	// newer: kmvpn-upgrade compares the versions (an older feed is no update)
 	return u.latest && !u.error && u.newer && u.state != 'upgrading';
@@ -464,13 +474,15 @@ function renderUpgrade(node, u, note, busy) {
 		result = E('span', { 'style': 'color:red' }, [ u.error ]);
 	else if (u.newer)
 		result = E('strong', {}, _('New version available'));
-	else if (u.latest == u.current)
+	else if (sameVersion(u.latest, u.current))
 		// not newer (checked above) and kmvpn matches the feed: the
 		// LuCI package is current, newer, absent, or unreadable --
 		// none of those is "the source has an older version"
 		result = _('Up to date');
 	else
-		result = _('The update source has an older version');
+		// e.g. switched back to stable while a newer test build is
+		// installed: say so, and that nothing downgrades by itself
+		result = _('The update source has an older version; it will not downgrade automatically');
 
 	var rows = [
 		[ _('Installed KM VPN version'), [ u.current || '-' ] ]
@@ -478,7 +490,7 @@ function renderUpgrade(node, u, note, busy) {
 	if (u.ui_current)
 		rows.push([ _('Installed LuCI version'), [ u.ui_current ] ]);
 	rows.push(
-		[ _('Latest version'), [ u.latest || '-' ] ],
+		[ _('Latest version'), [ (u.latest || '-') + (u.channel ? ' (' + u.channel + ')' : '') ] ],
 		[ _('Last checked'), E([], [ fmtTime(u.checked), ' · ', result ]) ]
 	);
 	if (u.state == 'done' || u.state == 'failed')
@@ -1287,6 +1299,39 @@ return view.extend({
 		var upgradeNode = E('div', {}, E('em', {}, _('Loading…')));
 		o = fs_.option(form.DummyValue, '_upgrade', _('Version'));
 		o.renderWidget = function() { return upgradeNode; };
+
+		o = fs_.option(form.ListValue, 'channel', _('Update channel'),
+			_('Stable: release versions. Test: the newest main build, which may be unstable. Switching saves immediately and checks that channel; automatic updates follow it. Switching back to stable while a newer test version is installed does not downgrade automatically.'));
+		o.value('stable', _('Stable'));
+		o.value('test', _('Test'));
+		o.default = 'stable';
+		o.rmempty = false;
+		// kmvpn-upgrade reads the saved config, so persist the choice
+		// before re-checking (this also applies any other saved changes)
+		o.onchange = function(ev, section_id, value) {
+			var prev = uci.get('kmvpn_feed', 'feed', 'channel') || 'stable';
+			var saved = false;
+			uci.set('kmvpn_feed', 'feed', 'channel', value);
+			return uci.save().then(function() { saved = true; return uci.apply(); })
+				.then(function() { return checkUpgrade(upgradeNode); })
+				.catch(function(e) {
+					// not saved: put the select (and the staged value)
+					// back and say why, instead of showing a switch
+					// that never happened. Once save() succeeded the
+					// config file already has the new channel (and
+					// kmvpn-upgrade reads it), so an apply() failure
+					// keeps the new value on screen to match the file
+					// instead of a later form Save writing prev back.
+					if (!saved) {
+						uci.set('kmvpn_feed', 'feed', 'channel', prev);
+						if (ev && ev.target)
+							ev.target.value = prev;
+					}
+					return readUpgrade().then(function(u) {
+						renderUpgrade(upgradeNode, u, String(e.message || e));
+					});
+				});
+		};
 
 		o = fs_.option(form.Flag, 'auto_upgrade', _('Automatic update'),
 			_('Every day at the time below, install a new version if there is one. <strong>The VPN disconnects for a few seconds while updating</strong>; with the kill switch on, LAN devices have no internet during that time instead of bypassing the VPN. If the update fails, the VPN is started again and it tries again the next day. On a new install this is on by default, at 04:00; routers installed before keep their own setting and time. Keeping it on is recommended, so fixes arrive without you having to check.'));

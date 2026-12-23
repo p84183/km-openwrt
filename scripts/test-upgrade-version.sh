@@ -7,8 +7,8 @@ set -u
 root=$(cd "$(dirname "$0")/.." && pwd)
 src="$root/openwrt/kmvpn/files/usr/sbin/kmvpn-upgrade"
 
-# ver_key, norm_ver, newer_than, is_newer, ui_version
-eval "$(sed -n '/^ver_key() {/,/^}/p; /^norm_ver() {/,/^}/p; /^newer_than() {/,/^}/p; /^is_newer() {/,/^}/p; /^ui_version() {/,/^}/p' "$src")"
+# ver_key, norm_ver, newer_than, same_ver, is_newer, ui_version
+eval "$(sed -n '/^ver_key() {/,/^}/p; /^norm_ver() {/,/^}/p; /^newer_than() {/,/^}/p; /^same_ver() {/,/^}/p; /^is_newer() {/,/^}/p; /^ui_version() {/,/^}/p' "$src")"
 
 fail=0
 check() { # description expected(0=newer,1=not) latest current ui_current
@@ -43,12 +43,27 @@ check "ui unreadable, kmvpn old" 0 0.3.5 0.3.4 "unknown"
 check "kmvpn unreadable differs" 0 0.3.5 "dev" 0.3.5
 check "dirty build"             1 0.3.5 0.3.5-dirty 0.3.5
 check "no latest"               1 "" 0.3.5 0.3.4
+# cross-channel: a test build is commits after the stable tag, so it
+# is newer than that stable and older than the next stable; switching
+# back to stable is a downgrade (no update), never a silent install
+check "test newer than stable"  0 0.3.9-5-gabc1234 0.3.9 0.3.9
+check "stable after test"       1 0.3.9 0.3.9-5-gabc1234 0.3.9-5
+check "next stable after test"  0 0.4.0 0.3.9-5-gabc1234 0.3.9-5
+check "newer test build"        0 0.3.9-9-gdef5678 0.3.9-5-gabc1234 0.3.9-5
+# same N, another hash: equal, never an update in either direction
+check "same N other hash"        1 0.3.9-5-gdef5678 0.3.9-5-gabc1234 0.3.9-5
 
 # norm_ver display spelling
 [ "$(norm_ver 0.3.5_p10-r0)" = "0.3.5-10" ] || { echo "FAIL norm_ver _p"; fail=1; }
 [ "$(norm_ver 0.3.5-r0)" = "0.3.5" ] || { echo "FAIL norm_ver -r"; fail=1; }
 [ "$(norm_ver 0.3.5-10-gabcdef0)" = "0.3.5-10-gabcdef0" ] || { echo "FAIL norm_ver ipk"; fail=1; }
 echo "ok   norm_ver"
+# same_ver: the message in locked_check_and_install keys off this, so
+# equal-with-another-hash reads as up to date, not as a downgrade
+same_ver 0.3.9-5-gdef5678 0.3.9-5-gabc1234 || { echo "FAIL same_ver same N"; fail=1; }
+same_ver 0.3.9 0.3.9-5-gabc1234 && { echo "FAIL same_ver stable vs test"; fail=1; }
+same_ver dev 0.3.9 && { echo "FAIL same_ver unreadable"; fail=1; }
+echo "ok   same_ver"
 
 # ui_version parsing, with stub package managers first in PATH
 stub=$(mktemp -d)
@@ -94,6 +109,7 @@ trap 'rm -rf "$stub" "$work"' EXIT
 DIR=$work
 LOG=$work/upgrade.log
 url=https://example.invalid
+channel=stable
 force=
 hold_calls=0
 hold_kill_switch() { hold_calls=$((hold_calls + 1)); }
@@ -115,8 +131,9 @@ opkg() {
 	install) echo "$*" > "$work/opkg-install.args"; return "${opkg_rc:-0}" ;;
 	esac
 }
-kmvpn_stub() { # feed sync -url U -path <apk|ipk>/ARCH -dir D
+kmvpn_stub() { # feed sync -url U -channel C -path <apk|ipk>/ARCH -dir D
 	local d= path=
+	echo "$*" > "$work/feed-sync.args"
 	while [ $# -gt 0 ]; do
 		case "$1" in -dir) d=$2 ;; -path) path=$2 ;; esac
 		shift
@@ -313,6 +330,26 @@ grep -q 'apk add --upgrade --force-reinstall' "$work/apk.args" ||
 	{ echo "FAIL apk -f args: $(cat "$work/apk.args")"; fail=1; }
 echo "ok   -f force-reinstalls on apk and opkg"
 force=
+
+# the selected channel reaches the feed download, both package paths
+channel=test current=0.3.4 latest=0.3.5 ui_current=0.3.4
+upgrade_opkg "$url" armv7
+grep -q -- '-channel test' "$work/feed-sync.args" ||
+	{ echo "FAIL opkg sync channel: $(cat "$work/feed-sync.args")"; fail=1; }
+upgrade_apk "$url" armv7
+grep -q -- '-channel test' "$work/feed-sync.args" ||
+	{ echo "FAIL apk sync channel: $(cat "$work/feed-sync.args")"; fail=1; }
+echo "ok   channel passed to feed sync (apk and opkg)"
+channel=stable
+
+# back on stable with a newer test build installed: want_pkg refuses
+# the downgrade, -f is the only override
+latest=0.3.9
+if want_pkg 0.3.9-5-gabc1234; then echo "FAIL stable downgrades test build"; fail=1; fi
+force=1
+want_pkg 0.3.9-5-gabc1234 || { echo "FAIL -f does not override downgrade guard"; fail=1; }
+force=
+echo "ok   no silent downgrade from test to stable, -f overrides"
 
 # prepare_feed_dir: a pre-planted symlink/file/stale directory at the
 # predictable /tmp path is replaced by a fresh 0700 directory, and the

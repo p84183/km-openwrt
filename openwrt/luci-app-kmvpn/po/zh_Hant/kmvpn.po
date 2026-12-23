@@ -537,8 +537,24 @@ msgid "Still not finished after 5 minutes. Reload the page later, or check the s
 msgstr "5 分鐘還沒完成。請稍後重新整理頁面，或查看系統記錄（logread -e kmvpn-upgrade）。"
 
 #: htdocs/luci-static/resources/view/kmvpn/settings.js
-msgid "The update source has an older version"
-msgstr "更新來源的版本比目前舊"
+msgid "The update source has an older version; it will not downgrade automatically"
+msgstr "更新來源的版本比目前舊，不會自動降版"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Update channel"
+msgstr "更新 channel"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Stable: release versions. Test: the newest main build, which may be unstable. Switching saves immediately and checks that channel; automatic updates follow it. Switching back to stable while a newer test version is installed does not downgrade automatically."
+msgstr "Stable：正式版。Test：main 最新版，可能不穩定。切換會立即儲存並檢查該 channel，自動更新也跟著它。已裝較新的 test 版時切回 stable，不會自動降版。"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Stable"
+msgstr "Stable（正式版）"
+
+#: htdocs/luci-static/resources/view/kmvpn/settings.js
+msgid "Test"
+msgstr "Test（測試版）"
 
 #: htdocs/luci-static/resources/view/kmvpn/settings.js
 msgid "%s does not match its checksum"

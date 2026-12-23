@@ -9,7 +9,7 @@ JSON，UTF-8，上限 64 KiB。範例（秘密是假值）：
 ```json
 {
   "format": "kmvpn-settings",
-  "version": 1,
+  "version": 2,
   "secrets_included": true,
   "settings": {
     "vpn": {
@@ -42,6 +42,7 @@ JSON，UTF-8，上限 64 KiB。範例（秘密是假值）：
     "update": {
       "url": "",
       "token": "example-feed-token",
+      "channel": "stable",
       "auto_upgrade": true,
       "upgrade_time": "04:00"
     }
@@ -79,6 +80,7 @@ JSON，UTF-8，上限 64 KiB。範例（秘密是假值）：
 | `vpn.cn_update`、`vpn.cn_update_url` | 大陸 IP 清單線上更新 |
 | `update.url` | 更新來源，空 = 預設私有 feed；否則 `https://` 網址 |
 | `update.token` | 秘密：私有 feed 的唯讀 token |
+| `update.channel` | `stable`（正式版）或 `test`（main 最新版），見 [FEED.md](FEED.md) |
 | `update.auto_upgrade` | 自動更新開關 |
 | `update.upgrade_time` | `HH:MM`（匯入接受 `H:MM`，存成補零格式） |
 
@@ -101,7 +103,8 @@ JSON，UTF-8，上限 64 KiB。範例（秘密是假值）：
 
 ## 版本相容
 
-- `version` 目前是 1，讀取端拒絕不支援的版本。
+- `version` 目前是 2（新增 `update.channel`）。匯出一律寫 2 並帶 channel；讀取端接受 1 與 2，拒絕其他版本。
+- version 1 檔案沒有 channel，匯入視同 `stable`（在 test 的路由器上也會切回 stable；降版防護仍在，不會自動裝較舊的 stable）。version 1 檔案若帶 channel 是格式錯誤。version 2 檔案沒帶 channel 則不動現有值（一般欄位不存在語意）。channel 不是 `stable`／`test` 一律拒絕，不猜。
 - 新增欄位或放寬驗證都要升 `version`：舊讀取端會拒絕未知欄位，寧可明確失敗也不要默默漏套。
 - 安裝器自己的資料（路由器位址、root 密碼等）放在外層，不塞進 `settings`；`settings` 必須能原樣交給 `kmvpn settings import`。
 

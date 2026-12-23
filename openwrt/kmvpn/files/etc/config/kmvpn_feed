@@ -13,3 +13,6 @@ config feed 'feed'
 	option auto_upgrade '1'
 	# 自動更新的時間（HH:MM，路由器的時區：系統 → 系統 → 時區）
 	option upgrade_time '04:00'
+	# 更新 channel：stable = tag 正式版（預設）；test = main 最新版（feed 的 test/ 子目錄），
+	# 可能不穩定。自動更新跟著所選 channel；切回 stable 時若目前版本較新，不會自動降版
+	option channel 'stable'

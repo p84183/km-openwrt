@@ -26,6 +26,7 @@ import (
 
 	"github.com/p84183/km-openwrt/internal/feed"
 	"github.com/p84183/km-openwrt/internal/httpx"
+	"github.com/p84183/km-openwrt/internal/settingsfile"
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/term"
 )
@@ -54,6 +55,15 @@ type config struct {
 	FeedURL      string          `json:"feed_url,omitempty"`
 	FeedToken    string          `json:"feed_token,omitempty"`
 	Settings     json.RawMessage `json:"settings"`
+	channel      string          // settings.update.channel, "" = stable
+}
+
+// feedURL is the channel's feed base: settings.update.channel picks
+// stable (feed root) or test (test/); the settings document itself is
+// still passed to the router unchanged, which stores the channel.
+func (c *config) feedURL() string {
+	url, _ := feed.ChannelURL(c.FeedURL, c.channel) // validated in validateConfig
+	return url
 }
 
 // parseConfig only decodes the file; whether its contents are
@@ -94,12 +104,17 @@ func loadConfig(path string) (*config, error) {
 
 // validateConfig checks a config from the file or the web form and
 // fills the defaults (ssh_port, feed token from the settings). The
-// settings document itself is validated on the router by
-// "kmvpn settings import", not here. forInstall is false only when
-// the web form reads a saved file back for prefill: a file saved
-// without secrets has no token, and a hand-written one with only
-// router/feed_token has no settings -- neither is corruption, the
-// form fills them in. Installing (CLI or form submit) requires both.
+// settings document is parsed here with the router's own parser
+// (settingsfile.Parse): channel decides where packages download
+// from, so a document the router would refuse (version 1 carrying a
+// channel, an unknown version, a non-string channel, ...) must fail
+// before anything is downloaded or installed, not after. forInstall
+// is false only when the web form reads a saved file back for
+// prefill: a file saved without secrets has no token, and a
+// hand-written one with only router/feed_token has no settings --
+// neither is corruption, the form fills them in (channel is then
+// stable, and settings that are present are still fully parsed).
+// Installing (CLI or form submit) requires both.
 func validateConfig(c *config, forInstall bool) error {
 	if c.Router == "" || strings.ContainsAny(c.Router, " \t/") {
 		return fmt.Errorf("router 要填路由器位址（例如 192.168.1.1）")
@@ -115,22 +130,22 @@ func validateConfig(c *config, forInstall bool) error {
 			return fmt.Errorf("feed_url %w，token 不能明文送出", err)
 		}
 	}
-	// the form only prefills from a saved file and builds settings
-	// itself, so a file with just router/token is fine there
-	if (forInstall || len(c.Settings) > 0) && (len(c.Settings) == 0 || len(c.Settings) > 64<<10 || !json.Valid(c.Settings)) {
-		return fmt.Errorf("settings 要是 docs/SETTINGS.md 的設定文件（上限 64 KiB）")
-	}
-	if c.FeedToken == "" {
-		// reuse the token the settings will store on the router
-		var s struct {
-			Settings struct {
-				Update struct {
-					Token string `json:"token"`
-				} `json:"update"`
-			} `json:"settings"`
+	c.channel = "stable"
+	if forInstall || len(c.Settings) > 0 {
+		s, err := settingsfile.Parse(c.Settings)
+		if err != nil {
+			return fmt.Errorf("settings %w", err)
 		}
-		_ = json.Unmarshal(c.Settings, &s)
-		c.FeedToken = s.Settings.Update.Token
+		// reuse the token/channel the settings will store on the
+		// router (Parse reads a version 1 file as stable; a version
+		// 2 file without channel downloads stable, as
+		// docs/INSTALLER.md says)
+		if c.FeedToken == "" && s.Settings.Update.Token != nil {
+			c.FeedToken = *s.Settings.Update.Token
+		}
+		if s.Settings.Update.Channel != nil {
+			c.channel = *s.Settings.Update.Channel
+		}
 	}
 	if forInstall && c.FeedToken == "" && c.FeedURL == "" {
 		return fmt.Errorf("私有 feed 需要 feed_token（或在 settings.update.token 填）")
@@ -579,11 +594,7 @@ exit $rc
 func install(r remote, c *config, info *routerInfo, latest string, out io.Writer) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
-	url := c.FeedURL
-	if url == "" {
-		url = feed.DefaultURL
-	}
-	fc := &feed.Client{URL: url, Token: c.FeedToken, HTTP: &http.Client{Timeout: 5 * time.Minute}}
+	fc := &feed.Client{URL: c.feedURL(), Token: c.FeedToken, HTTP: &http.Client{Timeout: 5 * time.Minute}}
 
 	dir, err := os.MkdirTemp("", "kmvpn-installer-")
 	if err != nil {
@@ -799,11 +810,7 @@ func installConfig(c *config, password, knownHosts string, out io.Writer, confir
 
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	url := c.FeedURL
-	if url == "" {
-		url = feed.DefaultURL
-	}
-	latest, err := (&feed.Client{URL: url, Token: c.FeedToken}).Version(ctx)
+	latest, err := (&feed.Client{URL: c.feedURL(), Token: c.FeedToken}).Version(ctx)
 	if err != nil {
 		return fmt.Errorf("讀取 feed 版本失敗: %w", err)
 	}

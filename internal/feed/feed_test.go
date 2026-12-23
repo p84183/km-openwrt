@@ -166,3 +166,23 @@ func TestSyncRefusesSymlinkDir(t *testing.T) {
 		t.Errorf("download landed through the symlink: %v", err)
 	}
 }
+
+func TestChannelURL(t *testing.T) {
+	for _, c := range []struct{ base, channel, want string }{
+		{"", "", DefaultURL},
+		{"", "stable", DefaultURL},
+		{"", "test", DefaultURL + "/test"},
+		{"https://example.com/feed/", "stable", "https://example.com/feed"},
+		{"https://example.com/feed/", "test", "https://example.com/feed/test"},
+	} {
+		got, err := ChannelURL(c.base, c.channel)
+		if err != nil || got != c.want {
+			t.Errorf("ChannelURL(%q, %q) = %q, %v; want %q", c.base, c.channel, got, err, c.want)
+		}
+	}
+	for _, channel := range []string{"beta", "Test", "../test", "test/stable"} {
+		if _, err := ChannelURL("", channel); err == nil {
+			t.Errorf("ChannelURL channel %q accepted", channel)
+		}
+	}
+}

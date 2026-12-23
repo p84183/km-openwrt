@@ -247,4 +247,25 @@ assert.throws(() => setupFiles('apk', [entry('kmvpn-1-r0-a.apk'), entry('kmvpn-1
 assert.throws(() => setupFiles('opkg', [entry('kmvpn_1_a.ipk'), entry('luci-app-kmvpn_1_all.ipk'), entry('luci-app-kmvpn_1_all2.ipk')]));
 assert(src.includes("feedGet(base, token, 'VERSION')"), 'setup must upload the feed VERSION');
 assert(src.includes('st.dns_error'), 'status must show dns_error in red');
+assert(src.includes("form.ListValue, 'channel'"), 'update tab must offer the channel');
+assert(src.includes("uci.set('kmvpn_feed', 'feed', 'channel', value)"),
+	'switching channel must save it before re-checking');
+assert(src.includes('checkUpgrade(upgradeNode)'), 'switching channel must re-check');
+assert(src.includes('will not downgrade automatically'),
+	'older feed must say it will not downgrade');
+// same N, another hash is up to date, not an older feed
+const sameVersion = eval(extract('sameVersion') + ';sameVersion');
+assert.strictEqual(sameVersion('0.3.9-5-gdef5678', '0.3.9-5-gabc1234'), true);
+assert.strictEqual(sameVersion('0.3.9', '0.3.9-5-gabc1234'), false);
+assert.strictEqual(sameVersion('0.3.9-5-gdef5678', '0.3.9-5'), true);
+assert.strictEqual(sameVersion('', ''), false);
+assert(src.includes('sameVersion(u.latest, u.current)'),
+	'renderUpgrade must treat same-N as up to date');
+// a failed channel save restores the select and shows the error;
+// a failed apply after a successful save must not (the config file
+// already has the new channel)
+assert(src.includes('ev.target.value = prev'),
+	'channel onchange must restore the select on failure');
+assert(src.includes('saved = true') && src.includes('if (!saved)'),
+	'channel onchange must keep the new value when only apply fails');
 console.log('test-settings-js: ok');

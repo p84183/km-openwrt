@@ -212,7 +212,7 @@ func TestImportRejectsBadFiles(t *testing.T) {
 		"empty":            ``,
 		"not json":         `hello`,
 		"wrong format":     `{"format":"other","version":1,"settings":{}}`,
-		"future version":   `{"format":"kmvpn-settings","version":2,"settings":{}}`,
+		"future version":   `{"format":"kmvpn-settings","version":3,"settings":{}}`,
 		"unknown field":    `{"format":"kmvpn-settings","version":1,"settings":{"vpn":{"nope":1}}}`,
 		"unknown top":      `{"format":"kmvpn-settings","version":1,"settings":{},"evil":1}`,
 		"duplicate key":    `{"format":"kmvpn-settings","format":"kmvpn-settings","version":1,"settings":{}}`,
@@ -682,5 +682,68 @@ func TestImportUpdateOnlyKeepsVPN(t *testing.T) {
 	}
 	if strings.Join(r.restarts, ",") != "kmvpn-feed restart" {
 		t.Fatalf("restarts %v", r.restarts)
+	}
+}
+
+func TestChannelSettings(t *testing.T) {
+	// export: version 2, channel always present (absent UCI = stable)
+	r := newStub()
+	seed(r)
+	b, err := testManager(t, r).Export(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), `"version": 2`) ||
+		!strings.Contains(string(b), `"channel": "stable"`) {
+		t.Fatalf("export is not version 2 with stable channel:\n%s", b)
+	}
+	// test channel round-trips through export/import
+	r.state["kmvpn_feed.feed.channel"] = "test"
+	b, err = testManager(t, r).Export(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r2 := newStub()
+	seed(r2)
+	if _, err := testManager(t, r2).Import(b); err != nil {
+		t.Fatal(err)
+	}
+	if r2.state["kmvpn_feed.feed.channel"] != "test" {
+		t.Fatalf("channel not imported: %v", r2.state)
+	}
+	// a version 1 file has no channel and means stable, even on test
+	v1 := `{"format":"kmvpn-settings","version":1,"settings":{"update":{"auto_upgrade":true}}}`
+	r2.restarts = nil
+	res, err := testManager(t, r2).Import([]byte(v1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r2.state["kmvpn_feed.feed.channel"] != "stable" {
+		t.Fatalf("version 1 import did not reset channel to stable: %v", r2.state)
+	}
+	// the channel switch is a change like any other, and an update.*
+	// change restarts kmvpn-feed only, never the VPN
+	if !strings.Contains(strings.Join(res.Changed, ","), "update.channel") ||
+		strings.Join(r2.restarts, ",") != "kmvpn-feed restart" {
+		t.Fatalf("v1 channel switch: changed %v restarts %v", res.Changed, r2.restarts)
+	}
+	// version 2 without channel leaves the router value alone
+	r2.state["kmvpn_feed.feed.channel"] = "test"
+	v2 := `{"format":"kmvpn-settings","version":2,"settings":{"vpn":{"mode":"global"}}}`
+	if _, err := testManager(t, r2).Import([]byte(v2)); err != nil {
+		t.Fatal(err)
+	}
+	if r2.state["kmvpn_feed.feed.channel"] != "test" {
+		t.Fatalf("absent channel changed the router value: %v", r2.state)
+	}
+	// unknown channel and channel-in-version-1 are refused, not guessed
+	for name, body := range map[string]string{
+		"unknown": `{"format":"kmvpn-settings","version":2,"settings":{"update":{"channel":"beta"}}}`,
+		"empty":   `{"format":"kmvpn-settings","version":2,"settings":{"update":{"channel":""}}}`,
+		"in v1":   `{"format":"kmvpn-settings","version":1,"settings":{"update":{"channel":"test"}}}`,
+	} {
+		if _, err := Parse([]byte(body)); err == nil {
+			t.Errorf("%s channel accepted", name)
+		}
 	}
 }

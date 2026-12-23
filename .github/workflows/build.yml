@@ -5,9 +5,16 @@ on:
     branches: [main]
     tags: ['v*']
   pull_request:
-  # manual verify-only run: embeds the feed token and checks it (0600 in
-  # the packages, secret accepted by the feed repo) without releasing
+  # manual run: publish=verify (default) embeds the feed token and
+  # checks it (0600 in the packages, secret accepted by the feed repo)
+  # without publishing; publish=test publishes the test channel
   workflow_dispatch:
+    inputs:
+      publish:
+        description: verify only, or publish the test channel
+        type: choice
+        options: [verify, test]
+        default: verify
 
 permissions:
   contents: read
@@ -19,21 +26,33 @@ env:
 jobs:
   # Event x ref -> job/mode (the composite action does the work;
   # secrets are passed only where listed, so PR code never runs with
-  # a signing key or the feed token in reach):
+  # a signing key or the feed token in reach). Feed channels:
+  # stable = feed root, test = test/ subdirectory (docs/FEED.md).
   #   pull_request (any ref)      build   plain    no secrets, unsigned,
-  #                                                no embedded token
-  #   push to main                build   plain    same
+  #                                                no embedded token,
+  #                                                never publishes
+  #   push to main                test    test     all secrets, signed,
+  #                                                publishes test channel
   #   push of a v* tag            release release  all secrets, signed,
-  #                                                Release + feed publish,
+  #                                                Release + stable feed,
   #                                                contents: write
-  #   workflow_dispatch on branch verify  verify   signing keys + feed
-  #   workflow_dispatch on a tag  verify  verify   token, checked only:
-  #                                                no artifact, no Release,
-  #                                                no feed publish, read-only
-  # Dispatch can therefore never publish, whatever ref it runs on:
-  # the release job requires a tag *push*.
+  #   workflow_dispatch           verify  verify   signing keys + feed
+  #     publish=verify                             token, checked only:
+  #                                                no publish, read-only
+  #   workflow_dispatch           test    test     publishes test channel
+  #     publish=test, main ref only                (any other ref falls
+  #                                                back to verify above:
+  #                                                unmerged code gets no
+  #                                                deploy key and cannot
+  #                                                publish a version main
+  #                                                cannot supersede; it
+  #                                                still runs verify with
+  #                                                the signing keys + feed
+  #                                                token, as verify does)
+  # Stable therefore still requires a tag *push*: dispatch and main
+  # can only ever publish the test channel.
   build:
-    if: github.event_name != 'workflow_dispatch' && !(github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -47,7 +66,7 @@ jobs:
           mode: plain
 
   verify:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && (inputs.publish != 'test' || github.ref != 'refs/heads/main')
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -64,8 +83,39 @@ jobs:
           feed_token: ${{ secrets.FEED_TOKEN }}
           feed_repo: ${{ vars.FEED_REPO || 'p84183/km-openwrt-feed' }}
 
+  test:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish == 'test'))
+    # one test publish at a time (GitHub keeps only the newest
+    # pending job, latest-wins -- fine for test); publish-feed.sh
+    # also refuses a version older than the channel already holds,
+    # so a re-run of an old run cannot roll the channel back either
+    concurrency:
+      group: feed-test
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/build
+        with:
+          mode: test
+          apk_sign_key: ${{ secrets.APK_SIGN_KEY }}
+          opkg_sign_key: ${{ secrets.OPKG_SIGN_KEY }}
+          feed_token: ${{ secrets.FEED_TOKEN }}
+          feed_deploy_key: ${{ secrets.FEED_DEPLOY_KEY }}
+          feed_repo: ${{ vars.FEED_REPO || 'p84183/km-openwrt-feed' }}
+
   release:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    # no concurrency queue: GitHub keeps only one pending job per
+    # group, so three tags in a row would cancel the middle release
+    # (no GitHub Release for it). Parallel releases are safe: the
+    # lease and the monotonic-version check in publish-feed.sh keep
+    # the stable channel from going backwards.
     runs-on: ubuntu-latest
     permissions:
       contents: write

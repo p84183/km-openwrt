@@ -9,7 +9,7 @@ kmvpn-upgrade         # 有新版就下載並安裝（VPN 會中斷幾秒）
 
 ## 運作方式
 
-- 推 `v*` tag 時，CI 把套件推到 **private** repo `p84183/km-openwrt-feed`（每次整個覆蓋，舊版在 Releases）。
+- 兩個 channel，同一個 **private** repo `p84183/km-openwrt-feed`：**stable** 是 repo 根目錄（推 `v*` tag 時發佈），**test** 是 `test/` 子目錄（push 到 main、或手動 dispatch 選 `publish=test` 時發佈）。每次發佈只覆蓋自己那個 channel、保留另一個，repo 永遠只留 stable 與 test 各最新一版（舊 stable 在 Releases）。不知道 channel 的舊版路由器讀根目錄，照常拿到 stable。
 - `kmvpn-upgrade` 用 token 經 GitHub API 只下載自己架構的那份（約 3MB）到 `/tmp/kmvpn-feed/`，再交給 apk 或 opkg。不寫進套件來源的原因見 [DECISIONS D6](DECISIONS.md)。
 - 驗證（[DECISIONS D6g](DECISIONS.md)）：
   - 只認自己的 pin 公鑰（`/usr/share/kmvpn/km-openwrt-pin.*`），不認 `/etc/apk/keys/`、`/etc/opkg/keys/` 裡的官方鑰。apk 先用 `--keys-dir` 只放 pin 公鑰逐一 `apk verify` 再 `apk add`；opkg 用 `usign -p` 驗 `Packages`，再比對每個 `.ipk` 的 SHA256。
@@ -18,7 +18,7 @@ kmvpn-upgrade         # 有新版就下載並安裝（VPN 會中斷幾秒）
   - `kmvpn-setup`（只裝 LuCI 的首次安裝）用 LuCI 套件內的公鑰，電腦端安裝器用內嵌公鑰。feed 本身不是信任根。
 - 公鑰也裝在 `/etc/apk/keys/km-openwrt-kmvpn.pem` 與 `/etc/opkg/keys/<fingerprint>`，給手動安裝與相依解析用（[DECISIONS D6c](DECISIONS.md)）。
 
-feed 的目錄結構：
+feed 的目錄結構（stable 在根目錄，test 是同一份結構放在 `test/` 下）：
 
 ```
 VERSION                          這一版的版本號（跟 kmvpn version 一樣）
@@ -28,7 +28,10 @@ apk/<架構>/packages.adb           apk 索引（已簽章）
 apk/<架構>/kmvpn-*.apk、luci-app-kmvpn-*.apk、files.txt
 ipk/<架構>/Packages(.gz/.sig)     opkg 索引（已簽章）
 ipk/<架構>/kmvpn_*.ipk、luci-app-kmvpn_*.ipk、files.txt
+test/…                           test channel，結構同上
 ```
+
+test 版號就是 `git describe` 的拼法：上一個 tag 之後第 N 個 commit 是 `0.3.9-N-g<hash>`（apk 拼成 `0.3.9_pN-r0`、opkg 保持原樣）。所以版號跨 channel 可直接比：test 版比它的 stable 新、比下一個 stable 舊。切回 stable 時若目前的 test 版較新，頁面與指令會提示、不會自動降版（`kmvpn-upgrade -f` 才強制降版重裝）。同一個 N、不同 hash 的兩個 test 版版號視為相等，不會互相更新；要更新就推到 main 讓 N 增加。
 
 `<架構>` 同 Release 檔名（`mipsel`、`aarch64`…），路由器從 `/usr/share/kmvpn/pkgarch` 得知。`files.txt` 是該目錄的 SHA256 清單。
 
@@ -36,11 +39,13 @@ ipk/<架構>/kmvpn_*.ipk、luci-app-kmvpn_*.ipk、files.txt
 
 | 觸發 | job | secret | 產出 |
 |---|---|---|---|
-| PR、main push | plain | 無（未簽章、不包 token） | artifact |
-| 手動 dispatch | verify | 簽章鑰、token（只檢查） | 無 |
-| `v*` tag push | release | 全部 | Release、推 feed |
+| PR | plain | 無（未簽章、不包 token） | artifact，不發佈 |
+| main push | test | 全部 | 推 feed test channel |
+| 手動 dispatch（`publish=verify`，預設；非 main ref 選 test 也走這裡） | verify | 簽章鑰、token（只檢查） | 無，不發佈 |
+| 手動 dispatch（`publish=test`、main ref） | test | 全部 | 推 feed test channel |
+| `v*` tag push | release | 全部 | Release、推 feed stable channel |
 
-只有 release 有寫入權限，PR 的程式碼碰不到簽章鑰與 token。tag 建置缺任何 secret 時在建置前失敗，不會留下半套發佈。想先驗證 secret 不用打 tag：手動觸發 build（dispatch）。
+只有 release 有 repo 寫入權限，PR 的程式碼碰不到簽章鑰與 token。test 與 release 的簽章、內嵌 token 規則相同（同一把鑰、同一個唯讀 token，LuCI 套件一樣等同密鑰；test 不上傳 artifact，feed 是它的散佈管道）。main push 現在會帶著 secret 建置——main 上的程式碼本來就是合併過的，跟 tag 同級信任。缺任何 secret 時在建置前失敗，不會留下半套發佈。想先驗證 secret 不用打 tag：手動觸發 build（dispatch，`publish=verify`）。stable 只能由 tag push 發佈，dispatch 與 main 最多只能發 test；dispatch 選 test 也只接受 main ref，未合併的分支程式碼拿不到 deploy key、也不能發佈——它會落回 verify，仍拿到簽章鑰與 feed token 只做檢查（既有的 verify 設計；它的 N 若比 main 大，之後 main 的 test 版還會被降版防護擋住）。test 發佈有 concurrency（只保留最新一個 pending，latest-wins）；release 不排隊，連打 tag 每版都有 GitHub Release。兩者發佈前都檢查版號單調：比 channel 現有版舊的拒絕（同版重發可以），舊 run 重跑不會把 channel 倒退。
 
 ## 一次性設定（在自己的 Mac 上做）
 
@@ -96,11 +101,12 @@ ipk/<架構>/kmvpn_*.ipk、luci-app-kmvpn_*.ipk、files.txt
 
 第一次仍要手動安裝（見 README）。LuCI **服務 → KM VPN → 更新**：
 
-- **版本**：打開頁面自動檢查，顯示 KM VPN 與 LuCI 的版本、最新版本、上次檢查的結果。主程式或 LuCI 套件任一比 feed 舊就算有新版。
+- **更新 channel**：stable（預設，正式版）或 test（main 最新版，可能不穩定）。切換會立即儲存並重新檢查該 channel，自動更新也跟著所選 channel。切回 stable 且目前版本較新時只提示、不自動降版。
+- **版本**：打開頁面自動檢查，顯示 KM VPN 與 LuCI 的版本、最新版本（含 channel）、上次檢查的結果。主程式或 LuCI 套件任一比 feed 舊就算有新版。
   - 「刷新」：重新檢查（用已儲存的網址和 token）。
   - 「更新」：有新版才能按；VPN 中斷幾秒，完成後頁面自動重新整理，不用重新登入。
 - **自動更新**：新安裝預設開、04:00（路由器時區）；已安裝的升級後維持原設定。有新版就安裝；開 kill switch 時那幾秒區網無法上網，不會繞過 VPN。失敗時重新啟動 VPN，隔天再試。
-- **更新來源網址**：留空為預設的私有 feed。
+- **更新來源網址**：留空為預設的私有 feed。填自訂網址時填 feed 根目錄，test channel 自動讀它下面的 `test/`。
 - **更新來源 token**：留空就用內建的；手動填的存在設定檔，套件升級不會覆寫。改網址不會把舊 token 送去新來源。
 
 改這些設定不會重啟 VPN。自動更新由 cron 執行（`/etc/crontabs/root` 標記 `# kmvpn-upgrade auto` 那行）。結果記在 `/var/run/kmvpn/upgrade-check.json`、`upgrade.json`，過程看 `logread -e kmvpn-upgrade`。
@@ -111,6 +117,7 @@ ipk/<架構>/kmvpn_*.ipk、luci-app-kmvpn_*.ipk、files.txt
 
 ```bash
 uci set kmvpn_feed.feed.token='github_pat_xxxx'
+uci set kmvpn_feed.feed.channel='stable'      # 或 'test'
 uci set kmvpn_feed.feed.auto_upgrade='1'
 uci set kmvpn_feed.feed.upgrade_time='04:00'
 uci commit kmvpn_feed
@@ -129,7 +136,7 @@ uci commit kmvpn_feed
 # 回到預設：url 設回空字串
 ```
 
-任何 HTTPS 伺服器只要目錄結構相同都能當來源；有 token 時以 `Authorization: Bearer <token>` 送出。CI 要推到別的 repo：設 Actions 變數 `FEED_REPO`（`gh variable set FEED_REPO -R p84183/km-openwrt -b 帳號/repo`），並把 deploy key 加到那個 repo。
+任何 HTTPS 伺服器只要目錄結構相同（含 `test/`）都能當來源；有 token 時以 `Authorization: Bearer <token>` 送出。CI 要推到別的 repo：設 Actions 變數 `FEED_REPO`（`gh variable set FEED_REPO -R p84183/km-openwrt -b 帳號/repo`），並把 deploy key 加到那個 repo。
 
 公開的 feed 在 25.12 也能直接當 apk 套件來源：
 
