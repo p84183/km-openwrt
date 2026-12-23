@@ -5,9 +5,16 @@ package main
 // It builds the same config the CLI reads, runs the same
 // installConfig flow, and can save the config to
 // ./kmvpn-installer.json for the next run to prefill from. Secrets
-// are never rendered into the page: prefill returns only non-secret
-// fields plus "a secret is saved" flags, and a blank secret field
-// reuses the saved value on the server side.
+// are never rendered into the page itself: prefill returns
+// non-secret fields plus "a secret is saved" flags, and a blank
+// secret field reuses the saved value on the server side. The one
+// exception is the root password, which prefill returns so the
+// field can show it (behind an eye toggle) instead of staying
+// blank; it still never appears in the page source, a URL, or a
+// log, and only reaches the page over the token-guarded loopback
+// API. The account password and feed token stay blank-and-reuse,
+// keeping the exposed-secret surface as small as the request
+// allows.
 
 import (
 	"context"
@@ -254,15 +261,16 @@ func parseSettings(raw json.RawMessage) settingsFields {
 	return f
 }
 
-// prefill returns the non-secret form values from the saved config.
-// Secret values never leave the server; the page only learns that
-// one is saved, so a blank field can reuse it.
+// prefill returns the form values from the saved config. The
+// account password and feed token never leave the server; the page
+// only learns that one is saved, so a blank field can reuse it.
+// The root password is the exception: it is returned so the page
+// can prefill the field (see the package comment).
 func (w *webServer) prefill() map[string]any {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	_, statErr := os.Stat(w.configPath)
 	out := map[string]any{
-		"config_path":   w.configPath,
 		"config_exists": statErr == nil,
 		"load_error":    w.loadErr,
 	}
@@ -281,7 +289,7 @@ func (w *webServer) prefill() map[string]any {
 	out["dns_redirect"] = f.DNSRedirect
 	out["block_ipv6"] = f.BlockIPv6
 	out["ntp_direct"] = f.NTPDirect
-	out["has_root_password"] = w.saved.RootPassword != ""
+	out["root_password"] = w.saved.RootPassword
 	out["has_password"] = f.Password != ""
 	out["has_feed_token"] = w.saved.FeedToken != ""
 	out["feed_url"] = w.saved.FeedURL // shown on the page, not silently reused
@@ -289,10 +297,18 @@ func (w *webServer) prefill() map[string]any {
 }
 
 // formConfig builds the installer config from the submitted form.
-// A blank secret field reuses the saved one, except the root
-// password is only reused for the same router and the account
-// password only for the same account, so editing those fields
-// cannot silently send an old secret somewhere new.
+// A blank account-password or feed-token field reuses the saved
+// one, the account password only for the same account, so editing
+// that field cannot silently send an old secret somewhere new.
+// The root password is prefilled instead, so blank means the user
+// cleared it and it is not reused; an untouched prefilled value
+// (root_password_prefilled=1, cleared by the page on any edit) is
+// likewise refused unless it still equals the saved password for
+// the same router and port, so a stale tab cannot silently carry
+// an old password to another router or over a newer saved one. The
+// marker is not an attacker boundary — whoever holds the form
+// token can read the prefill anyway — it only distinguishes
+// "carried over untouched" from "typed on purpose".
 func formConfig(v url.Values, saved *config) (*config, error) {
 	port := 22
 	if s := strings.TrimSpace(v.Get("ssh_port")); s != "" {
@@ -352,8 +368,9 @@ func formConfig(v url.Values, saved *config) (*config, error) {
 	password := v.Get("password")
 	if saved != nil {
 		c.FeedURL = saved.FeedURL // no form field; keep the saved one
-		if c.RootPassword == "" && c.Router == saved.Router && c.SSHPort == saved.SSHPort {
-			c.RootPassword = saved.RootPassword
+		if v.Get("root_password_prefilled") == "1" && c.RootPassword != "" &&
+			(c.RootPassword != saved.RootPassword || c.Router != saved.Router || c.SSHPort != saved.SSHPort) {
+			return nil, fmt.Errorf("已儲存的 root 密碼或路由器位址/SSH port 已變更，請清空 root 密碼欄位後重新輸入（預填的密碼不會自動帶過去）")
 		}
 		if c.FeedToken == "" {
 			c.FeedToken = saved.FeedToken
@@ -403,35 +420,10 @@ func formConfig(v url.Values, saved *config) (*config, error) {
 	return c, nil
 }
 
-// configBytes renders the config file. Without secrets the secret
-// fields are omitted and secrets_included is false, per
-// docs/SETTINGS.md; the CLI can still use such a file (the root
-// password is prompted for, the account password is the router's).
-func configBytes(c *config, includeSecrets bool) ([]byte, error) {
+// configBytes renders the config file, secrets included.
+func configBytes(c *config) ([]byte, error) {
 	out := *c
 	out.FeedToken = "" // carried by settings.update.token
-	if !includeSecrets {
-		out.RootPassword = ""
-		var doc map[string]any
-		if err := json.Unmarshal(c.Settings, &doc); err != nil {
-			return nil, err
-		}
-		doc["secrets_included"] = false
-		if settings, ok := doc["settings"].(map[string]any); ok {
-			if vpn, ok := settings["vpn"].(map[string]any); ok {
-				delete(vpn, "password")
-				delete(vpn, "token")
-			}
-			if update, ok := settings["update"].(map[string]any); ok {
-				delete(update, "token")
-			}
-		}
-		raw, err := json.Marshal(doc)
-		if err != nil {
-			return nil, err
-		}
-		out.Settings = raw
-	}
 	b, err := json.MarshalIndent(&out, "", "  ")
 	if err != nil {
 		return nil, err
@@ -442,8 +434,8 @@ func configBytes(c *config, includeSecrets bool) ([]byte, error) {
 // saveConfig writes the config file 0600 (best effort on Windows)
 // via a temp file in the same directory, so a crash cannot leave a
 // half-written file with secrets in it.
-func saveConfig(path string, c *config, includeSecrets bool) error {
-	b, err := configBytes(c, includeSecrets)
+func saveConfig(path string, c *config) error {
+	b, err := configBytes(c)
 	if err != nil {
 		return err
 	}
@@ -617,19 +609,17 @@ func (w *webServer) handleSave(rw http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	includeSecrets := r.Form.Get("secrets") == "1"
-	if err := saveConfig(w.configPath, c, includeSecrets); err != nil {
+	if err := saveConfig(w.configPath, c); err != nil {
 		writeErr(rw, http.StatusInternalServerError, fmt.Errorf("寫入 %s 失敗: %w", w.configPath, err))
 		return
 	}
 	w.mu.Lock()
-	// Either way the in-memory config is what was just submitted,
-	// so a later blank secret field reuses this save's secrets;
-	// configBytes alone decides what the file carries.
+	// The in-memory config is what was just submitted, so a later
+	// blank secret field reuses this save's secrets.
 	w.saved = c
 	w.loadErr = ""
 	w.mu.Unlock()
-	writeJSON(rw, http.StatusOK, map[string]any{"ok": true, "path": w.configPath, "secrets": includeSecrets})
+	writeJSON(rw, http.StatusOK, map[string]any{"ok": true, "path": w.configPath})
 }
 
 func (w *webServer) handleClose(rw http.ResponseWriter) {

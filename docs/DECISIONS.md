@@ -28,8 +28,8 @@
 
 - 預設以 Android（ClientType=2）登入，LuCI 進階設定可改。2026-12-15 在 UZ801 實測 OpenWrt 專屬的 7：API 接受，但深圳、香港 VPN 伺服器 LOGIN 回 result 2，改回 2 立即成功，使用者決定維持 2。升級不改既有的 `client_type`。
 - 登入用帳號 + 密碼（`/Member/Login` 換 token），或直接填 token。
-- 模式：全域、智能（只有大陸 IP 走 VPN）。
-- **智能模式只在中國線路分流**（2026-12-17）：比照 Android `BaseFragment.startVpnConnectService`、iOS `isChina()`，線路 `LineImage` 是 `CN` 才分流，其他線路的路由、DNS、kill switch、IPv6 封鎖都照全域；清單裡找不到線路時照使用者選的。每次連線前向 API 取最新清單核對（取不到用已存的），旗幟變了就在同一個程序內切換模式。LuCI「模式」顯示實際生效的模式。
+- 模式：全域、智能（只有大陸 IP 走 VPN，只有大陸線路生效）。
+- **智能模式只在大陸線路分流**（2026-12-17）：比照 Android `BaseFragment.startVpnConnectService`、iOS `isChina()`，線路 `LineImage` 是 `CN` 才分流，其他線路的路由、DNS、kill switch、IPv6 封鎖都照全域；清單裡找不到線路時照使用者選的。每次連線前向 API 取最新清單核對（取不到用已存的），旗幟變了就在同一個程序內切換模式。LuCI「模式」顯示實際生效的模式。
 - **只改模式不重啟**（2026-12-17）：init script 把模式以外的設定算成雜湊交給 procd，只有模式變時送 SIGHUP。切換順序：加新路由 → 換 kill switch 規則 → 換 DNS 並清 dnsmasq 快取 → 刪舊路由，中途不外洩。任一步失敗就退回原模式，每 5 秒重試，3 次失敗在 LuCI 顯示。
 - **SHOULD_CHANGE_SERVER**：關掉目前連線，立即重新呼叫 CheckAvailable（kill switch 不放開）。`Identity` 固定送 1：App 只在使用者按連線時加 1，kmvpn 啟動一次等於按一次。模擬伺服器測過（TESTING.md「換線與指定線路」），真實伺服器送出的情況未實測。
 - 大陸 IP 清單用 `scripts/gen-cn-ip.sh` 從 APNIC 產生，不複製 App 的檔案。
@@ -255,6 +255,9 @@
 - 驗證：單元測試、CI 交叉編譯五個目標。未實測：真路由器（TODO）。
 - 0.3.9 修正（2026-12-23）：雲端 OpenWrt 25.12／24.10 容器實跑，release 版每台都裝不了：feed 目錄裡的 `packages.adb`、`Packages.gz` 被當成不認識的檔案拒絕；`apk --keys-dir keys` 相對路徑被 apk 當成 `/keys`，簽章永遠不過；opkg 路由器下載 `opkg/<arch>`，feed 是 `ipk/<arch>`。單元測試用假 apk/opkg 和手做的檔案，四個都沒抓到。現在 CI 在建好 feed 後，用安裝器的下載流程抓實際 feed、跑真的 `apk verify`／`adbdump`（只假裝 add；PR 建置沒有簽章鑰，先用臨時鑰重簽一份 feed），假 apk 也比照真的拒絕相對 `--keys-dir`。修正後兩個容器都裝成功、重跑只套設定、host key 不符與密碼錯都中止。
 - 表單預填（2026-12-23）：只有 `router`／`feed_token` 的設定檔原本被當成損壞，現在可以預填，方便事先發給使用者只含 token 的檔案；CLI 安裝仍要求 `settings`。
+- root 密碼預填（2026-12-23，使用者決定「不用留空，給個眼睛就好」）：prefill API 回傳已儲存的 root 密碼預填欄位，眼睛圖示切換顯示／隱藏；帳號密碼與 feed token 維持留空沿用、不進頁面，秘密暴露範圍只放大 root 這一個欄位（仍只經 127.0.0.1 隨機 port＋token 路徑，不進頁面原始碼／URL／log，`autocomplete` 關閉）。清空欄位送出＝不用已儲存的密碼（報錯要填，不再留空沿用）；未改的預填值在換 router／port 時拒絕沿用、要清空重新輸入，手打的同值放行。
+- 表單儲存一律含秘密（2026-12-23，使用者決定）：拿掉「儲存時包含秘密」勾選與警告說明、直接存，成功訊息只顯示「已儲存到 kmvpn-installer.json」；檔案權限維持 0600，覆蓋既有檔案前仍先確認。
+- 表單「關閉」自動關分頁（2026-12-23）：`window.close()` 實測 Chromium 在 history=1（安裝器開的分頁）可關、history>1 被擋，`window.open('','_self').close()` 等寫法結果相同；被擋時 fallback 顯示「可以關閉此分頁」。
 
 ### D10. 支援機型與範圍（2026-12-23，使用者決定）
 
