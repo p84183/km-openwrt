@@ -669,7 +669,7 @@ function downloadSettings(includeSecrets, note) {
 		a.remove();
 		window.setTimeout(function() { URL.revokeObjectURL(a.href); }, 1000);
 		note(includeSecrets
-			? _('Exported with secrets. Anyone with this file can use your account and update source: keep it like a key.')
+			? _('Exported with secrets. Anyone with this file can use your account: keep it like a key.')
 			: _('Exported without secrets. Passwords and tokens are not in the file.'));
 	}).catch(function(e) {
 		note(_('Exporting settings failed: %s').format(String(e.message || e)), true);
@@ -678,7 +678,7 @@ function downloadSettings(includeSecrets, note) {
 
 function confirmExportSecrets(note) {
 	ui.showModal(_('Export settings with secrets?'), [
-		E('p', { 'style': para }, E('strong', {}, _('The file will contain your account password/token and the update source token. Anyone who gets it can use your account, like a key.'))),
+		E('p', { 'style': para }, E('strong', {}, _('The file will contain your account password/token. Anyone who gets it can use your account, like a key.'))),
 		E('p', { 'style': para }, _('Only export with secrets if you will store the file somewhere safe.')),
 		E('div', { 'class': 'right' }, [
 			E('button', { 'class': 'cbi-button cbi-button-neutral', 'click': ui.hideModal }, _('Cancel')),
@@ -719,7 +719,7 @@ function importSettings(file, note) {
 function confirmImport(file, note) {
 	ui.showModal(_('Import settings?'), [
 		E('p', { 'style': para }, [ _('Import %s (%s)?').format(file.name, fmtBytes(file.size)) ]),
-		E('p', { 'style': para }, _('The settings in the file replace the current ones (fields the file does not contain, and secrets it does not carry, stay as they are; changing the update source URL without a token clears the saved update token). The current settings are backed up on the router first, and the VPN service is restarted to match the imported on/off state. Save or discard any unsaved changes on this page first: importing reloads the page and unsaved changes are lost.')),
+		E('p', { 'style': para }, _('The settings in the file replace the current ones (fields the file does not contain, and secrets it does not carry, stay as they are). The current settings are backed up on the router first, and the VPN service is restarted to match the imported on/off state. Save or discard any unsaved changes on this page first: importing reloads the page and unsaved changes are lost.')),
 		E('div', { 'class': 'right' }, [
 			E('button', { 'class': 'cbi-button cbi-button-neutral', 'click': ui.hideModal }, _('Cancel')),
 			' ',
@@ -767,7 +767,7 @@ function renderBackup(node) {
 		E('div', { 'style': 'display:flex;flex-wrap:wrap;align-items:center;gap:.5em' }, [
 			exportBtn,
 			E('label', { 'for': 'kmvpn-export-secrets' }, [ secretsBox, ' ',
-				_('Include secrets (account password/token and update source token)') ])
+				_('Include secrets (account password/token)') ])
 		]),
 		E('div', { 'style': 'display:flex;flex-wrap:wrap;align-items:center;gap:.5em;margin-top:.5em' }, [
 			fileInput, importBtn
@@ -1346,10 +1346,10 @@ return view.extend({
 		o = fs_.option(form.Value, 'upgrade_time', _('Update time'),
 			_('HH:MM, in the router\'s time zone (System → System → Timezone).'));
 		o.depends('auto_upgrade', '1');
-		// a missing option means 03:00 to kmvpn-upgrade too (pre-D6f installs):
-		// keep the field in step (new installs get an explicit 04:00)
-		o.placeholder = '03:00';
-		o.default = '03:00';
+		// checking automatic update writes the default time, 04:00,
+		// the same fallback kmvpn-upgrade uses for a missing option
+		o.placeholder = '04:00';
+		o.default = '04:00';
 		o.rmempty = false;
 		o.validate = function(section_id, value) {
 			return /^([01]?[0-9]|2[0-3]):[0-5][0-9]$/.test(value) ? true : _('Use HH:MM, e.g. 04:00');

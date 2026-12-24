@@ -241,6 +241,11 @@
 - 做法：prerm 在 `stop` 後等 `pidof kmvpn` 消失，最多 95 秒（procd `term_timeout` 90 秒會先 SIGKILL，所以不會卡住移除）；正常幾秒內結束。opkg 升級也會等，舊程序收尾完才換檔；apk 升級不跑 pre-deinstall，不受影響。
 - 不另外加：90 秒被 SIGKILL 的極端情況不再補跑 cleanup。
 
+### D6m. 更新時間預設一律 04:00（2026-12-24，使用者決定）
+
+- 取代 D6f 的「選項不存在 fallback 03:00」：LuCI 更新時間欄位的 default／placeholder（勾選自動更新時自動寫入的值）、`kmvpn-upgrade` 缺值與格式錯誤時的 fallback、設定檔匯出的有效預設，全部改 04:00，和新安裝預設一致。`auto_upgrade` 缺值 fallback 維持關閉，不替舊安裝打開自動更新；已存的明確時間（包括舊的 03:00）不動。
+- D6f／D6i 裡的 03:00 是當時的決策紀錄，保留不改，以本條為準。
+
 ### D7. IPv6：兩種模式都擋（2026-12-15，智能模式 2026-12-23）
 
 - App 對 IPv6（2026-12-23 讀原始碼，未用手機實測）：Android 只設 IPv4、沒呼叫 `allowFamily`，依官方文件系統會擋掉 IPv6，智能、全域都擋；iOS 只設 `ipv4Settings`、沒開 `includeAllNetworks`，推論 IPv6 走原本網路、不擋。路由器比照 Android，兩種模式都擋。

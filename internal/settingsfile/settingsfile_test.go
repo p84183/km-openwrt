@@ -337,7 +337,7 @@ func TestExportDefaultsForAbsentOptions(t *testing.T) {
 		t.Fatal(err)
 	}
 	if *f.Settings.VPN.Mode != "global" || !*f.Settings.VPN.KillSwitch ||
-		*f.Settings.Update.AutoUpgrade || *f.Settings.Update.UpgradeTime != "03:00" {
+		*f.Settings.Update.AutoUpgrade || *f.Settings.Update.UpgradeTime != "04:00" {
 		t.Fatalf("defaults wrong: %+v / %+v", f.Settings.VPN, f.Settings.Update)
 	}
 }

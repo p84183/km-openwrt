@@ -556,6 +556,10 @@ CRONTAB="$work/crontab" MARK='# kmvpn-upgrade auto'
 auto=1 time=04:00 sync_cron
 grep -qx '0 4 \* \* \* /usr/sbin/kmvpn-upgrade auto # kmvpn-upgrade auto' "$CRONTAB" &&
 	ok "cron entry at 04:00" || bad "cron entry: $(cat "$CRONTAB")"
+# a malformed time falls back to the default 04:00, not 03:00
+auto=1 time=bad sync_cron 2>/dev/null
+grep -qx '0 4 \* \* \* /usr/sbin/kmvpn-upgrade auto # kmvpn-upgrade auto' "$CRONTAB" &&
+	ok "cron entry falls back to 04:00" || bad "cron fallback entry: $(cat "$CRONTAB")"
 auto=0 time=04:00 sync_cron
 grep -qF "$MARK" "$CRONTAB" && bad "cron entry not removed" || ok "cron entry removed when off"
 
