@@ -52,7 +52,7 @@ grep -q 'xattr -dr com.apple.quarantine kmvpn-installer-darwin-arm64' log ||
 [ -x kmvpn-installer-darwin-arm64 ] || fail "arm64 not executable"
 echo "ok   arm64 downloads, clears quarantine, starts"
 sleep 1 # the close-tab osascript runs in the background
-grep -q osascript log && grep -q ttys999 log || fail "clean exit did not close its Terminal tab"
+grep -q osascript log && grep -q ttys999 log && grep -q 'close t' log || fail "clean exit did not close its Terminal tab"
 echo "ok   clean exit closes its own Terminal tab"
 
 : > log

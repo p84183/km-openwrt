@@ -265,7 +265,7 @@
 - 表單預填（2026-12-23）：只有 `router`／`feed_token` 的設定檔原本被當成損壞，現在可以預填，方便事先發給使用者只含 token 的檔案；CLI 安裝仍要求 `settings`。
 - root 密碼預填（2026-12-23，使用者決定「不用留空，給個眼睛就好」）：prefill API 回傳已儲存的 root 密碼預填欄位，眼睛圖示切換顯示／隱藏；帳號密碼與 feed token 維持留空沿用、不進頁面，秘密暴露範圍只放大 root 這一個欄位（仍只經 127.0.0.1 隨機 port＋token 路徑，不進頁面原始碼／URL／log，`autocomplete` 關閉）。清空欄位送出＝不用已儲存的密碼（報錯要填，不再留空沿用）；未改的預填值在換 router／port 時拒絕沿用、要清空重新輸入，手打的同值放行。
 - 表單儲存一律含秘密（2026-12-23，使用者決定）：拿掉「儲存時包含秘密」勾選與警告說明、直接存，成功訊息只顯示「已儲存到 kmvpn-installer.json」；檔案權限維持 0600，覆蓋既有檔案前仍先確認。
-- 按關閉後 terminal 一起關（2026-12-24，使用者決定）：Windows exe 是 console 程式，結束即關、本來就符合；Linux 雙擊執行檔不開 terminal（從 terminal 啟動的是使用者自己的 shell，不關）；Mac `.command` 啟動器改為安裝器正常結束後用 AppleScript 依 tty 關自己的 Terminal 視窗（失敗保留視窗看錯誤；macOS 可能問一次自動化權限，拒絕就只是不自動關）。
+- 按關閉後 terminal 一起關（2026-12-24，使用者決定）：Windows exe 是 console 程式，結束即關、本來就符合；Linux 雙擊執行檔不開 terminal（從 terminal 啟動的是使用者自己的 shell，不關）；Mac `.command` 啟動器改為安裝器正常結束後用 AppleScript 依 tty 關自己的 Terminal 分頁（失敗保留視窗看錯誤；macOS 可能問一次自動化權限，拒絕就只是不自動關）。
 - 表單 refresh 保留＋摘要（2026-12-24，使用者決定）：路由器位址不預填預設值（有已儲存 config 仍帶入儲存值）；頁面把表單狀態送回安裝器記在記憶體（密碼只在本機記憶體、不寫檔），refresh 後還原已填內容；安裝按鈕上方一行即時摘要「將安裝到 {位址} · {線路} · {模式}」。
 - KM 密碼預填（2026-12-24，使用者決定「改成跟路由器密碼的處理方式一樣」）：prefill API 也回傳已儲存的 KM 密碼預填欄位，眼睛切換顯示／隱藏，取代留空沿用；清空送出＝不用已儲存的密碼（VPN 開啟時報錯要填），未改的預填值在換帳號時拒絕沿用、要清空重新輸入，手打同值放行。暴露範圍同 root 密碼（127.0.0.1 隨機 port＋token 路徑，CSP／Host／Origin／no-store 不變，不進頁面原始碼／URL／log）。
 - 表單拿掉 feed token 欄位（2026-12-24，使用者決定）：預設 feed 已公開，欄位只讓人困惑。表單不讀、不沿用、不寫回既有設定檔的 `feed_token`／`settings.update.token`，覆蓋儲存後 token 就沒了；自架私有 feed 改走 CLI 設定檔的 `feed_token`（後端保留，程式碼最少）。路由器上已存的 token 不受影響（settings 省略 token = 不動現值）。

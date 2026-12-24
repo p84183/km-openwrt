@@ -151,8 +151,21 @@ let configExists = false, polling = null, wantedLine = "0", manualWanted = false
 let savedRouter = "", savedPort = "", savedAccount = ""; // where the prefilled passwords belong
 
 function show(id, text) { const e = $(id); e.textContent = text || ""; e.style.display = text ? "block" : "none"; }
+// Line state is three-way: menu, manual toggle (manualWanted), and
+// fetch-failed fallback manual entry (manual fields visible). While
+// the menu is disabled and it is not the toggle, FormData drops the
+// line, so carry it explicitly: the fallback's typed value, or the
+// wanted selection while the list is still loading.
+function fallbackVisible() { return $("manual_line").style.display !== "none"; }
+function manualLineValue() {
+  const lid = Math.max(0, parseInt($("line_id").value, 10) || 0);
+  const sid = Math.max(0, parseInt($("server_id").value, 10) || 0);
+  return sid ? lid + "-" + sid : String(lid);
+}
 function formData(extra) {
   const d = new URLSearchParams(new FormData($("form")));
+  if ($("line").disabled && !manualWanted)
+    d.set("line", fallbackVisible() ? manualLineValue() : wantedLine);
   for (const [k, v] of Object.entries(extra || {})) d.set(k, v);
   return d;
 }
@@ -381,11 +394,8 @@ async function loadLines() {
         const j = await r.json().catch(() => ({}));
         if (!r.ok || j.error) throw new Error(j.error || ("HTTP " + r.status));
         const sel = $("line");
-        if (manualWanted) { // manual entry was in use
-          const lid = Math.max(0, parseInt($("line_id").value, 10) || 0);
-          const sid = Math.max(0, parseInt($("server_id").value, 10) || 0);
-          wantedLine = sid ? lid + "-" + sid : String(lid);
-        }
+        if (manualWanted || fallbackVisible()) // manual/fallback entry was in use
+          wantedLine = manualLineValue();
         sel.innerHTML = '<option value="0">自動（第一條線路）</option>';
         for (const l of j.lines) {
           const group = document.createElement("optgroup");
@@ -499,10 +509,11 @@ function restoreDraft(d) {
 function summary() {
   const router = $("router").value.trim() || "（未填位址）";
   let line;
-  if (!$("line_id").disabled) {
-    line = !$("line_id").value || $("line_id").value === "0" ? "自動（第一條線路）"
-      : "線路 " + $("line_id").value +
-        ($("server_id").value && $("server_id").value !== "0" ? "-" + $("server_id").value : "");
+  if (manualWanted || fallbackVisible()) {
+    const v = manualLineValue();
+    line = v === "0" ? "自動（第一條線路）" : "線路 " + v;
+  } else if ($("line").disabled) { // list still loading: show the wanted selection
+    line = wantedLine === "0" ? "自動（第一條線路）" : "線路 " + wantedLine;
   } else {
     const sel = $("line"), opt = sel.options[sel.selectedIndex];
     line = opt ? opt.textContent.trim() : "自動（第一條線路）";
