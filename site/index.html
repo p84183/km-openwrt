@@ -50,6 +50,7 @@ code{font:0.9em ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;background:
   padding:1px 5px;border-radius:5px;word-break:break-all}
 pre{background:var(--code-bg);border-radius:10px;padding:14px 16px;overflow-x:auto}
 pre code{background:none;padding:0;word-break:normal}
+summary{cursor:pointer;color:var(--accent);margin:8px 0}
 ul,ol{margin:8px 0;padding-left:1.4em}
 li{margin:4px 0}
 footer{margin-top:48px;color:var(--muted);font-size:0.9rem;border-top:1px solid var(--line);padding-top:16px}
@@ -125,8 +126,38 @@ footer{margin-top:48px;color:var(--muted);font-size:0.9rem;border-top:1px solid 
 
   <div class="card">
     <h3>方式二：CLI 設定檔</h3>
-    <p>把設定寫成 <code>kmvpn-installer.json</code>（網頁表單儲存的檔案可以直接用），然後：</p>
-    <pre><code>./kmvpn-installer-linux-amd64 -config kmvpn-installer.json</code></pre>
+    <p>把設定寫成 <code>kmvpn-installer.json</code>（網頁表單儲存的檔案可以直接用），
+    在下載檔所在目錄執行（macOS 的啟動器只開表單，CLI 要先用 curl 下載本體）：</p>
+    <div id="cli-commands">
+      <div class="cli" data-platform="windows-amd64">
+        <p><strong>Windows</strong>（PowerShell／命令提示字元）：</p>
+        <pre><code>.\kmvpn-installer-windows-amd64.exe -config kmvpn-installer.json</code></pre>
+      </div>
+      <div class="cli" data-platform="darwin-arm64">
+        <p><strong>macOS（Apple Silicon）</strong>（Terminal）：</p>
+        <pre><code>curl -fLO https://raw.githubusercontent.com/p84183/km-openwrt-feed/main/installer/kmvpn-installer-darwin-arm64
+chmod +x kmvpn-installer-darwin-arm64
+./kmvpn-installer-darwin-arm64 -config kmvpn-installer.json</code></pre>
+      </div>
+      <div class="cli" data-platform="darwin-amd64">
+        <p><strong>macOS（Intel）</strong>（Terminal）：</p>
+        <pre><code>curl -fLO https://raw.githubusercontent.com/p84183/km-openwrt-feed/main/installer/kmvpn-installer-darwin-amd64
+chmod +x kmvpn-installer-darwin-amd64
+./kmvpn-installer-darwin-amd64 -config kmvpn-installer.json</code></pre>
+      </div>
+      <div class="cli" data-platform="linux-amd64">
+        <p><strong>Linux（amd64）</strong>（解壓後）：</p>
+        <pre><code>./kmvpn-installer-linux-amd64 -config kmvpn-installer.json</code></pre>
+      </div>
+      <div class="cli" data-platform="linux-arm64">
+        <p><strong>Linux（arm64）</strong>（解壓後）：</p>
+        <pre><code>./kmvpn-installer-linux-arm64 -config kmvpn-installer.json</code></pre>
+      </div>
+    </div>
+    <details id="cli-others" hidden>
+      <summary>其他平台的指令</summary>
+      <div id="cli-others-body"></div>
+    </details>
     <p><code>root_password</code> 沒寫在設定檔裡的話，執行時會詢問輸入（不回顯）。
     每台路由器一份設定檔、逐台跑，就是批次部署；失敗會以非零結束碼結束。</p>
   </div>
@@ -227,8 +258,21 @@ footer{margin-top:48px;color:var(--muted);font-size:0.9rem;border-top:1px solid 
     return null;
   }
 
+  // 方式二指令跟下載按鈕同一個偵測結果：只留對應平台，其餘收進
+  // 「其他平台的指令」展開區。偵測不到就全部顯示（同 JS 停用）。
+  function filterCli(keys) {
+    var others = document.getElementById('cli-others');
+    var body = document.getElementById('cli-others-body');
+    document.querySelectorAll('#cli-commands .cli').forEach(function (el) {
+      if (keys.indexOf(el.dataset.platform) < 0) body.appendChild(el);
+    });
+    if (body.children.length) others.hidden = false;
+  }
+
   function render(platform, arch, bitness) {
     var key = detect(platform, arch, bitness, navigator.userAgent);
+    if (key === 'mac') filterCli(['darwin-arm64', 'darwin-amd64']);
+    else if (key) filterCli([key]);
     if (key === 'mac') {
       choose('偵測到你是 macOS，但瀏覽器沒告訴我們晶片種類，請自己選' +
         '（2020 年底以後買的 Mac 多半是 Apple Silicon；iPad／iPhone 無對應版本，請改用電腦下載）：',
