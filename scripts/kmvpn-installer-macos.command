@@ -32,4 +32,20 @@ mv "$file.tmp" "$file" && chmod +x "$file" || {
 # was replaced by a browser download earlier
 xattr -dr com.apple.quarantine "$file" 2>/dev/null || true
 echo "啟動安裝器（會自動開瀏覽器表單）..."
-exec "./$file"
+"./$file"
+status=$?
+# Clean exit means the user pressed 關閉 in the form: close this
+# Terminal window too. A failure keeps the window so the error
+# stays readable. Matching by tty closes only our own window;
+# macOS may ask once for Automation permission, and if denied
+# the window simply stays open.
+if [ "$status" -eq 0 ]; then
+	osascript -e "tell application \"Terminal\"
+		repeat with w in windows
+			repeat with t in tabs of w
+				if tty of t is \"$(tty)\" then close w
+			end repeat
+		end repeat
+	end tell" >/dev/null 2>&1 &
+fi
+exit "$status"
