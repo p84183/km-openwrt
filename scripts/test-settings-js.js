@@ -226,6 +226,11 @@ assert.deepStrictEqual(tokenDecision('https://a', 'https://a', ''),
 // no feed token field anywhere on the page (the basic tab's app
 // token is a different field and stays)
 assert(!src.includes("'Update source token'"), 'update tab has no token field');
+// backup/export wording mentions only the account password/token:
+// there is no update source token field for the user to include
+assert(!src.includes('update source token') &&
+	!src.includes('account and update source'),
+	'backup wording has no update source token');
 assert(!src.includes('kmvpn-setup-token'), 'install page has no token field');
 assert(src.includes("uci.set('kmvpn_feed', 'feed', 'token', '')"),
 	'changing the update URL clears the saved token');
