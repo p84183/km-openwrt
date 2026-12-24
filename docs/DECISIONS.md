@@ -295,3 +295,11 @@
 ### D12. 測速逾時維持同 App（2026-12-24）
 
 - 閒置 10 秒送一次測速、3 秒沒回就重連（App 為 2 秒），不加重試：逾時多在通道閒置時發生、1–2 秒連回，伺服器本身都有回應（MBE70 實測）。
+
+### D13. 顯示剩餘天數與流量（2026-12-24，使用者決定）
+
+- 同 App 打 `/Member/GetLeftDayAndData`（Account＋Token），伺服器回的 `LeftDayStr`／`LeftDataStr` 原樣顯示。App 只在購買頁、開頁時查，沒有刷新按鈕；我們放在 LuCI 狀態區塊「帳號」下面，加刷新按鈕。CheckAvailable 沒有流量欄位，所以要多打這支。免費模式剩餘分鐘不做。
+- 查詢是唯讀 API，不是 Login／CheckAvailable，不影響連線。主程式在 CheckAvailable 成功後查（至少隔 10 分鐘，流量用完停下時也會查），結果存 `state_dir/quota.json`。
+- 刷新按鈕跑 `kmvpn quota`，VPN 開關都能用、不啟動 VPN：先用設定的 token 或主程式登入後存的 `state_dir/token`（0600，tmpfs），沒有或被拒才用密碼 `/Member/Login`。這和 kmvpn 每次啟動的登入相同（App 只在輸入密碼時 Login，平常用 CheckAccount），沒有多出別的影響；Login 會不會讓同帳號其他裝置的 token 失效無法從這邊確認。VPN 開著時刷新不會登入。帳密與 token 不經過瀏覽器、不寫 log；頁面載入只讀 quota.json，不登入。
+- 安裝器只在「VPN 已連線」後跑一次 `kmvpn quota` 顯示，沒有刷新；舊版 kmvpn 沒這個指令就略過。
+- 驗證：Go 測試（token 檔優先、被拒才登入、token 檔 0600、伺服器錯誤原文、安裝器輸出）。雲端模擬 19.07.10／25.12.6 容器＋模擬伺服器，無頭瀏覽器測 VPN 關閉刷新、查詢失敗、已連線自動查與刷新（不登入）、帳號錯誤停止時仍顯示。未實測：真路由器、真伺服器回的字串格式。

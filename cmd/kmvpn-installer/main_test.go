@@ -244,6 +244,7 @@ type fakeRemote struct {
 	status   string
 	statuses []string // returned in order, last one repeats
 	enabled  string
+	quota    string // "kmvpn quota" output; empty = an older kmvpn without it
 }
 
 func (f *fakeRemote) run(cmd string, stdin []byte) (string, error) {
@@ -267,6 +268,8 @@ func (f *fakeRemote) run(cmd string, stdin []byte) (string, error) {
 		return f.status, nil
 	case strings.Contains(cmd, "rm -rf"):
 		return "", nil
+	case cmd == "/usr/bin/kmvpn quota" && f.quota != "":
+		return f.quota, nil
 	}
 	return "", errors.New("unexpected command: " + cmd)
 }
@@ -280,7 +283,8 @@ func (f *fakeRemote) upload(path string, data []byte, mode os.FileMode) error {
 }
 
 func TestDetectAndApply(t *testing.T) {
-	f := &fakeRemote{status: `{"state":"connected","server":"hk1","fw_backend":"nft"}`}
+	f := &fakeRemote{status: `{"state":"connected","server":"hk1","fw_backend":"nft"}`,
+		quota: `{"LeftDayStr":"30天","LeftDataStr":"9.5GB","updated":1}`}
 	info, err := detect(f)
 	if err != nil {
 		t.Fatal(err)
@@ -299,6 +303,9 @@ func TestDetectAndApply(t *testing.T) {
 	}
 	if err := reportStatus(f, c, &out); err != nil {
 		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "VPN 已連線（hk1，防火牆後端 nft）\n剩餘天數 30天，剩餘流量 9.5GB\n") {
+		t.Fatalf("output: %s", out.String())
 	}
 	f.status = `{"state":"error","message":"帳號錯誤"}`
 	if err := pollStatus(f, true, 2, 0, &out); err == nil {

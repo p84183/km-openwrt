@@ -15,6 +15,12 @@
 				"/tmp/run/kmvpn/status.json": [
 					"read"
 				],
+				"/var/run/kmvpn/quota.json": [
+					"read"
+				],
+				"/tmp/run/kmvpn/quota.json": [
+					"read"
+				],
 				"/etc/kmvpn/replaced.json": [
 					"read"
 				],
@@ -48,6 +54,9 @@
 					"exec"
 				],
 				"/usr/bin/kmvpn lines -ping": [
+					"exec"
+				],
+				"/usr/bin/kmvpn quota": [
 					"exec"
 				],
 				"/usr/bin/kmvpn cnip status": [
