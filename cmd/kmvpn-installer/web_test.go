@@ -189,6 +189,19 @@ func TestFormConfigSecretReuse(t *testing.T) {
 	if _, err := formConfig(other, saved); err != nil {
 		t.Errorf("typed KM password for another account: %v", err)
 	}
+	// A stale tab's untouched KM prefill is refused once another
+	// tab has saved a newer password for the same account.
+	newerValues := formValues()
+	newerValues.Set("password", "newpw")
+	newer, err := formConfig(newerValues, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale := formValues() // still holds the old prefill, acctpw
+	stale.Set("password_prefilled", "1")
+	if _, err := formConfig(stale, newer); err == nil || !strings.Contains(err.Error(), "清空") {
+		t.Errorf("stale prefilled KM password accepted: %v", err)
+	}
 }
 
 func TestConfigBytes(t *testing.T) {

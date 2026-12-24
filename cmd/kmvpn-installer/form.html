@@ -381,7 +381,7 @@ async function loadLines() {
         const j = await r.json().catch(() => ({}));
         if (!r.ok || j.error) throw new Error(j.error || ("HTTP " + r.status));
         const sel = $("line");
-        if (!$("line_id").disabled) { // manual entry was in use
+        if (manualWanted) { // manual entry was in use
           const lid = Math.max(0, parseInt($("line_id").value, 10) || 0);
           const sid = Math.max(0, parseInt($("server_id").value, 10) || 0);
           wantedLine = sid ? lid + "-" + sid : String(lid);
@@ -453,6 +453,7 @@ async function loadLines() {
     retry.style.display = "";
     retry.disabled = false;
     retry.textContent = "重新抓取";
+    summary();
   } finally {
     linesLoading = false;
   }
@@ -466,8 +467,8 @@ let draftTimer = null;
 function sendDraft() {
   clearTimeout(draftTimer);
   draftTimer = setTimeout(() => {
-    const d = formData({manual_line: $("line_id").disabled ? "" : "1"});
-    fetch("draft", {method: "POST", body: d}).catch(() => {});
+    const d = formData({manual_line: manualWanted ? "1" : ""});
+    fetch("draft", {method: "POST", body: d, keepalive: true}).catch(() => {});
   }, 300);
 }
 function restoreDraft(d) {
@@ -483,6 +484,13 @@ function restoreDraft(d) {
     $("line").disabled = true;
     $("manual_line").style.display = "";
     for (const id of ["line_id", "server_id"]) $(id).disabled = false;
+  } else if (d.line) {
+    // Menu selection: split it back into the manual fields and
+    // disable them, so loadLines does not recompute wantedLine
+    // from stale manual values and drop the selection.
+    const [lid, sid] = d.line.split("-");
+    $("line_id").value = lid; $("server_id").value = sid || 0;
+    for (const id of ["line_id", "server_id"]) $(id).disabled = true;
   }
   rootHint(); passwordHint();
 }
@@ -504,6 +512,14 @@ function summary() {
 }
 $("form").addEventListener("input", () => { sendDraft(); summary(); });
 $("form").addEventListener("change", () => { sendDraft(); summary(); });
+// Flush a pending draft on refresh/close so the last keystrokes
+// inside the debounce window are not lost.
+window.addEventListener("pagehide", () => {
+  if (!draftTimer) return;
+  clearTimeout(draftTimer); draftTimer = null;
+  fetch("draft", {method: "POST", keepalive: true,
+    body: formData({manual_line: manualWanted ? "1" : ""})}).catch(() => {});
+});
 
 summary();
 prefill().then(loadLines);

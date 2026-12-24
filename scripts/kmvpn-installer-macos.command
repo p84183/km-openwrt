@@ -43,7 +43,7 @@ if [ "$status" -eq 0 ]; then
 	osascript -e "tell application \"Terminal\"
 		repeat with w in windows
 			repeat with t in tabs of w
-				if tty of t is \"$(tty)\" then close w
+				if tty of t is \"$(tty)\" then close t
 			end repeat
 		end repeat
 	end tell" >/dev/null 2>&1 &
