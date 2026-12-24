@@ -247,6 +247,12 @@
 - 取代 D6f 的「選項不存在 fallback 03:00」：LuCI 更新時間欄位的 default／placeholder（勾選自動更新時自動寫入的值）、`kmvpn-upgrade` 缺值與格式錯誤時的 fallback、設定檔匯出的有效預設，全部改 04:00，和新安裝預設一致。`auto_upgrade` 缺值 fallback 維持關閉，不替舊安裝打開自動更新；已存的明確時間（包括舊的 03:00）不動。
 - D6f／D6i 裡的 03:00 是當時的決策紀錄，保留不改，以本條為準。
 
+### D6n. 腳本執行權限由 build 檢查（2026-12-24）
+
+- 0.4.0-3／0.4.1：3aadcac 把 `kmvpn-upgrade` 改成 644，ipk／apk 照 git 權限打包，路由器上檢查更新、更新、自動更新全部失敗（`start` 卡「準備中」）。
+- `build.sh` 打包前檢查 `openwrt/`、`scripts/`：開頭是 `#!` 卻沒有執行權限就失敗。不在打包時自動補權限：git 裡的錯要在 PR 就看到。
+- 已裝 0.4.1 的路由器自己更新不了，要下一版：重跑電腦端安裝器，或 SSH 執行 `sh /usr/sbin/kmvpn-upgrade`；或先 `chmod 755 /usr/sbin/kmvpn-upgrade` 再從頁面更新（剛卡在「準備中」要等 1 分鐘；模擬 19.07／25.12 實測）。
+
 ### D7. IPv6：兩種模式都擋（2026-12-15，智能模式 2026-12-23）
 
 - App 對 IPv6（2026-12-23 讀原始碼，未用手機實測）：Android 只設 IPv4、沒呼叫 `allowFamily`，依官方文件系統會擋掉 IPv6，智能、全域都擋；iOS 只設 `ipv4Settings`、沒開 `includeAllNetworks`，推論 IPv6 走原本網路、不擋。路由器比照 Android，兩種模式都擋。

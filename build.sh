@@ -24,6 +24,11 @@ i386     386     GO386=softfloat          i386_pentium4,i386_pentium-mmx
 # apk (OpenWrt 25.12+) needs "<x.y.z>[_pN]-r0" versions
 APK_VERSION=$(echo "$VERSION" | sed -E 's/^([0-9.]+)-([0-9]+)-g[0-9a-f]+.*/\1_p\2/; s/^([0-9.]+)(_p[0-9]+)?.*/\1\2/')-r0
 
+# packages keep the source file modes: a script without its x bit is
+# installed 644 and cannot run (0.4.0-3/0.4.1 kmvpn-upgrade, DECISIONS D6n)
+noexec=$(find openwrt scripts -type f ! -perm -u+x -exec sh -c 'head -c2 "$1" | grep -q "#!"' _ {} \; -print)
+[ -z "$noexec" ] || { echo "scripts without the executable bit (git update-index --chmod=+x):" $noexec >&2; exit 1; }
+
 want="$*"
 trap 'rm -rf dist/luci-keys' EXIT
 mkdir -p dist/bin
