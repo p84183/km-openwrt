@@ -63,9 +63,9 @@
     <label for="root_password">路由器 root 密碼</label>
     <div class="pw">
       <input type="password" id="root_password" name="root_password" autocomplete="off">
-      <button type="button" id="root_password_eye" aria-label="顯示 root 密碼" aria-pressed="false" title="顯示 root 密碼">
-        <svg id="eye_on" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
-        <svg id="eye_off" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="display:none"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
+      <button type="button" class="eye" data-target="root_password" data-label="root 密碼" aria-label="顯示 root 密碼" aria-pressed="false" title="顯示 root 密碼">
+        <svg class="eye_on" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+        <svg class="eye_off" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="display:none"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
       </button>
     </div>
     <input type="hidden" id="root_password_prefilled" name="root_password_prefilled" value="">
@@ -78,7 +78,14 @@
       </div>
       <div>
         <label for="password">KM 密碼</label>
-        <input type="password" id="password" name="password" autocomplete="off">
+        <div class="pw">
+          <input type="password" id="password" name="password" autocomplete="off">
+          <button type="button" class="eye" data-target="password" data-label="KM 密碼" aria-label="顯示 KM 密碼" aria-pressed="false" title="顯示 KM 密碼">
+            <svg class="eye_on" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+            <svg class="eye_off" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="display:none"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
+          </button>
+        </div>
+        <input type="hidden" id="password_prefilled" name="password_prefilled" value="">
         <div class="hint" id="hint_password"></div>
       </div>
     </div>
@@ -140,7 +147,7 @@
 "use strict";
 const $ = id => document.getElementById(id);
 let configExists = false, polling = null, wantedLine = "0";
-let savedRouter = "", savedPort = "", savedAccount = ""; // where the prefilled root password belongs
+let savedRouter = "", savedPort = "", savedAccount = ""; // where the prefilled passwords belong
 
 function show(id, text) { const e = $(id); e.textContent = text || ""; e.style.display = text ? "block" : "none"; }
 function formData(extra) {
@@ -174,15 +181,32 @@ $("root_password").addEventListener("input", () => {
   $("hint_root_password").classList.remove("warn");
 });
 for (const id of ["router", "ssh_port"]) $(id).addEventListener("input", rootHint);
-$("root_password_eye").addEventListener("click", () => {
-  const input = $("root_password"), show = input.type === "password";
+
+// Same for the prefilled KM password and its saved account.
+function passwordHint() {
+  if ($("password_prefilled").value !== "1") return;
+  const same = $("account").value.trim() === savedAccount;
+  $("hint_password").textContent = same
+    ? "已儲存並預填；清空送出就不使用已儲存的密碼。"
+    : "已換帳號：已儲存的 KM 密碼不會自動帶過去，請清空欄位後重新輸入。";
+  $("hint_password").classList.toggle("warn", !same);
+}
+$("password").addEventListener("input", () => {
+  if ($("password_prefilled").value !== "1") return;
+  $("password_prefilled").value = ""; // typed on purpose from here on
+  $("hint_password").textContent = "";
+  $("hint_password").classList.remove("warn");
+});
+$("account").addEventListener("input", passwordHint);
+for (const btn of document.querySelectorAll(".eye")) btn.addEventListener("click", () => {
+  const input = $(btn.dataset.target), show = input.type === "password";
   input.type = show ? "text" : "password";
-  $("eye_on").style.display = show ? "none" : "";
-  $("eye_off").style.display = show ? "" : "none";
-  const label = show ? "隱藏 root 密碼" : "顯示 root 密碼";
-  $("root_password_eye").setAttribute("aria-label", label);
-  $("root_password_eye").setAttribute("aria-pressed", String(show));
-  $("root_password_eye").title = label;
+  btn.querySelector(".eye_on").style.display = show ? "none" : "";
+  btn.querySelector(".eye_off").style.display = show ? "" : "none";
+  const label = (show ? "隱藏 " : "顯示 ") + btn.dataset.label;
+  btn.setAttribute("aria-label", label);
+  btn.setAttribute("aria-pressed", String(show));
+  btn.title = label;
   input.focus();
 });
 
@@ -197,8 +221,8 @@ async function prefill() {
       if (p[k] !== undefined) $(k).value = p[k];
     for (const k of ["enabled", "kill_switch", "dns_redirect", "block_ipv6", "ntp_direct"])
       document.querySelector(`input[name="${k}"]`).checked = !!p[k];
-    // Only the root password is sent to the page, to prefill its
-    // field; the other secrets stay blank and reuse the saved one.
+    // The root and KM passwords are sent to the page to prefill
+    // their fields (eye toggles show them).
     if (p.root_password) {
       $("root_password").value = p.root_password;
       $("root_password_prefilled").value = "1";
@@ -206,7 +230,11 @@ async function prefill() {
       rootHint();
     }
     savedAccount = p.account || "";
-    if (p.has_password) $("hint_password").textContent = "已儲存，留空沿用。";
+    if (p.password) {
+      $("password").value = p.password;
+      $("password_prefilled").value = "1";
+      passwordHint();
+    }
     if (p.feed_url) $("hint_feed_url").textContent = "已儲存自訂 feed_url：" + p.feed_url +
       "（表單沿用這個位址、不帶 token，儲存覆蓋會刪掉檔案裡的 token；私有 feed 請改用 CLI 設定檔的 feed_token）。";
     wantedLine = p.server_id ? p.line_id + "-" + p.server_id : String(p.line_id || 0);
@@ -295,12 +323,9 @@ $("save_btn").addEventListener("click", async () => {
     savedRouter = $("router").value.trim();
     savedPort = $("ssh_port").value.trim() === "" ? "22" : String(parseInt($("ssh_port").value, 10));
     rootHint();
-    // blank password reuses only for the same account; otherwise
-    // this save carries no password and the hint must not claim one
-    const hasPw = $("password").value ||
-      ($("hint_password").textContent && $("account").value.trim() === savedAccount);
-    $("hint_password").textContent = hasPw ? "已儲存，留空沿用。" : "";
+    $("password_prefilled").value = $("password").value ? "1" : "";
     savedAccount = $("account").value.trim();
+    passwordHint();
     show("notice", "已儲存到 " + r.path);
   } catch (e) { show("error", e.message); }
   finally { $("save_btn").disabled = false; }
@@ -420,7 +445,35 @@ async function loadLines() {
 }
 $("line_retry").addEventListener("click", loadLines);
 
-prefill().then(loadLines);
+// Refreshing the page must not lose what was typed: keep the
+// non-secret fields in sessionStorage (this tab only, gone when
+// it closes) and restore them over the saved-config prefill.
+// Passwords are never stored here; saved ones prefill as before.
+const DRAFT_FIELDS = ["router", "ssh_port", "account", "mode", "line_id", "server_id"];
+const DRAFT_CHECKS = ["enabled", "kill_switch", "dns_redirect", "block_ipv6", "ntp_direct"];
+function saveDraft() {
+  const manual = !$("line_id").disabled;
+  const d = {line: manual
+    ? ($("server_id").value !== "0" ? $("line_id").value + "-" + $("server_id").value : $("line_id").value)
+    : $("line").value};
+  for (const k of DRAFT_FIELDS) d[k] = $(k).value;
+  for (const k of DRAFT_CHECKS) d[k] = document.querySelector(`input[name="${k}"]`).checked;
+  try { sessionStorage.setItem("kmvpn-form-draft", JSON.stringify(d)); } catch (e) {}
+}
+function restoreDraft() {
+  let d;
+  try { d = JSON.parse(sessionStorage.getItem("kmvpn-form-draft")); } catch (e) {}
+  if (!d) return;
+  for (const k of DRAFT_FIELDS) if (d[k] !== undefined) $(k).value = d[k];
+  for (const k of DRAFT_CHECKS)
+    if (d[k] !== undefined) document.querySelector(`input[name="${k}"]`).checked = !!d[k];
+  if (d.line) wantedLine = d.line;
+  rootHint(); passwordHint();
+}
+$("form").addEventListener("input", saveDraft);
+$("form").addEventListener("change", saveDraft);
+
+prefill().then(() => { restoreDraft(); loadLines(); });
 </script>
 </body>
 </html>
