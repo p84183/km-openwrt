@@ -70,9 +70,7 @@
     </div>
     <input type="hidden" id="root_password_prefilled" name="root_password_prefilled" value="">
     <div class="hint" id="hint_root_password"></div>
-    <label for="feed_token">feed token</label>
-    <input type="password" id="feed_token" name="feed_token" autocomplete="off">
-    <div class="hint" id="hint_feed_token">選填。預設的公開 feed 不用填；自架的私有 feed 才填唯讀 token。</div>
+    <div class="hint" id="hint_feed_url"></div>
     <div class="row">
       <div>
         <label for="account">KM 帳號</label>
@@ -84,7 +82,7 @@
         <div class="hint" id="hint_password"></div>
       </div>
     </div>
-    <div class="hint">清空帳號欄位不會清除路由器上的舊帳號（省略欄位 = 保留現值）；feed token 也無法用表單清除，要清請到 LuCI 或改設定檔。</div>
+    <div class="hint">清空帳號欄位不會清除路由器上的舊帳號（省略欄位 = 保留現值）。</div>
     <label for="line">線路</label>
     <select id="line" name="line" disabled>
       <option value="0">自動（第一條線路）</option>
@@ -208,16 +206,25 @@ async function prefill() {
       rootHint();
     }
     if (p.has_password) $("hint_password").textContent = "已儲存，留空沿用。";
-    if (p.has_feed_token) $("hint_feed_token").textContent = "已儲存，留空沿用。";
-    if (p.feed_url) $("hint_feed_token").textContent = "已儲存 feed_url：" + p.feed_url +
-      (p.has_feed_token ? "；token 已儲存，留空沿用。" : "；自訂 feed，token 可留空。");
+    if (p.feed_url) $("hint_feed_url").textContent = "已儲存自訂 feed_url：" + p.feed_url +
+      "（表單沿用這個位址、不帶 token；私有 feed 請改用 CLI 設定檔的 feed_token）。";
     wantedLine = p.server_id ? p.line_id + "-" + p.server_id : String(p.line_id || 0);
   } catch (e) { /* defaults stay */ }
 }
 
+let pollFails = 0;
 async function poll() {
   let s;
-  try { s = await (await fetch("status")).json(); } catch (e) { return; }
+  try { s = await (await fetch("status")).json(); pollFails = 0; }
+  catch (e) {
+    if (++pollFails < 20) return; // ~10s of silence: installer is gone
+    clearInterval(polling); polling = null;
+    $("install_btn").disabled = false;
+    $("hostkey").style.display = "none";
+    if ($("log").textContent === "安裝中…") show("log", "");
+    show("error", "連不上安裝器，安裝狀態不明；請重新開啟安裝器確認。");
+    return;
+  }
   if (s.log && s.log.length) { show("log", s.log.join("\n")); $("log").scrollTop = $("log").scrollHeight; }
   if (s.host_key) {
     $("hostkey_addr").textContent = s.host_key.addr;
@@ -229,6 +236,7 @@ async function poll() {
   if (s.done) {
     clearInterval(polling); polling = null;
     $("install_btn").disabled = false;
+    if (!s.log || !s.log.length) show("log", ""); // drop the 安裝中… placeholder
     if (s.success) show("notice", "安裝成功。可以按「儲存設定檔」把這次的設定存起來，下次開啟自動預填。");
     else show("error", "安裝失敗：" + (s.error || "不明錯誤"));
   }
@@ -236,7 +244,8 @@ async function poll() {
 
 $("form").addEventListener("submit", async ev => {
   ev.preventDefault();
-  show("error", ""); show("notice", "");
+  show("error", ""); show("notice", ""); show("log", "");
+  $("hostkey").style.display = "none";
   $("install_btn").disabled = true;
   try {
     await post("install", formData());
@@ -250,10 +259,11 @@ $("form").addEventListener("submit", async ev => {
 });
 
 $("save_btn").addEventListener("click", async () => {
-  show("error", ""); show("notice", "");
   const overwrite = configExists &&
     confirm("設定檔已存在，覆蓋後舊內容會遺失（表單以外的設定不會保留）。確定覆蓋嗎？");
-  if (configExists && !overwrite) return;
+  if (configExists && !overwrite) return; // cancelled: keep prior messages
+  show("error", ""); show("notice", "");
+  $("save_btn").disabled = true;
   try {
     let r;
     try {
@@ -270,8 +280,10 @@ $("save_btn").addEventListener("click", async () => {
     savedRouter = $("router").value.trim();
     savedPort = $("ssh_port").value.trim() === "" ? "22" : String(parseInt($("ssh_port").value, 10));
     rootHint();
+    if ($("password").value) $("hint_password").textContent = "已儲存，留空沿用。";
     show("notice", "已儲存到 " + r.path);
   } catch (e) { show("error", e.message); }
+  finally { $("save_btn").disabled = false; }
 });
 
 $("hostkey_yes").addEventListener("click", () => post("hostkey", new URLSearchParams({confirm: "1"})).then(poll).catch(e => show("error", e.message)));

@@ -12,9 +12,11 @@ package main
 // field can show it (behind an eye toggle) instead of staying
 // blank; it still never appears in the page source, a URL, or a
 // log, and only reaches the page over the token-guarded loopback
-// API. The account password and feed token stay blank-and-reuse,
-// keeping the exposed-secret surface as small as the request
-// allows.
+// API. The account password stays blank-and-reuse, keeping the
+// exposed-secret surface as small as the request allows. The form
+// has no feed token field (the default feed is public): a saved
+// config's feed_token is neither reused nor written back by the
+// form; it stays available to the CLI config for private feeds.
 
 import (
 	"context"
@@ -82,9 +84,9 @@ func newWebServer(knownHosts, configPath string, install installFunc) (*webServe
 			return api.New("", false, 2, "zh_tw", "1.9").GetLines(ctx, 0)
 		}}
 	if _, err := os.Stat(configPath); err == nil {
-		// Parse and validate, but a file saved without secrets
-		// legitimately has no feed token: prefill its non-secret
-		// fields instead of calling it corrupt.
+		// Parse and validate, but a hand-written file may
+		// legitimately have no settings yet: prefill its fields
+		// instead of calling it corrupt.
 		c, err := parseConfig(configPath)
 		if err == nil {
 			err = validateConfig(c, false)
@@ -262,8 +264,8 @@ func parseSettings(raw json.RawMessage) settingsFields {
 }
 
 // prefill returns the form values from the saved config. The
-// account password and feed token never leave the server; the page
-// only learns that one is saved, so a blank field can reuse it.
+// account password never leaves the server; the page only learns
+// that one is saved, so a blank field can reuse it.
 // The root password is the exception: it is returned so the page
 // can prefill the field (see the package comment).
 func (w *webServer) prefill() map[string]any {
@@ -291,15 +293,15 @@ func (w *webServer) prefill() map[string]any {
 	out["ntp_direct"] = f.NTPDirect
 	out["root_password"] = w.saved.RootPassword
 	out["has_password"] = f.Password != ""
-	out["has_feed_token"] = w.saved.FeedToken != ""
 	out["feed_url"] = w.saved.FeedURL // shown on the page, not silently reused
 	return out
 }
 
 // formConfig builds the installer config from the submitted form.
-// A blank account-password or feed-token field reuses the saved
-// one, the account password only for the same account, so editing
-// that field cannot silently send an old secret somewhere new.
+// A blank account-password field reuses the saved one, only for
+// the same account, so editing that field cannot silently send an
+// old secret somewhere new. There is no feed token: any saved one
+// is dropped, not reused or written back (CLI config keeps it).
 // The root password is prefilled instead, so blank means the user
 // cleared it and it is not reused; an untouched prefilled value
 // (root_password_prefilled=1, cleared by the page on any edit) is
@@ -357,7 +359,6 @@ func formConfig(v url.Values, saved *config) (*config, error) {
 		Router:       strings.TrimSpace(v.Get("router")),
 		SSHPort:      port,
 		RootPassword: v.Get("root_password"),
-		FeedToken:    strings.TrimSpace(v.Get("feed_token")),
 	}
 	account := strings.TrimSpace(v.Get("account"))
 	// Same rule as settingsfile.Validate, checked here so the form
@@ -371,9 +372,6 @@ func formConfig(v url.Values, saved *config) (*config, error) {
 		if v.Get("root_password_prefilled") == "1" && c.RootPassword != "" &&
 			(c.RootPassword != saved.RootPassword || c.Router != saved.Router || c.SSHPort != saved.SSHPort) {
 			return nil, fmt.Errorf("已儲存的 root 密碼或路由器位址/SSH port 已變更，請清空 root 密碼欄位後重新輸入（預填的密碼不會自動帶過去）")
-		}
-		if c.FeedToken == "" {
-			c.FeedToken = saved.FeedToken
 		}
 		if f := parseSettings(saved.Settings); password == "" && account == f.Account {
 			password = f.Password
@@ -397,23 +395,15 @@ func formConfig(v url.Values, saved *config) (*config, error) {
 	if password != "" {
 		vpn["password"] = password
 	}
-	update := map[string]any{}
-	if c.FeedToken != "" {
-		update["token"] = c.FeedToken
-	}
 	settings, err := json.Marshal(map[string]any{
 		"format": "kmvpn-settings", "version": 1,
-		"secrets_included": password != "" || c.FeedToken != "",
-		"settings":         map[string]any{"vpn": vpn, "update": update},
+		"secrets_included": password != "",
+		"settings":         map[string]any{"vpn": vpn, "update": map[string]any{}},
 	})
 	if err != nil {
 		return nil, err
 	}
 	c.Settings = settings
-	// The token lives in settings.update.token (stored on the
-	// router for updates); validateConfig derives FeedToken from
-	// it, the same fallback the CLI config uses.
-	c.FeedToken = ""
 	if err := validateConfig(c, true); err != nil {
 		return nil, err
 	}
@@ -423,7 +413,7 @@ func formConfig(v url.Values, saved *config) (*config, error) {
 // configBytes renders the config file, secrets included.
 func configBytes(c *config) ([]byte, error) {
 	out := *c
-	out.FeedToken = "" // carried by settings.update.token
+	out.FeedToken = "" // the form never writes a feed token
 	b, err := json.MarshalIndent(&out, "", "  ")
 	if err != nil {
 		return nil, err
