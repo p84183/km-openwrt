@@ -5,15 +5,12 @@ package main
 // It builds the same config the CLI reads, runs the same
 // installConfig flow, and can save the config to
 // ./kmvpn-installer.json for the next run to prefill from. Secrets
-// are never rendered into the page itself: prefill returns
-// non-secret fields plus "a secret is saved" flags, and a blank
-// secret field reuses the saved value on the server side. The one
-// exception is the root password, which prefill returns so the
-// field can show it (behind an eye toggle) instead of staying
-// blank; it still never appears in the page source, a URL, or a
-// log, and only reaches the page over the token-guarded loopback
-// API. The account password stays blank-and-reuse, keeping the
-// exposed-secret surface as small as the request allows. The form
+// are never rendered into the page itself. The
+// exceptions are the root and account passwords, which prefill
+// returns so their fields can show them (behind eye toggles)
+// instead of staying blank; they still never appear in the page
+// source, a URL, or a log, and only reach the page over the
+// token-guarded loopback API. The form
 // has no feed token field (the default feed is public): a saved
 // config's feed_token is neither reused nor written back by the
 // form; it stays available to the CLI config for private feeds.
@@ -58,8 +55,9 @@ type webServer struct {
 	lines      []api.Line // cached after the first successful fetch
 
 	mu        sync.Mutex
-	saved     *config // config loaded at startup / last saved, for prefill and secret reuse
-	loadErr   string  // why the existing config could not be loaded, shown on the page
+	draft     map[string]string // last form state the page sent, memory only, for refresh
+	saved     *config           // config loaded at startup / last saved, for prefill and secret reuse
+	loadErr   string            // why the existing config could not be loaded, shown on the page
 	running   bool
 	done      bool
 	success   bool
@@ -175,6 +173,8 @@ func (w *webServer) handler() http.Handler {
 			w.handleHostKey(rw, r)
 		case rest == "save" && r.Method == http.MethodPost:
 			w.handleSave(rw, r)
+		case rest == "draft" && r.Method == http.MethodPost:
+			w.handleDraft(rw, r)
 		case rest == "close" && r.Method == http.MethodPost:
 			w.handleClose(rw)
 		default:
@@ -263,11 +263,9 @@ func parseSettings(raw json.RawMessage) settingsFields {
 	return f
 }
 
-// prefill returns the form values from the saved config. The
-// account password never leaves the server; the page only learns
-// that one is saved, so a blank field can reuse it.
-// The root password is the exception: it is returned so the page
-// can prefill the field (see the package comment).
+// prefill returns the form values from the saved config. The root
+// and account passwords are returned so the page can prefill
+// their fields (see the package comment).
 func (w *webServer) prefill() map[string]any {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -277,6 +275,9 @@ func (w *webServer) prefill() map[string]any {
 		"load_error":    w.loadErr,
 	}
 	if w.saved == nil {
+		if w.draft != nil {
+			out["draft"] = w.draft
+		}
 		return out
 	}
 	f := parseSettings(w.saved.Settings)
@@ -292,25 +293,54 @@ func (w *webServer) prefill() map[string]any {
 	out["block_ipv6"] = f.BlockIPv6
 	out["ntp_direct"] = f.NTPDirect
 	out["root_password"] = w.saved.RootPassword
-	out["has_password"] = f.Password != ""
+	out["password"] = f.Password
 	out["feed_url"] = w.saved.FeedURL // shown on the page, not silently reused
+	if w.draft != nil {
+		out["draft"] = w.draft
+	}
 	return out
 }
 
+// draftFields is the form state kept in memory so a page refresh
+// restores what was typed, passwords included. Memory only: never
+// written to a file, gone when the installer exits.
+var draftFields = []string{
+	"router", "ssh_port", "root_password", "root_password_prefilled",
+	"account", "password", "password_prefilled", "line", "line_id",
+	"server_id", "manual_line", "mode", "enabled", "kill_switch",
+	"dns_redirect", "block_ipv6", "ntp_direct",
+}
+
+func (w *webServer) handleDraft(rw http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(rw, r.Body, 64<<10)
+	if err := r.ParseForm(); err != nil {
+		writeErr(rw, http.StatusBadRequest, fmt.Errorf("表單格式錯誤"))
+		return
+	}
+	d := make(map[string]string, len(draftFields))
+	for _, k := range draftFields {
+		d[k] = r.Form.Get(k)
+	}
+	w.mu.Lock()
+	w.draft = d
+	w.mu.Unlock()
+	writeJSON(rw, http.StatusOK, map[string]bool{"ok": true})
+}
+
 // formConfig builds the installer config from the submitted form.
-// A blank account-password field reuses the saved one, only for
-// the same account, so editing that field cannot silently send an
-// old secret somewhere new. There is no feed token: any saved one
-// is dropped, not reused or written back (CLI config keeps it).
-// The root password is prefilled instead, so blank means the user
-// cleared it and it is not reused; an untouched prefilled value
-// (root_password_prefilled=1, cleared by the page on any edit) is
+// There is no feed token: any saved one is dropped, not reused or
+// written back (CLI config keeps it).
+// The root and account passwords are prefilled, so blank means
+// the user cleared the field and the saved value is not reused;
+// an untouched prefilled value (root_password_prefilled=1 /
+// password_prefilled=1, cleared by the page on any edit) is
 // likewise refused unless it still equals the saved password for
-// the same router and port, so a stale tab cannot silently carry
-// an old password to another router or over a newer saved one. The
-// marker is not an attacker boundary — whoever holds the form
-// token can read the prefill anyway — it only distinguishes
-// "carried over untouched" from "typed on purpose".
+// the same router and port (root) or the same account (account),
+// so a stale tab cannot silently carry an old password to another
+// router/account or over a newer saved one. The markers are not
+// an attacker boundary — whoever holds the form token can read
+// the prefill anyway — they only distinguish "carried over
+// untouched" from "typed on purpose".
 func formConfig(v url.Values, saved *config) (*config, error) {
 	port := 22
 	if s := strings.TrimSpace(v.Get("ssh_port")); s != "" {
@@ -373,8 +403,9 @@ func formConfig(v url.Values, saved *config) (*config, error) {
 			(c.RootPassword != saved.RootPassword || c.Router != saved.Router || c.SSHPort != saved.SSHPort) {
 			return nil, fmt.Errorf("已儲存的 root 密碼或路由器位址/SSH port 已變更，請清空 root 密碼欄位後重新輸入（預填的密碼不會自動帶過去）")
 		}
-		if f := parseSettings(saved.Settings); password == "" && account == f.Account {
-			password = f.Password
+		if f := parseSettings(saved.Settings); v.Get("password_prefilled") == "1" && password != "" &&
+			(password != f.Password || account != f.Account) {
+			return nil, fmt.Errorf("已儲存的 KM 密碼或帳號已變更，請清空 KM 密碼欄位後重新輸入（預填的密碼不會自動帶過去）")
 		}
 	}
 	if c.RootPassword == "" {
@@ -605,7 +636,7 @@ func (w *webServer) handleSave(rw http.ResponseWriter, r *http.Request) {
 	}
 	w.mu.Lock()
 	// The in-memory config is what was just submitted, so a later
-	// blank secret field reuses this save's secrets.
+	// prefilled secret fields match this save's secrets.
 	w.saved = c
 	w.loadErr = ""
 	w.mu.Unlock()
