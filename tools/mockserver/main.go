@@ -144,6 +144,12 @@ func main() {
 			// filter a specified server itself (like the apps)
 			fmt.Fprintf(w, `{"Status":1,"Msg":"","Data":{"Code":%d,"Value":0,"MemberIP":"1.2.3.4","Timeout":1000,"TryTimes":3,"ServerPriority":0,"Servers":%s}}`,
 				code, serverList(int(first.Load()), func(server) string { return proto }))
+		case "/Member/GetLeftDayAndData":
+			if r.URL.Query().Get("Token") != "tok123" {
+				fmt.Fprint(w, `{"Status":0,"Msg":"登入已失效，請重新登入","Data":null}`)
+				return
+			}
+			fmt.Fprint(w, `{"Status":1,"Msg":"","Data":{"LeftDayStr":"30天","LeftDataStr":"9.53GB"}}`)
 		default:
 			fmt.Fprint(w, `{"Status":0,"Msg":"unknown","Data":null}`)
 		}

@@ -295,6 +295,23 @@ func (c *Client) GetLines(ctx context.Context, account int) ([]Line, error) {
 	return lines, err
 }
 
+// Left is the remaining days and data, worded by the server.
+type Left struct {
+	Days string `json:"LeftDayStr"`
+	Data string `json:"LeftDataStr"`
+}
+
+// LeftDayAndData asks how much is left (/Member/GetLeftDayAndData), as the
+// apps do on their purchase page.
+func (c *Client) LeftDayAndData(ctx context.Context, account int, token string) (Left, error) {
+	p := c.baseParams()
+	p.Set("Account", strconv.Itoa(account))
+	p.Set("Token", token)
+	var l Left
+	err := c.call(ctx, "/Member/GetLeftDayAndData", p, &l)
+	return l, err
+}
+
 // CheckAvailable asks which servers to use (/Member/CheckAvailable).
 func (c *Client) CheckAvailable(ctx context.Context, account int, token string, lineID, serverID, identity int) (Available, error) {
 	p := c.baseParams()

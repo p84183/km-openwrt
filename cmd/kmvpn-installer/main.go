@@ -24,6 +24,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/p84183/km-openwrt/internal/api"
 	"github.com/p84183/km-openwrt/internal/feed"
 	"github.com/p84183/km-openwrt/internal/httpx"
 	"github.com/p84183/km-openwrt/internal/settingsfile"
@@ -750,6 +751,10 @@ func pollStatus(r remote, enabled bool, attempts int, interval time.Duration, ou
 			if len(errs) == 0 {
 				if enabled && st.State == "connected" {
 					fmt.Fprintf(out, "VPN 已連線（%s，防火牆後端 %s）\n", st.Server, st.FWBackend)
+					var q api.Left // best effort: an older kmvpn has no "quota"
+					if qs, err := r.run("/usr/bin/kmvpn quota", nil); err == nil && json.Unmarshal([]byte(qs), &q) == nil {
+						fmt.Fprintf(out, "剩餘天數 %s，剩餘流量 %s\n", q.Days, q.Data)
+					}
 					return nil
 				}
 				if !enabled && st.State == "stopped" {

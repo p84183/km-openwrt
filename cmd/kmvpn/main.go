@@ -32,6 +32,8 @@ func usage() {
   kmvpn lines -ping [-c config.json]
                                   測量已存清單裡每條線路的延遲（毫秒，JSON；-1 = 逾時），不經過 VPN
   kmvpn status [-c config.json]   顯示目前狀態（JSON）
+  kmvpn quota  [-c config.json]   查詢剩餘天數與流量（JSON，也存到 state_dir/quota.json），不連 VPN；
+                                  用主程式的 token，沒有才用密碼登入
   kmvpn rules  [-c config.json]   顯示 kill switch／強制區網 DNS／擋 IPv6 的規則（不會套用），
                                   第一行註明會用 nftables 還是 iptables
   kmvpn guard up|down [-c config.json] [-ntp-wan DEV]
@@ -133,6 +135,16 @@ func main() {
 		if err := client.SaveLines(dest, append(b, '\n')); err != nil {
 			fmt.Fprintf(os.Stderr, "儲存線路快取失敗: %v\n", err)
 		}
+		fmt.Println(string(b))
+	case "quota":
+		ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+		defer cancel()
+		q, err := client.RefreshQuota(ctx, client.LoadConfigLoose(*cfgPath))
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "查詢剩餘流量失敗: %v\n", err)
+			os.Exit(1)
+		}
+		b, _ := json.Marshal(q)
 		fmt.Println(string(b))
 	case "status":
 		dir := "/var/run/kmvpn"

@@ -93,6 +93,8 @@ type Client struct {
 	api    *api.Client
 	status *statusWriter
 
+	quotaAt time.Time // last remaining days/data query (quota.go)
+
 	token      string
 	freshToken bool // token came from the API and no server has accepted it yet
 	wasUp      bool // a session came up since the last cycle
@@ -242,7 +244,7 @@ func (c *Client) waitBg(d time.Duration) bool {
 func New(cfg *Config) *Client {
 	c := &Client{
 		cfg:     cfg,
-		api:     api.New(cfg.APIURL, cfg.DomainFallback, cfg.ClientType, cfg.Lang, cfg.AppVersion),
+		api:     newAPI(cfg),
 		status:  newStatusWriter(cfg.StateDir),
 		token:   cfg.Token,
 		fwKick:  make(chan struct{}, 1),
@@ -620,6 +622,7 @@ func (c *Client) ensureToken(ctx context.Context) error {
 		return fmt.Errorf("登入 API 失敗：%w", err)
 	}
 	c.token, c.freshToken = a.Token, true
+	_ = saveToken(c.cfg.StateDir, a.Token)
 	log.Printf("api login ok, account=%d", a.ID)
 	return nil
 }
@@ -739,6 +742,11 @@ func (c *Client) cycle(ctx context.Context) error {
 		return fmt.Errorf("CheckAvailable 失敗：%w", err)
 	}
 	c.status.update(func(s *Status) { s.Account = api.StatText(av.Code); s.LineID = line })
+	if time.Since(c.quotaAt) >= quotaEvery {
+		// own API client: c.api is not safe for concurrent use
+		c.quotaAt = time.Now()
+		go FetchQuota(ctx, newAPI(c.cfg), c.cfg, c.token)
+	}
 	if !av.Usable() {
 		return fatal("帳號無法使用：%s", api.StatText(av.Code))
 	}

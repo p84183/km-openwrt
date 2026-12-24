@@ -776,3 +776,9 @@ msgstr "已換回的檔案"
 
 msgid "your copy: %s"
 msgstr "你改過的版本：%s"
+
+msgid "Remaining days / data"
+msgstr "剩餘天數／流量"
+
+msgid "as of %s"
+msgstr "（%s 查詢）"

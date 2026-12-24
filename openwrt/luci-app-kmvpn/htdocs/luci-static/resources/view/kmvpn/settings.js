@@ -186,10 +186,43 @@ function readCnip() {
 }
 
 function readStatus() {
-	return L.resolveDefault(fs.read('/var/run/kmvpn/status.json'), null).then(function(raw) {
-		try { return raw ? JSON.parse(raw) : { state: 'stopped' }; }
-		catch (e) { return { state: 'stopped' }; }
+	return Promise.all([
+		L.resolveDefault(fs.read('/var/run/kmvpn/status.json'), null),
+		readJSON('/var/run/kmvpn/quota.json')
+	]).then(function(r) {
+		var st;
+		try { st = r[0] ? JSON.parse(r[0]) : { state: 'stopped' }; }
+		catch (e) { st = { state: 'stopped' }; }
+		st.quota = r[1];
+		return st;
 	});
+}
+
+// Remaining days/data: kmvpn saves them to quota.json after connecting;
+// the button runs "kmvpn quota", which also works with the VPN off (it
+// logs in on the router: the password/token never reach the browser)
+var quotaBusy = false, quotaError = null;
+
+function quotaRow(node, st, lines) {
+	var q = st.quota;
+	return [
+		q.updated ? [ '%s / %s'.format(q.LeftDayStr, q.LeftDataStr) ] : '-',
+		' ',
+		E('button', {
+			'class': 'cbi-button cbi-button-neutral',
+			'disabled': quotaBusy ? '' : null,
+			'click': function(ev) {
+				ev.target.disabled = quotaBusy = true;
+				execChecked('/usr/bin/kmvpn', [ 'quota' ]).then(function() { quotaError = null; },
+					function(e) { quotaError = e.message; }).then(function() {
+					quotaBusy = false;
+					return readStatus();
+				}).then(function(st) { renderStatus(node, st, lines); });
+			}
+		}, _('Refresh')),
+		q.updated ? E('small', {}, [ ' ' + _('as of %s').format(fmtTime(q.updated)) ]) : '',
+		quotaError ? E('div', { 'style': 'color:#c00' }, [ quotaError ]) : ''
+	];
 }
 
 // Real-time traffic rate chart. renderStatus runs on every 3s poll and
@@ -359,6 +392,7 @@ function renderStatus(node, st, lines) {
 	];
 	if (st.message) rows.push([_('Message'), st.message]);
 	if (st.account_state) rows.push([_('Account'), st.account_state]);
+	rows.push([_('Remaining days / data'), quotaRow(node, st, lines)]);
 	if (st.line_id) {
 		var line = lines.filter(function(l) { return l.LineId == st.line_id; })[0];
 		rows.push([_('Line'), line ? lineLabel(line) : '#' + st.line_id]);
