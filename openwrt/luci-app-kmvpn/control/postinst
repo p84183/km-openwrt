@@ -10,6 +10,11 @@ uci -q get luci.languages.zh_tw >/dev/null || {
 rm -rf /tmp/luci-indexcache* /tmp/luci-modulecache
 # reload, not restart (like luci.mk's default postinst): rpcd freezes the
 # sessions, re-execs itself and thaws them back, recomputing ACLs from the
-# new acl.d, so updating the UI does not log the user out of LuCI
-/etc/init.d/rpcd reload 2>/dev/null
+# new acl.d, so updating the UI does not log the user out of LuCI. The
+# 19.07 rpcd drops the ACLs on thaw; the helper grants them back there.
+if [ -x /usr/libexec/kmvpn-rpcd-reload ]; then
+	/usr/libexec/kmvpn-rpcd-reload
+else
+	/etc/init.d/rpcd reload 2>/dev/null
+fi
 exit 0

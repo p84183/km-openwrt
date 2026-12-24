@@ -1,0 +1,108 @@
+#!/bin/sh
+# Reload rpcd after the LuCI package changed its ACL file, without
+# logging the user out (DECISIONS D6e).
+#
+# Newer rpcd (24.10, 25.12) freezes the sessions on reload and thaws
+# them back with the ACLs recomputed from the new acl.d. The rpcd of
+# 19.07 (e.g. the Linksys MBE70) thaws the sessions but drops every ACL,
+# so the open LuCI page gets "session expired". Where Lua and its ubus
+# module exist (19.07 LuCI is Lua), keep each session's ACLs before the
+# reload, grant them back afterwards, and add what the new
+# luci-app-kmvpn ACL file grants to sessions that already had the
+# luci-app-kmvpn group. Without Lua (24.10+) this is a plain reload.
+command -v lua >/dev/null 2>&1 && lua -e 'require "ubus"' 2>/dev/null || {
+	/etc/init.d/rpcd reload 2>/dev/null
+	exit 0
+}
+exec lua - <<'LUA'
+local ubus = require "ubus"
+local ok_json, jsonc = pcall(require, "luci.jsonc")
+local conn = ubus.connect()
+if not conn then os.execute("/etc/init.d/rpcd reload 2>/dev/null") return end
+
+-- session id -> acls, for sessions that have any
+local saved = {}
+for _, s in ipairs({ conn:call("session", "list", {}) }) do
+	if type(s) == "table" and s.ubus_rpc_session and type(s.acls) == "table" and next(s.acls) then
+		saved[s.ubus_rpc_session] = s.acls
+	end
+end
+
+os.execute("/etc/init.d/rpcd reload 2>/dev/null")
+
+-- wait for rpcd to register its session object again and grant right
+-- away: a page poll that lands in between sees "session expired". No
+-- sleep (the 19.07 busybox sleep takes whole seconds); a failed call
+-- returns at once, so this spins for at most a few seconds.
+local back = false
+local deadline = os.time() + 5
+repeat
+	if conn:call("session", "list", {}) ~= nil then
+		back = true
+		break
+	end
+until os.time() > deadline
+if not back then return end
+
+local function grant(sid, scope, objects)
+	if #objects > 0 then
+		conn:call("session", "grant", { ubus_rpc_session = sid, scope = scope, objects = objects })
+	end
+end
+
+-- what the new luci-app-kmvpn ACL file grants, in rpcd's scopes,
+-- per permission (read/write) of the group
+local extra = { read = {}, write = {} }
+if ok_json then
+	local f = io.open("/usr/share/rpcd/acl.d/luci-app-kmvpn.json")
+	local acl = f and jsonc.parse(f:read("*a"))
+	if f then f:close() end
+	local group = type(acl) == "table" and acl["luci-app-kmvpn"]
+	for _, perm in ipairs({ "read", "write" }) do
+		local p = type(group) == "table" and group[perm]
+		for scope, objs in pairs(type(p) == "table" and p or {}) do
+			local list = {}
+			extra[perm][scope] = list
+			if scope == "ubus" then
+				for obj, funcs in pairs(objs) do
+					for _, fn in ipairs(funcs) do
+						table.insert(list, { obj, fn })
+					end
+				end
+			elseif type(objs) == "table" and objs[1] ~= nil then
+				for _, name in ipairs(objs) do
+					table.insert(list, { name, perm })
+				end
+			elseif type(objs) == "table" then
+				for name, perms in pairs(objs) do
+					for _, pm in ipairs(perms) do
+						table.insert(list, { name, pm })
+					end
+				end
+			end
+		end
+	end
+end
+
+for sid, acls in pairs(saved) do
+	local cur = conn:call("session", "list", { ubus_rpc_session = sid })
+	-- only sessions that survived the reload and lost their ACLs
+	if type(cur) == "table" and not (type(cur.acls) == "table" and next(cur.acls)) then
+		for scope, objs in pairs(acls) do
+			local list = {}
+			for obj, funcs in pairs(objs) do
+				for _, fn in ipairs(funcs) do
+					table.insert(list, { obj, fn })
+				end
+			end
+			grant(sid, scope, list)
+		end
+		local ag = acls["access-group"]
+		for _, perm in ipairs(type(ag) == "table" and ag["luci-app-kmvpn"] or {}) do
+			for scope, list in pairs(extra[perm] or {}) do
+				grant(sid, scope, list)
+			end
+		end
+	end
+end
+LUA

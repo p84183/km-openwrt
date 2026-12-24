@@ -178,6 +178,7 @@
 - 問題：postinst 原本 `rpcd restart`，清掉所有 session，每次更新都被踢出 LuCI。
 - 做法：照官方 `luci.mk`，清 `/tmp/luci-indexcache*`、`/tmp/luci-modulecache` 後 `rpcd reload`。rpcd 保存 session 後重新執行自己再還原，session 不變，新 ACL 直接生效。19.07 的 rpcd 也是同樣機制。
 - 代價：重新執行的瞬間 ubus 請求可能失敗一次，頁面輪詢本來就會重試。廠商 19.07 的 rpcd 未實測（TODO）。
+- 2026-12-23 模擬實測（無頭瀏覽器開著 KM VPN 頁面時更新 LuCI 套件）：25.12 不會被登出；19.07（rpcd 2020-05-26）會跳「Session expired」。19.07 的 rpcd 還原 session 時把權限（ACL）整個清空，所以「19.07 也是同樣機制」不成立。改用 `/usr/libexec/kmvpn-rpcd-reload`：有 Lua 和 ubus 模組時（19.07 的 LuCI 是 Lua；24.10 之後沒有 Lua，照舊只 reload），reload 前記下每個 session 的權限，rpcd 一回來就加回去，原本有 `luci-app-kmvpn` 群組的 session 再補上新版 ACL 檔給的權限。等 rpcd 時不用 `sleep`（19.07 busybox 只能睡整秒），否則中間那一秒的輪詢就會跳登出。修正後 19.07 連測 4 次都不會登出。廠商 MBE70 的 rpcd 版本未確認，仍待實機看一次。
 
 ### D6f. 自動更新新安裝預設開啟，04:00（2026-12-22）
 
