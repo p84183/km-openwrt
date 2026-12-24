@@ -23,8 +23,8 @@ import (
 func formValues() url.Values {
 	return url.Values{
 		"router": {"192.168.1.1"}, "ssh_port": {"22"},
-		"root_password": {"rootpw"}, "feed_token": {"feedtok"},
-		"account": {"12345"}, "password": {"acctpw"},
+		"root_password": {"rootpw"},
+		"account":       {"12345"}, "password": {"acctpw"},
 		"line_id": {"7"}, "mode": {"smart"}, "enabled": {"on"},
 		"kill_switch": {"on"}, "block_ipv6": {"on"}, "ntp_direct": {"on"},
 	}
@@ -35,7 +35,7 @@ func TestFormConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Router != "192.168.1.1" || c.SSHPort != 22 || c.RootPassword != "rootpw" || c.FeedToken != "feedtok" {
+	if c.Router != "192.168.1.1" || c.SSHPort != 22 || c.RootPassword != "rootpw" || c.FeedToken != "" {
 		t.Fatalf("config: %+v", c)
 	}
 	f := parseSettings(c.Settings)
@@ -56,7 +56,7 @@ func TestFormConfig(t *testing.T) {
 	if err := json.Unmarshal(c.Settings, &doc); err != nil {
 		t.Fatal(err)
 	}
-	if doc.Format != "kmvpn-settings" || doc.Version != 1 || !doc.SecretsIncluded || doc.Settings.Update.Token != "feedtok" {
+	if doc.Format != "kmvpn-settings" || doc.Version != 1 || !doc.SecretsIncluded || doc.Settings.Update.Token != "" {
 		t.Fatalf("settings doc: %+v", doc)
 	}
 	for name, mutate := range map[string]func(url.Values){
@@ -79,15 +79,15 @@ func TestFormConfig(t *testing.T) {
 			t.Errorf("%s: accepted", name)
 		}
 	}
-	// No feed token: the default feed is public, and no token is
-	// stored in the settings either.
+	// The form has no feed token field: even a submitted one is
+	// ignored, and none is stored in the settings either.
 	v := formValues()
-	v.Set("feed_token", "")
+	v.Set("feed_token", "feedtok")
 	c, err = formConfig(v, nil)
 	if err != nil {
-		t.Errorf("form without feed token: %v", err)
-	} else if c.FeedToken != "" || strings.Contains(string(c.Settings), `"token"`) {
-		t.Errorf("form without feed token stored one: %+v %s", c, c.Settings)
+		t.Errorf("form with stray feed token: %v", err)
+	} else if c.FeedToken != "" || strings.Contains(string(c.Settings), "feedtok") {
+		t.Errorf("form stored a feed token: %+v %s", c, c.Settings)
 	}
 	// Disabled VPN needs no account.
 	v = formValues()
@@ -110,17 +110,19 @@ func TestFormConfigSecretReuse(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The root password is prefilled, so the form submits it as-is;
-	// blank feed token and account password still reuse the saved ones.
+	// a blank account password still reuses the saved one. A saved
+	// feed token (CLI config) is dropped, never reused by the form.
+	saved.FeedToken = "savedtok"
 	blank := formValues()
 	blank.Set("root_password_prefilled", "1")
-	blank.Set("feed_token", "")
 	blank.Set("password", "")
 	c, err := formConfig(blank, saved)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.RootPassword != "rootpw" || c.FeedToken != "feedtok" || parseSettings(c.Settings).Password != "acctpw" {
-		t.Fatalf("reuse: %+v", c)
+	if c.RootPassword != "rootpw" || c.FeedToken != "" || strings.Contains(string(c.Settings), "savedtok") ||
+		parseSettings(c.Settings).Password != "acctpw" {
+		t.Fatalf("reuse: %+v %s", c, c.Settings)
 	}
 	// Clearing the prefilled root password means not using the saved
 	// one: blank is an error, never a reuse, even for the same router.
@@ -186,10 +188,13 @@ func TestConfigBytes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, secret := range []string{"rootpw", "acctpw", "feedtok"} {
+	for _, secret := range []string{"rootpw", "acctpw"} {
 		if !strings.Contains(string(with), secret) {
 			t.Errorf("saved file missing %s", secret)
 		}
+	}
+	if strings.Contains(string(with), "feed_token") || strings.Contains(string(with), `"token"`) {
+		t.Errorf("saved file carries a feed token: %s", with)
 	}
 	// The saved file is a CLI config: loadConfig accepts it.
 	path := writeConfig(t, string(with))
@@ -197,7 +202,7 @@ func TestConfigBytes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("saved config does not load: %v", err)
 	}
-	if loaded.FeedToken != "feedtok" || loaded.RootPassword != "rootpw" {
+	if loaded.FeedToken != "" || loaded.RootPassword != "rootpw" {
 		t.Fatalf("loaded: %+v", loaded)
 	}
 }
@@ -366,6 +371,16 @@ func TestWebPrefillSaveOverwriteAndCorrupt(t *testing.T) {
 	if err := saveConfig(path, c); err != nil {
 		t.Fatal(err)
 	}
+	// A CLI-written feed_token in the file must not reach the page
+	// or survive a form save.
+	rawFile, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(strings.Replace(string(rawFile),
+		`"router"`, `"feed_token": "feedtok", "router"`, 1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	w, srv := newTestWeb(t, path)
 	base := srv.URL + "/" + w.token + "/"
 
@@ -380,7 +395,7 @@ func TestWebPrefillSaveOverwriteAndCorrupt(t *testing.T) {
 		t.Errorf("Referrer-Policy %q, want no-referrer", got)
 	}
 	// Prefill returns the root password (to prefill its field) but
-	// never the account password or feed token, only their flags.
+	// never the account password or a saved feed token.
 	resp, err = http.Get(base + "prefill")
 	if err != nil {
 		t.Fatal(err)
@@ -402,7 +417,7 @@ func TestWebPrefillSaveOverwriteAndCorrupt(t *testing.T) {
 		t.Fatal(err)
 	}
 	if pre["router"] != "192.168.1.1" || pre["account"] != "12345" || pre["mode"] != "smart" ||
-		pre["root_password"] != "rootpw" || pre["has_password"] != true || pre["has_feed_token"] != true ||
+		pre["root_password"] != "rootpw" || pre["has_password"] != true || pre["has_feed_token"] != nil ||
 		pre["feed_url"] != "https://example.com/feed" || pre["config_exists"] != true {
 		t.Fatalf("prefill: %v", pre)
 	}
@@ -445,10 +460,13 @@ func TestWebPrefillSaveOverwriteAndCorrupt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, secret := range []string{"rootpw", "acctpw", "feedtok"} {
+	for _, secret := range []string{"rootpw", "acctpw"} {
 		if !strings.Contains(string(b), secret) {
 			t.Fatalf("saved file missing %s", secret)
 		}
+	}
+	if strings.Contains(string(b), "feedtok") {
+		t.Fatalf("form save kept the CLI feed token: %s", b)
 	}
 
 	// That saved file must reopen in the form: fields prefill, the
@@ -469,27 +487,26 @@ func TestWebPrefillSaveOverwriteAndCorrupt(t *testing.T) {
 	}
 	if pre["load_error"] != "" || pre["router"] != "192.168.1.1" || pre["account"] != "12345" ||
 		pre["mode"] != "smart" || pre["line_id"] != float64(7) ||
-		pre["root_password"] != "rootpw" || pre["has_password"] != true || pre["has_feed_token"] != true {
+		pre["root_password"] != "rootpw" || pre["has_password"] != true || pre["has_feed_token"] != nil {
 		t.Fatalf("reopen prefill: %v", pre)
 	}
 }
 
 // Saving keeps this submit's secrets in memory: a later blank
-// account/feed field reuses the secrets just typed, not older
-// saved ones or nothing. Covers both the first-ever save and
-// changing secrets over an old save.
+// account field reuses the secret just typed, not an older saved
+// one or nothing. Covers both the first-ever save and changing
+// secrets over an old save.
 func TestWebSaveKeepsMemorySecrets(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "kmvpn-installer.json")
 	w, srv := newTestWeb(t, path)
 	base := srv.URL + "/" + w.token + "/"
-	for _, secrets := range [][3]string{
-		{"rootpw", "acctpw", "feedtok"},
-		{"newroot", "newacct", "newfeed"},
+	for _, secrets := range [][2]string{
+		{"rootpw", "acctpw"},
+		{"newroot", "newacct"},
 	} {
 		v := formValues()
 		v.Set("root_password", secrets[0])
 		v.Set("password", secrets[1])
-		v.Set("feed_token", secrets[2])
 		v.Set("overwrite", "1")
 		if code, body := postForm(t, base+"save", v); code != http.StatusOK {
 			t.Fatalf("save %v: %d %v", secrets, code, body)
@@ -503,14 +520,13 @@ func TestWebSaveKeepsMemorySecrets(t *testing.T) {
 				t.Fatalf("saved file missing %s", s)
 			}
 		}
-		// Blank account/feed fields now reuse the ones just
+		// A blank account field now reuses the one just
 		// submitted (the root password is submitted as prefilled):
 		// saving again writes exactly those back.
 		blank := formValues()
 		blank.Set("root_password", secrets[0])
 		blank.Set("root_password_prefilled", "1")
 		blank.Set("password", "")
-		blank.Set("feed_token", "")
 		blank.Set("overwrite", "1")
 		if code, body := postForm(t, base+"save", blank); code != http.StatusOK {
 			t.Fatalf("blank reuse save %v: %d %v", secrets, code, body)
@@ -725,8 +741,8 @@ func TestWebLinesFetchFailure(t *testing.T) {
 }
 
 // A hand-written file with only the router and feed token (no settings
-// block) prefills the form instead of being called corrupt, and the
-// blank token field reuses the saved token. The CLI still needs settings.
+// block) prefills the form instead of being called corrupt; the form
+// drops the token (CLI-only now). The CLI still needs settings.
 func TestWebPrefillTokenOnlyFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "kmvpn-installer.json")
 	if err := os.WriteFile(path, []byte(`{"router":"192.168.8.1","feed_token":"savedtok"}`), 0o600); err != nil {
@@ -734,20 +750,36 @@ func TestWebPrefillTokenOnlyFile(t *testing.T) {
 	}
 	w, _ := newTestWeb(t, path)
 	p := w.prefill()
-	if p["load_error"] != "" || p["router"] != "192.168.8.1" || p["has_feed_token"] != true || p["mode"] != "global" {
+	if p["load_error"] != "" || p["router"] != "192.168.8.1" || p["has_feed_token"] != nil || p["mode"] != "global" {
 		t.Fatalf("prefill: %v", p)
 	}
 	v := formValues()
 	v.Set("router", "192.168.8.1")
-	v.Set("feed_token", "")
 	c, err := formConfig(v, w.saved)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.FeedToken != "savedtok" || len(c.Settings) == 0 {
-		t.Fatalf("config: token reused=%v settings=%s", c.FeedToken == "savedtok", c.Settings)
+	if c.FeedToken != "" || strings.Contains(string(c.Settings), "savedtok") || len(c.Settings) == 0 {
+		t.Fatalf("config: token dropped=%v settings=%s", c.FeedToken == "", c.Settings)
 	}
 	if _, err := loadConfig(path); err == nil {
 		t.Fatal("CLI accepted a config without settings")
+	}
+	// Same for a token carried only in settings.update.token: the
+	// CLI derives it, the form drops it.
+	settingsPath := writeConfig(t, `{"router":"192.168.8.1","settings":{"format":"kmvpn-settings","version":1,"secrets_included":true,"settings":{"vpn":{},"update":{"token":"settingstok"}}}}`)
+	saved, err := parseConfig(settingsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := validateConfig(saved, false); err != nil || saved.FeedToken != "settingstok" {
+		t.Fatalf("saved: token=%q err=%v", saved.FeedToken, err)
+	}
+	c, err = formConfig(v, saved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.FeedToken != "" || strings.Contains(string(c.Settings), "settingstok") {
+		t.Fatalf("form kept settings token: %+v %s", c, c.Settings)
 	}
 }
