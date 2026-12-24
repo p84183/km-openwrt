@@ -250,7 +250,7 @@
 
 - 0.4.0-3／0.4.1：3aadcac 把 `kmvpn-upgrade` 改成 644，ipk／apk 照 git 權限打包，路由器上檢查更新、更新、自動更新全部失敗（`start` 卡「準備中」）。
 - `build.sh` 打包前檢查 `openwrt/`、`scripts/`：開頭是 `#!` 卻沒有執行權限就失敗。不在打包時自動補權限：git 裡的錯要在 PR 就看到。
-- 已裝 0.4.1 的路由器自己更新不了，要下一版：重跑電腦端安裝器，或 SSH 執行 `sh /usr/sbin/kmvpn-upgrade`；或先 `chmod 755 /usr/sbin/kmvpn-upgrade` 再從頁面更新（模擬 19.07／25.12 實測）。
+- 已裝 0.4.1 的路由器自己更新不了，要下一版：重跑電腦端安裝器，或 SSH 執行 `sh /usr/sbin/kmvpn-upgrade`；或先 `chmod 755 /usr/sbin/kmvpn-upgrade` 再從頁面更新（剛卡在「準備中」要等 1 分鐘；模擬 19.07／25.12 實測）。
 
 ### D7. IPv6：兩種模式都擋（2026-12-15，智能模式 2026-12-23）
 
