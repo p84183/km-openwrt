@@ -66,6 +66,15 @@ type APIError struct {
 
 func (e *APIError) Error() string { return fmt.Sprintf("api status=%d msg=%s", e.Status, e.Msg) }
 
+// Text is err for people: the server's own words when it refused.
+func Text(err error) string {
+	var ae *APIError
+	if errors.As(err, &ae) && ae.Msg != "" {
+		return ae.Msg
+	}
+	return err.Error()
+}
+
 type Account struct {
 	ID    int    `json:"Account"`
 	Token string `json:"Token"`

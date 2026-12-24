@@ -16,12 +16,14 @@ package main
 // form; it stays available to the CLI config for private feeds.
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	_ "embed"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"html"
 	"io"
 	"net"
 	"net/http"
@@ -36,6 +38,7 @@ import (
 	"time"
 
 	"github.com/p84183/km-openwrt/internal/api"
+	"github.com/p84183/km-openwrt/internal/settingsfile"
 )
 
 //go:embed form.html
@@ -51,6 +54,7 @@ type webServer struct {
 	configPath string
 	install    installFunc
 	fetchLines func(ctx context.Context) ([]api.Line, error)
+	newAPI     func(apiURL string) *api.Client // for "quota" (tests swap it)
 	srv        *http.Server
 	lines      []api.Line // cached after the first successful fetch
 
@@ -80,7 +84,8 @@ func newWebServer(knownHosts, configPath string, install installFunc) (*webServe
 		// and no password is involved at all.
 		fetchLines: func(ctx context.Context) ([]api.Line, error) {
 			return api.New("", false, 2, "zh_tw", "1.9").GetLines(ctx, 0)
-		}}
+		},
+		newAPI: func(apiURL string) *api.Client { return api.New(apiURL, false, 2, "zh_tw", "1.9") }}
 	if _, err := os.Stat(configPath); err == nil {
 		// Parse and validate, but a hand-written file may
 		// legitimately have no settings yet: prefill its fields
@@ -112,7 +117,7 @@ func runWeb(knownHosts string, out io.Writer) error {
 	// immediate close cannot be answered before Serve starts.
 	w.srv = &http.Server{Handler: w.handler(), ReadHeaderTimeout: 10 * time.Second}
 	url := "http://" + ln.Addr().String() + "/" + w.token + "/"
-	fmt.Fprintf(out, "安裝表單: %s\n（只在本機開啟，裝完在頁面按「關閉」結束）\n", url)
+	fmt.Fprintf(out, "kmvpn 安裝器 %s\n安裝表單: %s\n（只在本機開啟，裝完在頁面按「關閉」結束）\n", version, url)
 	if err := openBrowser(url); err != nil {
 		fmt.Fprintf(out, "無法自動開啟瀏覽器，請自己貼上上面的網址\n")
 	}
@@ -160,11 +165,13 @@ func (w *webServer) handler() http.Handler {
 		switch {
 		case rest == "" && r.Method == http.MethodGet:
 			rw.Header().Set("Content-Type", "text/html; charset=utf-8")
-			_, _ = rw.Write(formHTML)
+			_, _ = rw.Write(bytes.ReplaceAll(formHTML, []byte("{{VERSION}}"), []byte(html.EscapeString(version))))
 		case rest == "prefill" && r.Method == http.MethodGet:
 			writeJSON(rw, http.StatusOK, w.prefill())
 		case rest == "lines" && r.Method == http.MethodGet:
 			w.handleLines(rw, r)
+		case rest == "quota" && r.Method == http.MethodPost:
+			w.handleQuota(rw, r)
 		case rest == "install" && r.Method == http.MethodPost:
 			w.handleInstall(rw, r)
 		case rest == "status" && r.Method == http.MethodGet:
@@ -538,6 +545,55 @@ func (w *webServer) handleLines(rw http.ResponseWriter, r *http.Request) {
 		out = append(out, entry)
 	}
 	writeJSON(rw, http.StatusOK, map[string]any{"lines": out})
+}
+
+// handleQuota is the form's "查詢剩餘流量": it logs in with the form's
+// account and password (or uses the saved token of that account) on the
+// API the saved settings point at, like "kmvpn quota" on the router.
+// The password/token stay in this process; the page gets only the answer.
+func (w *webServer) handleQuota(rw http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(rw, r.Body, 64<<10)
+	if err := r.ParseForm(); err != nil {
+		writeErr(rw, http.StatusBadRequest, fmt.Errorf("表單格式錯誤"))
+		return
+	}
+	account, password := strings.TrimSpace(r.Form.Get("account")), r.Form.Get("password")
+	var token, apiURL string
+	w.mu.Lock()
+	if w.saved != nil {
+		if f, err := settingsfile.Parse(w.saved.Settings); err == nil {
+			v := f.Settings.VPN
+			if v.Account != nil && *v.Account == account && v.Token != nil {
+				token = *v.Token
+			}
+			if v.APIURL != nil {
+				apiURL = *v.APIURL
+			}
+		}
+	}
+	w.mu.Unlock()
+	n, err := strconv.Atoi(account)
+	if err != nil || n <= 0 || (password == "" && token == "") {
+		writeErr(rw, http.StatusBadRequest, fmt.Errorf("請先填 KM 帳號和密碼"))
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+	a := w.newAPI(apiURL)
+	if password != "" {
+		acc, err := a.Login(ctx, n, password)
+		if err != nil {
+			writeErr(rw, http.StatusBadGateway, fmt.Errorf("登入失敗：%s", api.Text(err)))
+			return
+		}
+		token = acc.Token
+	}
+	l, err := a.LeftDayAndData(ctx, n, token)
+	if err != nil {
+		writeErr(rw, http.StatusBadGateway, fmt.Errorf("查詢失敗：%s", api.Text(err)))
+		return
+	}
+	writeJSON(rw, http.StatusOK, l)
 }
 
 func (w *webServer) parseForm(rw http.ResponseWriter, r *http.Request) (*config, bool) {

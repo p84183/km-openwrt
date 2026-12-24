@@ -849,3 +849,60 @@ func TestWebPrefillTokenOnlyFile(t *testing.T) {
 		t.Fatalf("form kept settings token: %+v %s", c, c.Settings)
 	}
 }
+
+// "查詢剩餘流量": the form's password, else the saved token of the same
+// account, on the saved api_url; failures come back as the server's text.
+func TestWebQuota(t *testing.T) {
+	w, srv := newTestWeb(t, filepath.Join(t.TempDir(), "kmvpn-installer.json"))
+	apiSrv := httptest.NewTLSServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		switch {
+		case r.URL.Path == "/Member/Login" && q.Get("LoginPwd") == "pw":
+			fmt.Fprint(rw, `{"Status":1,"Data":{"Account":12345,"Token":"tk"}}`)
+		case r.URL.Path == "/Member/GetLeftDayAndData" && q.Get("Token") == "tk":
+			fmt.Fprint(rw, `{"Status":1,"Data":{"LeftDayStr":"30天","LeftDataStr":"9.5GB"}}`)
+		case r.URL.Path == "/Member/Login":
+			fmt.Fprint(rw, `{"Status":0,"Msg":"密碼錯誤"}`)
+		default:
+			fmt.Fprint(rw, `{"Status":0,"Msg":"登入已失效"}`)
+		}
+	}))
+	defer apiSrv.Close()
+	var gotURL string
+	w.newAPI = func(apiURL string) *api.Client {
+		gotURL = apiURL
+		a := api.New(apiSrv.URL, false, 2, "zh_tw", "1.9")
+		a.HTTP = apiSrv.Client()
+		return a
+	}
+	quota := func(account, password string) (int, map[string]any) {
+		return postForm(t, srv.URL+"/"+w.token+"/quota", url.Values{"account": {account}, "password": {password}})
+	}
+	if code, b := quota("12345", "pw"); code != http.StatusOK || b["LeftDayStr"] != "30天" || b["LeftDataStr"] != "9.5GB" {
+		t.Fatalf("ok: %d %v", code, b)
+	}
+	if code, b := quota("12345", "bad"); code != http.StatusBadGateway || b["error"] != "登入失敗：密碼錯誤" {
+		t.Fatalf("bad password: %d %v", code, b)
+	}
+	if code, b := quota("12345", ""); code != http.StatusBadRequest {
+		t.Fatalf("no password: %d %v", code, b)
+	}
+	// token-only settings file: its token for its account, its api_url
+	w.saved = &config{Settings: []byte(`{"format":"kmvpn-settings","version":1,"secrets_included":true,"settings":{"vpn":{"account":"12345","token":"tk","api_url":"https://api.example"}}}`)}
+	if code, b := quota("12345", ""); code != http.StatusOK || gotURL != "https://api.example" {
+		t.Fatalf("token: %d %v %s", code, b, gotURL)
+	}
+	if code, _ := quota("999", ""); code != http.StatusBadRequest {
+		t.Fatalf("other account used the saved token: %d", code)
+	}
+	// the page shows the installer's version
+	resp, err := http.Get(srv.URL + "/" + w.token + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if !strings.Contains(string(page), "<title>kmvpn 安裝器 "+version+"</title>") {
+		t.Fatal("version not on the page")
+	}
+}
