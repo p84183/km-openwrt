@@ -24,7 +24,7 @@ func formValues() url.Values {
 	return url.Values{
 		"router": {"192.168.1.1"}, "ssh_port": {"22"},
 		"root_password": {"rootpw"},
-		"account": {"12345"}, "password": {"acctpw"},
+		"account":       {"12345"}, "password": {"acctpw"},
 		"line_id": {"7"}, "mode": {"smart"}, "enabled": {"on"},
 		"kill_switch": {"on"}, "block_ipv6": {"on"}, "ntp_direct": {"on"},
 	}
