@@ -195,6 +195,7 @@ assert.deepStrictEqual(table.children[1].children[1].children, ['x']);
 // --- feed URL normalization and the token decision tree ---
 const FEED_DEFAULT = src.match(/FEED_DEFAULT = '([^']+)'/)[1];
 const normalizeFeedUrl = eval(extract('normalizeFeedUrl') + ';normalizeFeedUrl');
+const feedUrlChanged = eval(extract('feedUrlChanged') + ';feedUrlChanged');
 const tokenDecision = eval(extract('tokenDecision') + ';tokenDecision');
 assert.strictEqual(normalizeFeedUrl(''), '');
 assert.strictEqual(normalizeFeedUrl(FEED_DEFAULT), '');
@@ -228,6 +229,18 @@ assert(!src.includes("'Update source token'"), 'update tab has no token field');
 assert(!src.includes('kmvpn-setup-token'), 'install page has no token field');
 assert(src.includes("uci.set('kmvpn_feed', 'feed', 'token', '')"),
 	'changing the update URL clears the saved token');
+// saved URL spelled out / trailing slash is the same source: the
+// saved token is reused, not dropped (settings import / SSH can
+// store it that way); feedUrlChanged is what the update tab's
+// write/remove use to decide clearing
+assert.deepStrictEqual(tokenDecision('', FEED_DEFAULT, 'saved'),
+	{ token: 'saved', write: null });
+assert.deepStrictEqual(tokenDecision('https://a/feed', 'https://a/feed/', 'saved'),
+	{ token: 'saved', write: null });
+assert.strictEqual(feedUrlChanged('', FEED_DEFAULT + '/'), false);
+assert.strictEqual(feedUrlChanged('https://a/feed/', 'https://a/feed'), false);
+assert.strictEqual(feedUrlChanged('https://b', 'https://a'), true);
+assert.strictEqual(feedUrlChanged('', 'https://a'), true);
 
 // paragraphs set their own line-height instead of trusting the
 // theme (a small theme line-height overlaps wrapped lines)

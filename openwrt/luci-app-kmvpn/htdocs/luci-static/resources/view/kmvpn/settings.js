@@ -866,11 +866,16 @@ function normalizeFeedUrl(url) {
 // and changing the URL drops it instead of sending it to the new
 // source. write is applied only after the download succeeds, so a
 // failed attempt leaves the saved source untouched.
+function feedUrlChanged(url, savedUrl) {
+	return normalizeFeedUrl(url) != normalizeFeedUrl(savedUrl);
+}
+
 function tokenDecision(url, savedUrl, savedToken) {
-	if (url == savedUrl && savedToken)
+	url = normalizeFeedUrl(url);
+	if (!feedUrlChanged(url, savedUrl) && savedToken)
 		return { token: savedToken, write: null };
 	return { token: '',
-	         write: url != savedUrl ? { url: url, token: '' } : null };
+	         write: feedUrlChanged(url, savedUrl) ? { url: url, token: '' } : null };
 }
 
 function runSetup(node, info, url) {
@@ -1326,12 +1331,12 @@ return view.extend({
 		// source. Spelling the default source out is no change.
 		o.write = function(section_id, value) {
 			value = normalizeFeedUrl((value || '').trim());
-			if (value != normalizeFeedUrl(uci.get('kmvpn_feed', 'feed', 'url') || ''))
+			if (feedUrlChanged(value, uci.get('kmvpn_feed', 'feed', 'url') || ''))
 				uci.set('kmvpn_feed', 'feed', 'token', '');
 			uci.set('kmvpn_feed', 'feed', 'url', value);
 		};
 		o.remove = function(section_id) {
-			if (normalizeFeedUrl(uci.get('kmvpn_feed', 'feed', 'url') || ''))
+			if (feedUrlChanged('', uci.get('kmvpn_feed', 'feed', 'url') || ''))
 				uci.set('kmvpn_feed', 'feed', 'token', '');
 			uci.unset('kmvpn_feed', 'feed', 'url');
 		};
