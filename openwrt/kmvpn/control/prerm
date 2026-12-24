@@ -31,6 +31,15 @@ remove | [0-9]*)
 esac
 initd=${KMVPN_INIT_DIR:-/etc/init.d}
 "$initd/kmvpn" stop >/dev/null 2>&1
+# stop only has procd send SIGTERM: wait until kmvpn has restored dnsmasq
+# and lifted the guard, or the package manager deletes hook.sh under it
+# and LAN DNS stays pointed at the dead forwarder. procd SIGKILLs it after
+# term_timeout (90 s), so 95 s is enough (DECISIONS D6l).
+i=0
+while [ $i -lt 95 ] && pidof kmvpn >/dev/null; do
+	sleep 1
+	i=$((i + 1))
+done
 "$initd/kmvpn" disable
 "$initd/kmvpn-feed" stop >/dev/null 2>&1
 "$initd/kmvpn-feed" disable
