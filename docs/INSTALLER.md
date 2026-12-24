@@ -11,7 +11,6 @@
   "router": "192.168.1.1",
   "ssh_port": 22,
   "root_password": "",
-  "feed_token": "example-feed-token",
   "settings": {
     "format": "kmvpn-settings",
     "version": 2,

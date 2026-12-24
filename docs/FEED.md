@@ -96,7 +96,7 @@ test 版號就是 `git describe` 的拼法：上一個 tag 之後第 N 個 commi
 
 ### 舊版的內建 token
 
-D6j 之前 LuCI 套件內建唯讀 token，舊版路由器靠它或手動存的 token 下載。更新到拿掉內建 token 的版本後，套件裡的 token 檔會被移除；手動存過的 token 還留在 `kmvpn_feed` 設定裡、照樣送出，公開 feed 不受影響。舊的唯讀 token 若要撤銷，先確認路由器都更新過、且手動存的 token 已清掉（「更新」tab 清空 token 欄儲存），否則存著已撤銷 token 的路由器會收到 401、更新不了（清掉即可恢復）。
+D6j 之前 LuCI 套件內建唯讀 token，舊版路由器靠它或手動存的 token 下載。更新到拿掉內建 token 的版本後，套件裡的 token 檔會被移除；手動存過的 token 還留在 `kmvpn_feed` 設定裡、照樣送出，公開 feed 不受影響。舊的唯讀 token 若要撤銷，先確認路由器都更新過、且手動存的 token 已清掉（LuCI 已無 token 欄，用 SSH：`uci set kmvpn_feed.feed.token=''; uci commit kmvpn_feed`；或在更新 tab 改一次網址也會清），否則存著已撤銷 token 的路由器會收到 401、更新不了（清掉即可恢復）。
 
 ## 路由器設定
 
@@ -104,11 +104,11 @@ D6j 之前 LuCI 套件內建唯讀 token，舊版路由器靠它或手動存的 
 
 - **更新 channel**：stable（預設，正式版）或 test（main 最新版，可能不穩定）。切換會立即儲存並重新檢查該 channel，自動更新也跟著所選 channel。切回 stable 且目前版本較新時只提示、不自動降版。
 - **版本**：打開頁面自動檢查，顯示 KM VPN 與 LuCI 的版本、最新版本（含 channel）、上次檢查的結果。主程式或 LuCI 套件任一比 feed 舊就算有新版。
-  - 「刷新」：重新檢查（用已儲存的網址和 token）。
+  - 「刷新」：重新檢查（用已儲存的網址）。
   - 「更新」：有新版才能按；VPN 中斷幾秒，完成後頁面自動重新整理，不用重新登入。
 - **自動更新**：新安裝預設開、04:00（路由器時區）；已安裝的升級後維持原設定。有新版就安裝；開 kill switch 時那幾秒區網無法上網，不會繞過 VPN。失敗時重新啟動 VPN，隔天再試。
 - **更新來源網址**：留空為預設的公開 feed。填自訂網址時填 feed 根目錄，test channel 自動讀它下面的 `test/`。
-- **更新來源 token**：選填，預設的公開 feed 留空。手動填的存在設定檔，套件升級不會覆寫；改網址不會把舊 token 送去新來源。
+- 沒有 token 欄位：預設 feed 是公開的。以前手動存的 token（或經 SSH／設定檔匯入存的）同網址照樣送出，改網址會自動清掉，不會把舊 token 送去新來源。自架私有來源的 token 用 SSH（`uci set kmvpn_feed.feed.token=...`）或設定檔 `update.token` 設定。
 
 改這些設定不會重啟 VPN。自動更新由 cron 執行（`/etc/crontabs/root` 標記 `# kmvpn-upgrade auto` 那行）。結果記在 `/var/run/kmvpn/upgrade-check.json`、`upgrade.json`，過程看 `logread -e kmvpn-upgrade`。
 
@@ -150,9 +150,9 @@ apk update && apk upgrade
 
 | 訊息 | 原因 |
 |---|---|
-| `HTTP 404（網址錯誤，或私有 feed 需要設定 token）` | 網址打錯，或自架私有來源還沒設定 token |
-| `HTTP 401（token 無效或已過期）` | token 打錯或過期 |
-| `HTTP 404（網址錯誤，或 token 沒有這個 repo 的讀取權限）` | 自架私有來源的 token 沒選到該 repo，或 feed 還沒發佈過 |
+| `HTTP 404（網址錯誤，或私有來源（token 只能經 SSH 或設定檔設定））` | 網址打錯，或自架私有來源還沒設定 token |
+| `HTTP 401（已存的 token 無效或已過期）` | 已存的 token 錯誤或過期（改網址或用 SSH 清掉） |
+| `HTTP 404（網址錯誤，或已存的 token 沒有這個 repo 的讀取權限）` | 自架私有來源的 token 沒選到該 repo，或 feed 還沒發佈過 |
 | `Packages 簽章驗證失敗` | 舊版套件沒有 pin 公鑰，或金鑰換過；先手動裝一次新版 |
 | `UNTRUSTED signature` | `/etc/apk/keys/km-openwrt.pem` 不見了（0.3.5 以前移除 kmvpn 會一起刪，見 DECISIONS D6c）或金鑰換過，再放一次 |
 | `x509: certificate has expired or is not yet valid` | 路由器時間不對，等 NTP 校時完再試 |

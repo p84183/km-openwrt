@@ -229,6 +229,12 @@
 - 代價：feed 內容公開（套件本來就簽章驗證，feed 不是信任根，D6g）；未帶 token 的 GitHub API 下載受未驗證速率限制（每 IP 每小時 60 次），更新檢查加下載一份約用個位數次，正常使用不會碰到；真的碰到時錯誤訊息會顯示 HTTP 狀態，稍後再試即可。
 - 驗證：Go 測試（安裝器空 token 設定檔／表單、feed client 空 token 不送 Authorization、有 token 照送）、shell 測試（`feed_config` 空 token 不匯出、存了照匯出）、settings.js 測試（tokenDecision 空 token 不取內建）、CI 檢查 LuCI 套件不含 feed-token。未實測：feed 轉公開後的真路由器首次安裝與自動更新。
 
+### D6k. LuCI 拿掉 feed token 欄位（2026-12-24，使用者決定）
+
+- 取代 D6j 的「token 欄位保留」：安裝頁與更新 tab 都不再有 token 欄位（同 D9 安裝器表單，預設 feed 公開、欄位只讓人困惑）。後端不動：以前存的 token（或經 SSH `uci set kmvpn_feed.feed.token`／設定檔 `update.token` 存的）同網址照樣送出；安裝頁或更新 tab 改網址會清掉已存 token，不送去新來源。自架私有來源改走 SSH／設定檔／安裝器 CLI。
+- D6d 的防自動填入（`noAutofill`）隨欄位一起移除。
+- 驗證：settings.js node 測試（tokenDecision 簡化、頁面無 token 欄位、改網址清 token）、headless Chromium 驗安裝頁／更新 tab。未實測：真路由器。
+
 ### D7. IPv6：兩種模式都擋（2026-12-15，智能模式 2026-12-23）
 
 - App 對 IPv6（2026-12-23 讀原始碼，未用手機實測）：Android 只設 IPv4、沒呼叫 `allowFamily`，依官方文件系統會擋掉 IPv6，智能、全域都擋；iOS 只設 `ipv4Settings`、沒開 `includeAllNetworks`，推論 IPv6 走原本網路、不擋。路由器比照 Android，兩種模式都擋。
