@@ -253,6 +253,12 @@
 - `build.sh` 打包前檢查 `openwrt/`、`scripts/`：開頭是 `#!` 卻沒有執行權限就失敗。不在打包時自動補權限：git 裡的錯要在 PR 就看到。
 - 已裝 0.4.1 的路由器自己更新不了，要下一版：重跑電腦端安裝器，或 SSH 執行 `sh /usr/sbin/kmvpn-upgrade`；或先 `chmod 755 /usr/sbin/kmvpn-upgrade` 再從頁面更新（剛卡在「準備中」要等 1 分鐘；模擬 19.07／25.12 實測）。
 
+### D6o. 更新後檢查能不能再更新（2026-12-24）
+
+- 0.4.1 裝得上、頁面顯示「已更新」，卻再也更新不了（D6n）；opkg 路由器從 0.4.0 更新到 0.4.1 時，自動更新排程也被刪掉（舊 prerm 停了 `kmvpn-feed`，新的執行不了），一樣顯示成功。
+- `kmvpn-upgrade` 安裝成功後再檢查：`kmvpn-upgrade` 可執行；VPN 有啟用時 kmvpn 在跑（等最多 15 秒；使用者關掉 VPN 時不檢查）；自動更新開著時排程存在。不對就記成失敗，頁面紅字顯示「已更新到 X，但…」。只在從含這段的版本更新時生效。不自動退回舊版。
+- CI `scripts/test-update-e2e.sh`：把剛建好的 x86_64 套件裝進 24.10（opkg）、25.12（apk）容器（procd 在跑），用頁面同樣的 `ubus call file exec` 跑 `kmvpn-upgrade check`，再從本機 HTTPS feed `kmvpn-upgrade -f`，確認狀態 done、排程還在、腳本仍可執行。feed 用臨時鑰重簽並換掉容器裡的 pin 公鑰，PR 建置不需要 secret。用 0.4.1 的壞法（kmvpn-upgrade 644）跑，測試失敗。沒測：VPN 連線中的更新（要模擬伺服器）、19.07。
+
 ### D7. IPv6：兩種模式都擋（2026-12-15，智能模式 2026-12-23）
 
 - App 對 IPv6（2026-12-23 讀原始碼，未用手機實測）：Android 只設 IPv4、沒呼叫 `allowFamily`，依官方文件系統會擋掉 IPv6，智能、全域都擋；iOS 只設 `ipv4Settings`、沒開 `includeAllNetworks`，推論 IPv6 走原本網路、不擋。路由器比照 Android，兩種模式都擋。
