@@ -51,4 +51,14 @@ assert(!src.includes('/downloads/'), 'stale /downloads link');
 // both macOS arches share the one launcher zip in FILES
 assert.strictEqual(src.split("'kmvpn-installer-macos.command.zip']").length - 1, 2,
 	'FILES macOS launcher entries');
+// 方式二 CLI 指令：每平台一塊（data-platform 同 FILES key），JS 停用
+// 時全部顯示；偵測到平台時其餘收進展開區。
+for (const key of ['windows-amd64', 'darwin-arm64', 'darwin-amd64',
+	'linux-amd64', 'linux-arm64']) {
+	assert(src.includes(`data-platform="${key}"`), `cli ${key}`);
+	assert(src.includes(`kmvpn-installer-${key}`), `cli cmd ${key}`);
+}
+assert(src.includes('id="cli-others" hidden'), 'cli others collapsed');
+assert(!/data-platform=/.test(src.split('id="cli-others"')[1].split('</details>')[0]),
+	'cli blocks start outside details');
 console.log(`detect: ${cases.length} cases ok`);
