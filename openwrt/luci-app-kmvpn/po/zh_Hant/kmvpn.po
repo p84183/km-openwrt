@@ -320,20 +320,12 @@ msgid "Update source URL"
 msgstr "更新來源網址"
 
 #: htdocs/luci-static/resources/view/kmvpn/settings.js
-msgid "Update source token"
-msgstr "更新來源 token"
-
-#: htdocs/luci-static/resources/view/kmvpn/settings.js
 msgid "URL"
 msgstr "網址"
 
 #: htdocs/luci-static/resources/view/kmvpn/settings.js
 msgid "Where the router downloads new versions of KM VPN (also from SSH: <code>kmvpn-upgrade</code>). Empty = the default public source (GitHub p84183/km-openwrt-feed). For a custom source enter its HTTPS URL."
 msgstr "路由器從這裡下載 KM VPN 的新版（SSH 也可以用 <code>kmvpn-upgrade</code> 指令）。留空 = 預設的公開來源（GitHub p84183/km-openwrt-feed）。自訂來源填它的 HTTPS 網址即可。"
-
-#: htdocs/luci-static/resources/view/kmvpn/settings.js
-msgid "Empty = no token (the default source is public). Fill in only for a custom private source."
-msgstr "留空 = 不用 token（預設來源是公開的）。自訂的私有來源才填。"
 
 #: htdocs/luci-static/resources/view/kmvpn/settings.js
 msgid "Kill switch"
@@ -505,8 +497,8 @@ msgid "Update"
 msgstr "更新"
 
 #: htdocs/luci-static/resources/view/kmvpn/settings.js
-msgid "Checking… (uses the saved URL and token)"
-msgstr "檢查中…（使用已儲存的網址和 token）"
+msgid "Checking… (uses the saved URL)"
+msgstr "檢查中…（使用已儲存的網址）"
 
 #: htdocs/luci-static/resources/view/kmvpn/settings.js
 msgid "Update KM VPN"
@@ -608,14 +600,6 @@ msgstr "不支援：%s"
 msgid "Preparing…"
 msgstr "準備中…"
 
-#: htdocs/luci-static/resources/view/kmvpn/settings.js
-msgid "Leave empty to use the saved token, or no token for the default public source. Fill in only for a custom private source; it is saved on the router for later updates."
-msgstr "留空用已存的 token，沒有存過就不用 token（預設來源是公開的）。自訂的私有來源才填；填了會存在路由器上，之後更新也會用到。"
-
-#: htdocs/luci-static/resources/view/kmvpn/settings.js
-msgid "Leave empty for the default public source"
-msgstr "留空用預設的公開來源"
-
 
 #: htdocs/luci-static/resources/view/kmvpn/settings.js
 msgid "Reading the file list…"
@@ -642,21 +626,21 @@ msgid "Upload to the router failed: %s"
 msgstr "上傳到路由器失敗：%s"
 
 #: htdocs/luci-static/resources/view/kmvpn/settings.js
-msgid "a private source needs a token"
-msgstr "私有來源需要 token"
+msgid "wrong URL, or a private source (its token can only be set via SSH or a settings file)"
+msgstr "網址錯誤，或私有來源（token 只能經 SSH 或設定檔設定）"
 
 #: htdocs/luci-static/resources/view/kmvpn/settings.js
-msgid "the token is invalid or expired"
-msgstr "token 無效或已過期"
+msgid "the saved token is invalid or expired"
+msgstr "已存的 token 無效或已過期"
 
 #: htdocs/luci-static/resources/view/kmvpn/settings.js
-msgid "wrong URL, or the token cannot read this repository"
-msgstr "網址錯誤，或 token 沒有這個 repo 的讀取權限"
+msgid "wrong URL, or the saved token cannot read this repository"
+msgstr "網址錯誤，或已存的 token 沒有這個 repo 的讀取權限"
 
 
 #: htdocs/luci-static/resources/view/kmvpn/settings.js
-msgid "The URL must start with https://, otherwise the token would be sent unencrypted."
-msgstr "網址必須是 https:// 開頭，否則 token 會以明文送出。"
+msgid "The URL must start with https://."
+msgstr "網址必須是 https:// 開頭。"
 
 #: htdocs/luci-static/resources/view/kmvpn/settings.js
 msgid "Use an https:// URL (without a user name or password), otherwise the password/token would be sent unencrypted."

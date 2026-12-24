@@ -41,7 +41,6 @@ JSON，UTF-8，上限 64 KiB。範例（秘密是假值）：
     },
     "update": {
       "url": "",
-      "token": "example-feed-token",
       "channel": "stable",
       "auto_upgrade": true,
       "upgrade_time": "04:00"
@@ -88,7 +87,7 @@ JSON，UTF-8，上限 64 KiB。範例（秘密是假值）：
 
 - `vpn.password`、`vpn.token`、`update.token` 是秘密。`secrets_included: false` 時這三個欄位不能出現，出現就是格式錯誤。LuCI 匯出預設不含秘密。
 - 含秘密的檔案等同鑰匙：拿到的人能登入帳號（有填自架 feed token 的話也能下載該私有 feed）。匯出前 LuCI 會警告。
-- 匯入時秘密欄位不存在或為空 = 不動現有秘密，所以不含秘密的檔案不會洗掉路由器上的秘密。匯入不能清除秘密（要清請在 LuCI 手動清空）。
+- 匯入時秘密欄位不存在或為空 = 不動現有秘密，所以不含秘密的檔案不會洗掉路由器上的秘密。匯入不能清除秘密（要清 feed token 用 SSH：`uci set kmvpn_feed.feed.token=''; uci commit kmvpn_feed`）。
 - 例外：網址改了、檔案又沒帶對應的秘密時，匯入會清掉舊秘密，不把它送到另一台伺服器。`update.url` 改了清 feed token；`vpn.api_url` 改了清 VPN 密碼與 token（檔案有帶的那個留下）。清完若 `vpn.enabled` 為 true 卻沒有密碼／token，拒絕匯入。
 
 ## 匯入語意

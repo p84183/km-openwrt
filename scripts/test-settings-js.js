@@ -195,6 +195,7 @@ assert.deepStrictEqual(table.children[1].children[1].children, ['x']);
 // --- feed URL normalization and the token decision tree ---
 const FEED_DEFAULT = src.match(/FEED_DEFAULT = '([^']+)'/)[1];
 const normalizeFeedUrl = eval(extract('normalizeFeedUrl') + ';normalizeFeedUrl');
+const feedUrlChanged = eval(extract('feedUrlChanged') + ';feedUrlChanged');
 const tokenDecision = eval(extract('tokenDecision') + ';tokenDecision');
 assert.strictEqual(normalizeFeedUrl(''), '');
 assert.strictEqual(normalizeFeedUrl(FEED_DEFAULT), '');
@@ -203,30 +204,43 @@ assert.strictEqual(normalizeFeedUrl('https://example.com/feed///'),
 	'https://example.com/feed');
 assert.strictEqual(normalizeFeedUrl('https://example.com'),
 	'https://example.com');
-// typed token: used and saved, whatever was saved before
-assert.deepStrictEqual(tokenDecision('tok', 'https://a', 'https://b', 'saved'),
-	{ token: 'tok', write: { url: 'https://a', token: 'tok' } });
-assert.deepStrictEqual(tokenDecision('tok', '', '', ''),
-	{ token: 'tok', write: { url: '', token: 'tok' } });
-// empty, same URL, saved token: used as-is, nothing written
-assert.deepStrictEqual(tokenDecision('', 'https://a', 'https://a', 'saved'),
+// same URL, saved token: used as-is, nothing written
+assert.deepStrictEqual(tokenDecision('https://a', 'https://a', 'saved'),
 	{ token: 'saved', write: null });
-assert.deepStrictEqual(tokenDecision('', '', '', 'saved'),
+assert.deepStrictEqual(tokenDecision('', '', 'saved'),
 	{ token: 'saved', write: null });
-// empty, default source, nothing saved: no token at all (the
-// default source is public; there is no built-in token to fetch)
-assert.deepStrictEqual(tokenDecision('', '', '', ''),
+// default source, nothing saved: no token at all (the default
+// source is public; there is no built-in token to fetch)
+assert.deepStrictEqual(tokenDecision('', '', ''),
 	{ token: '', write: null });
 assert(!src.includes("SETUP, [ 'token' ]"), 'setup must not fetch a built-in token');
-// empty, URL changed: the saved token is dropped, never sent to the
+// URL changed: the saved token is dropped, never sent to the
 // new source, including back to the default source
-assert.deepStrictEqual(tokenDecision('', 'https://new', 'https://old', 'saved'),
+assert.deepStrictEqual(tokenDecision('https://new', 'https://old', 'saved'),
 	{ token: '', write: { url: 'https://new', token: '' } });
-assert.deepStrictEqual(tokenDecision('', '', 'https://old', 'saved'),
+assert.deepStrictEqual(tokenDecision('', 'https://old', 'saved'),
 	{ token: '', write: { url: '', token: '' } });
-// empty, same custom URL, nothing saved: a public source, no token
-assert.deepStrictEqual(tokenDecision('', 'https://a', 'https://a', ''),
+// same custom URL, nothing saved: a public source, no token
+assert.deepStrictEqual(tokenDecision('https://a', 'https://a', ''),
 	{ token: '', write: null });
+// no feed token field anywhere on the page (the basic tab's app
+// token is a different field and stays)
+assert(!src.includes("'Update source token'"), 'update tab has no token field');
+assert(!src.includes('kmvpn-setup-token'), 'install page has no token field');
+assert(src.includes("uci.set('kmvpn_feed', 'feed', 'token', '')"),
+	'changing the update URL clears the saved token');
+// saved URL spelled out / trailing slash is the same source: the
+// saved token is reused, not dropped (settings import / SSH can
+// store it that way); feedUrlChanged is what the update tab's
+// write/remove use to decide clearing
+assert.deepStrictEqual(tokenDecision('', FEED_DEFAULT, 'saved'),
+	{ token: 'saved', write: null });
+assert.deepStrictEqual(tokenDecision('https://a/feed', 'https://a/feed/', 'saved'),
+	{ token: 'saved', write: null });
+assert.strictEqual(feedUrlChanged('', FEED_DEFAULT + '/'), false);
+assert.strictEqual(feedUrlChanged('https://a/feed/', 'https://a/feed'), false);
+assert.strictEqual(feedUrlChanged('https://b', 'https://a'), true);
+assert.strictEqual(feedUrlChanged('', 'https://a'), true);
 
 // paragraphs set their own line-height instead of trusting the
 // theme (a small theme line-height overlaps wrapped lines)
@@ -237,7 +251,7 @@ assert((src.match(/\{ 'style': para \}/g) || []).length >= 15,
 assert(!src.includes("E('p', {},") && !src.includes("E('p', {})") &&
 	!src.includes("E('p', _") && !src.includes("E('p', c &&"),
 	'no bare paragraph without the shared style');
-assert((src.match(/line-height:1\.5/g) || []).length >= 2,
+assert((src.match(/line-height:1\.5/g) || []).length >= 1,
 	'install field descriptions set line-height explicitly');
 
 const sum = 'AB'.repeat(32);
