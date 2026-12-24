@@ -29,6 +29,17 @@ commit) [ -z "${UCI_COMMIT_FAIL:-}" ] || exit 1
 *) exit 1 ;;
 esac
 STUB
+# pidof says kmvpn runs while KMVPN_ALIVE (a count, or "forever") is
+# left; sleep only logs, so the 95 s cap runs instantly
+cat > "$work/bin/pidof" <<'STUB'
+#!/bin/sh
+n=$(cat "$KMVPN_ALIVE" 2>/dev/null)
+[ "$n" = forever ] && exit 0
+[ "${n:-0}" -gt 0 ] || exit 1
+echo $((n - 1)) > "$KMVPN_ALIVE"
+STUB
+printf '#!/bin/sh\necho "sleep $*" >> "$UCI_LOG"\n' > "$work/bin/sleep"
+chmod +x "$work/bin/pidof" "$work/bin/sleep"
 for s in kmvpn kmvpn-feed; do
 	printf '#!/bin/sh\necho "%s $*" >> "%s/calls.log"\n' "$s" "$work" \
 		> "$work/initd/$s"
@@ -36,7 +47,7 @@ done
 chmod +x "$work/bin/uci" "$work/initd/kmvpn" "$work/initd/kmvpn-feed"
 export UCI_STATE="$work/state" UCI_DELTA="$work/delta"
 export UCI_LOG="$work/calls.log" KMVPN_INIT_DIR="$work/initd"
-export KMVPN_CONFIG="$work/config"
+export KMVPN_CONFIG="$work/config" KMVPN_ALIVE="$work/alive"
 PATH="$work/bin:$PATH"
 
 # reset <enabled>: a config with the VPN on (or as given) and another
@@ -48,6 +59,7 @@ reset() {
 	printf '12345678' > "$UCI_STATE/kmvpn.main.account"
 	printf 'config\n' > "$KMVPN_CONFIG"; chmod 644 "$KMVPN_CONFIG"
 	: > "$UCI_LOG"
+	rm -f "$KMVPN_ALIVE"
 	unset UCI_SET_FAIL UCI_COMMIT_FAIL IPKG_INSTROOT
 }
 enabled() { cat "$UCI_STATE/kmvpn.main.enabled" 2>/dev/null; }
@@ -134,6 +146,19 @@ prerm remove 2>"$work/err" &&
 	[ "$(enabled)" = 1 ] && stopped &&
 	ok "uci commit failure does not block removal" ||
 	bad "uci commit failure blocked removal"
+
+# stop only sends SIGTERM: wait for kmvpn to exit (it restores dnsmasq
+# with hook.sh) before the package manager deletes the files
+reset 1; echo 2 > "$KMVPN_ALIVE"
+prerm remove && [ "$(grep -c '^sleep 1$' "$UCI_LOG")" = 2 ] &&
+	awk '/^kmvpn stop$/{s=NR} /^sleep/{w=NR} /^kmvpn disable$/{d=NR}
+		END{exit !(s < w && w < d)}' "$UCI_LOG" &&
+	ok "waits for kmvpn to exit after stop" ||
+	bad "no wait for kmvpn: calls=$(cat "$UCI_LOG")"
+reset 1; echo forever > "$KMVPN_ALIVE"
+prerm remove && [ "$(grep -c '^sleep 1$' "$UCI_LOG")" = 95 ] && stopped &&
+	ok "wait for kmvpn is capped at 95 s" ||
+	bad "uncapped wait: $(grep -c '^sleep' "$UCI_LOG") sleeps"
 
 # building an image (IPKG_INSTROOT): touch nothing
 reset 1; IPKG_INSTROOT=/image; export IPKG_INSTROOT

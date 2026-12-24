@@ -235,6 +235,12 @@
 - D6d 的防自動填入（`noAutofill`）隨欄位一起移除。
 - 驗證：settings.js node 測試（tokenDecision 簡化、頁面無 token 欄位、改網址清 token）、headless Chromium 驗安裝頁／更新 tab。未實測：真路由器。
 
+### D6l. 移除時等 kmvpn 結束才刪檔（2026-12-24）
+
+- 問題：VPN 開著時移除套件，prerm 的 `stop` 只讓 procd 送 SIGTERM 就返回，套件管理器接著刪掉 `hook.sh`，kmvpn 收尾時還原不了 dnsmasq，LAN 的 DNS 一直指向已不存在的 `127.0.0.1:53535`（MBE70 實測，github 等新網址都查不到）。opkg 與 apk 都是先跑 prerm／pre-deinstall 再刪檔，兩邊相同。
+- 做法：prerm 在 `stop` 後等 `pidof kmvpn` 消失，最多 95 秒（procd `term_timeout` 90 秒會先 SIGKILL，所以不會卡住移除）；正常幾秒內結束。opkg 升級也會等，舊程序收尾完才換檔；apk 升級不跑 pre-deinstall，不受影響。
+- 不另外加：90 秒被 SIGKILL 的極端情況不再補跑 cleanup。
+
 ### D7. IPv6：兩種模式都擋（2026-12-15，智能模式 2026-12-23）
 
 - App 對 IPv6（2026-12-23 讀原始碼，未用手機實測）：Android 只設 IPv4、沒呼叫 `allowFamily`，依官方文件系統會擋掉 IPv6，智能、全域都擋；iOS 只設 `ipv4Settings`、沒開 `includeAllNetworks`，推論 IPv6 走原本網路、不擋。路由器比照 Android，兩種模式都擋。
