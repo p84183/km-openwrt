@@ -285,6 +285,9 @@ runs:
     - name: Assemble the package feed
       shell: bash
       run: scripts/mkfeed.sh
+    - name: The installed packages can update themselves (real OpenWrt 24.10/25.12 with procd)
+      shell: bash
+      run: sh scripts/test-update-e2e.sh
     - name: Check the .apk signatures
       if: env.APK_SIGN_KEY != ''
       shell: bash
