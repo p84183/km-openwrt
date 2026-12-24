@@ -231,6 +231,12 @@ assert(!src.includes("'Update source token'"), 'update tab has no token field');
 assert(!src.includes('update source token') &&
 	!src.includes('account and update source'),
 	'backup wording has no update source token');
+// checking automatic update writes the default time 04:00
+// (the field default), same as the new-install default
+assert(src.includes("o.default = '04:00'") &&
+	src.includes("o.placeholder = '04:00'") &&
+	!src.includes('03:00'),
+	'update time default is 04:00');
 assert(!src.includes('kmvpn-setup-token'), 'install page has no token field');
 assert(src.includes("uci.set('kmvpn_feed', 'feed', 'token', '')"),
 	'changing the update URL clears the saved token');

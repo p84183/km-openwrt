@@ -165,7 +165,7 @@ const (
 
 // field maps one settings-file field to its UCI option and the effective
 // default when the option is absent or empty (the init script's and
-// LuCI's defaults; for the feed that is the pre-D6f fallback off/03:00,
+// LuCI's defaults; for the feed that is the fallback off/04:00,
 // so exporting an untouched old config keeps its behaviour).
 type field struct {
 	jsonName string // vpn.mode
@@ -267,7 +267,7 @@ func fields() []field {
 		strField("update.channel", "kmvpn_feed", "feed", "channel", "stable", false,
 			func(s *Settings) *string { return s.Update.Channel },
 			func(s *Settings, p *string) { s.Update.Channel = p }),
-		strField("update.upgrade_time", "kmvpn_feed", "feed", "upgrade_time", "03:00", false,
+		strField("update.upgrade_time", "kmvpn_feed", "feed", "upgrade_time", "04:00", false,
 			func(s *Settings) *string { return s.Update.UpgradeTime },
 			func(s *Settings, p *string) { s.Update.UpgradeTime = p }),
 	}
