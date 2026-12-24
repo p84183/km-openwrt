@@ -560,9 +560,27 @@ prepare_feed_dir() {
 	chmod 700 "$DIR" || { echo "無法設定 $DIR 權限" >&2; return 1; }
 }
 
+# after an install that worked: can the new version run and update again?
+# 0.4.1 installed fine but its kmvpn-upgrade had no exec bit, so it could
+# never update itself (DECISIONS D6o). Prints what is wrong.
+installed_ok() {
+	local i=0
+	[ -x /usr/sbin/kmvpn-upgrade ] || { echo "kmvpn-upgrade 不能執行，之後無法更新"; return 1; }
+	# a VPN the user turned off is not running, and that is fine
+	if [ "$(uci -q get kmvpn.main.enabled)" = 1 ]; then
+		while ! pidof kmvpn >/dev/null && [ $i -lt 15 ]; do sleep 1; i=$((i + 1)); done
+		pidof kmvpn >/dev/null || { echo "VPN 沒有在執行"; return 1; }
+	fi
+	feed_config   # what postinst restored
+	if [ "$auto" = 1 ] && ! grep -qF "$MARK" "$CRONTAB" 2>/dev/null; then
+		echo "自動更新排程不見了"
+		return 1
+	fi
+}
+
 # installs what the feed has (lock held); output goes to stdout and $LOG
 do_install() {
-	local arch rc
+	local arch rc bad
 	arch=$(cat /usr/share/kmvpn/pkgarch 2>/dev/null) || {
 		save_install failed "找不到 /usr/share/kmvpn/pkgarch，請先手動安裝一次新版套件"
 		echo "$I_message" >&2
@@ -591,7 +609,11 @@ do_install() {
 	# may be newer, when only the UI was behind an older feed)
 	if [ "$rc" = 0 ] && [ -n "$current" ] && { [ -n "$force" ] || ! older_than "$current"; }; then
 		release_kill_switch
-		save_install done "已更新到 $current"
+		if bad=$(installed_ok); then
+			save_install done "已更新到 $current"
+		else
+			save_install failed "已更新到 $current，但$bad"
+		fi
 	else
 		recover_service
 		release_kill_switch
