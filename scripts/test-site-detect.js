@@ -53,11 +53,23 @@ assert.strictEqual(src.split("'kmvpn-installer-macos.command.zip']").length - 1,
 	'FILES macOS launcher entries');
 // 方式二 CLI 指令：每平台一塊（data-platform 同 FILES key），JS 停用
 // 時全部顯示；偵測到平台時其餘收進展開區。
-for (const key of ['windows-amd64', 'darwin-arm64', 'darwin-amd64',
-	'linux-amd64', 'linux-arm64']) {
-	assert(src.includes(`data-platform="${key}"`), `cli ${key}`);
-	assert(src.includes(`kmvpn-installer-${key}`), `cli cmd ${key}`);
+const cliCmds = {
+	'windows-amd64': '.\\kmvpn-installer-windows-amd64.exe -config kmvpn-installer.json',
+	'linux-amd64': './kmvpn-installer-linux-amd64 -config kmvpn-installer.json',
+	'linux-arm64': './kmvpn-installer-linux-arm64 -config kmvpn-installer.json',
+};
+for (const arch of ['arm64', 'amd64'])
+	cliCmds[`darwin-${arch}`] = `curl -fLO ${base}kmvpn-installer-darwin-${arch}\n` +
+		`chmod +x kmvpn-installer-darwin-${arch}\n` +
+		`./kmvpn-installer-darwin-${arch} -config kmvpn-installer.json`;
+for (const [key, cmd] of Object.entries(cliCmds)) {
+	const block = src.split(`data-platform="${key}"`)[1];
+	assert(block, `cli ${key}`);
+	assert(block.split('</div>')[0].includes(cmd), `cli cmd ${key}`);
 }
+// filterCli 對應：mac 架構不明留兩塊，其餘單塊
+assert(src.includes("filterCli(['darwin-arm64', 'darwin-amd64'])"), 'filterCli mac');
+assert(src.includes('filterCli([key])'), 'filterCli single');
 assert(src.includes('id="cli-others" hidden'), 'cli others collapsed');
 assert(!/data-platform=/.test(src.split('id="cli-others"')[1].split('</details>')[0]),
 	'cli blocks start outside details');
