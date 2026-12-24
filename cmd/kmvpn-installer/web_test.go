@@ -99,8 +99,16 @@ func TestFormConfig(t *testing.T) {
 	}
 	// A saved mode outside global/smart prefills as the default,
 	// not a blank select the form cannot submit.
-	if f := parseSettings(json.RawMessage(`{"settings":{"vpn":{"mode":"bogus"}}}`)); f.Mode != "global" {
-		t.Errorf("bogus saved mode: %q, want global", f.Mode)
+	if f := parseSettings(json.RawMessage(`{"settings":{"vpn":{"mode":"bogus"}}}`)); f.Mode != "smart" {
+		t.Errorf("bogus saved mode: %q, want smart", f.Mode)
+	}
+	// Absent mode/enabled default to smart/on; explicitly saved
+	// global/false win over those defaults.
+	if f := parseSettings(json.RawMessage(`{"settings":{"vpn":{}}}`)); f.Mode != "smart" || !f.Enabled {
+		t.Errorf("absent mode/enabled: %+v, want smart/true", f)
+	}
+	if f := parseSettings(json.RawMessage(`{"settings":{"vpn":{"mode":"global","enabled":false}}}`)); f.Mode != "global" || f.Enabled {
+		t.Errorf("saved global/false: %+v, want global/false", f)
 	}
 }
 
@@ -808,7 +816,7 @@ func TestWebPrefillTokenOnlyFile(t *testing.T) {
 	}
 	w, _ := newTestWeb(t, path)
 	p := w.prefill()
-	if p["load_error"] != "" || p["router"] != "192.168.8.1" || p["has_feed_token"] != nil || p["mode"] != "global" {
+	if p["load_error"] != "" || p["router"] != "192.168.8.1" || p["has_feed_token"] != nil || p["mode"] != "smart" || p["enabled"] != true {
 		t.Fatalf("prefill: %v", p)
 	}
 	v := formValues()
