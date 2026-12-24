@@ -140,7 +140,7 @@
 "use strict";
 const $ = id => document.getElementById(id);
 let configExists = false, polling = null, wantedLine = "0";
-let savedRouter = "", savedPort = ""; // where the prefilled root password belongs
+let savedRouter = "", savedPort = "", savedAccount = ""; // where the prefilled root password belongs
 
 function show(id, text) { const e = $(id); e.textContent = text || ""; e.style.display = text ? "block" : "none"; }
 function formData(extra) {
@@ -151,7 +151,7 @@ function formData(extra) {
 async function post(path, data) {
   const r = await fetch(path, {method: "POST", body: data});
   const j = await r.json().catch(() => ({}));
-  if (!r.ok) { const e = new Error(j.error || ("HTTP " + r.status)); e.body = j; throw e; }
+  if (!r.ok) { const e = new Error(j.error || ("HTTP " + r.status)); e.body = j; e.status = r.status; throw e; }
   return j;
 }
 
@@ -205,18 +205,24 @@ async function prefill() {
       savedRouter = p.router; savedPort = String(p.ssh_port);
       rootHint();
     }
+    savedAccount = p.account || "";
     if (p.has_password) $("hint_password").textContent = "已儲存，留空沿用。";
     if (p.feed_url) $("hint_feed_url").textContent = "已儲存自訂 feed_url：" + p.feed_url +
-      "（表單沿用這個位址、不帶 token；私有 feed 請改用 CLI 設定檔的 feed_token）。";
+      "（表單沿用這個位址、不帶 token，儲存覆蓋會刪掉檔案裡的 token；私有 feed 請改用 CLI 設定檔的 feed_token）。";
     wantedLine = p.server_id ? p.line_id + "-" + p.server_id : String(p.line_id || 0);
   } catch (e) { /* defaults stay */ }
 }
 
-let pollFails = 0;
+let pollFails = 0, pollInFlight = false;
 async function poll() {
+  if (pollInFlight) return; // one status fetch at a time
+  pollInFlight = true;
   let s;
-  try { s = await (await fetch("status")).json(); pollFails = 0; }
-  catch (e) {
+  try {
+    const r = await fetch("status");
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    s = await r.json(); pollFails = 0;
+  } catch (e) {
     if (++pollFails < 20) return; // ~10s of silence: installer is gone
     clearInterval(polling); polling = null;
     $("install_btn").disabled = false;
@@ -224,7 +230,7 @@ async function poll() {
     if ($("log").textContent === "安裝中…") show("log", "");
     show("error", "連不上安裝器，安裝狀態不明；請重新開啟安裝器確認。");
     return;
-  }
+  } finally { pollInFlight = false; }
   if (s.log && s.log.length) { show("log", s.log.join("\n")); $("log").scrollTop = $("log").scrollHeight; }
   if (s.host_key) {
     $("hostkey_addr").textContent = s.host_key.addr;
@@ -247,21 +253,27 @@ $("form").addEventListener("submit", async ev => {
   show("error", ""); show("notice", ""); show("log", "");
   $("hostkey").style.display = "none";
   $("install_btn").disabled = true;
+  pollFails = 0;
   try {
     await post("install", formData());
-    show("log", "安裝中…");
-    if (!polling) polling = setInterval(poll, 500);
-    poll();
   } catch (e) {
-    $("install_btn").disabled = false;
-    show("error", e.message);
+    if (e.status !== 409) { // validation etc.: nothing started
+      $("install_btn").disabled = false;
+      show("error", e.message);
+      return;
+    }
+    show("notice", "安裝進行中，接回狀態顯示。"); // e.g. after poll gave up
   }
+  show("log", "安裝中…");
+  if (!polling) polling = setInterval(poll, 500);
+  poll();
 });
 
 $("save_btn").addEventListener("click", async () => {
   const overwrite = configExists &&
     confirm("設定檔已存在，覆蓋後舊內容會遺失（表單以外的設定不會保留）。確定覆蓋嗎？");
   if (configExists && !overwrite) return; // cancelled: keep prior messages
+  const prior = [$("error").textContent, $("notice").textContent];
   show("error", ""); show("notice", "");
   $("save_btn").disabled = true;
   try {
@@ -270,7 +282,10 @@ $("save_btn").addEventListener("click", async () => {
       r = await post("save", formData(overwrite ? {overwrite: "1"} : {}));
     } catch (e) {
       if (!e.body || !e.body.exists) throw e;
-      if (!confirm("設定檔已存在，覆蓋後舊內容會遺失（表單以外的設定不會保留）。確定覆蓋嗎？")) return;
+      if (!confirm("設定檔已存在，覆蓋後舊內容會遺失（表單以外的設定不會保留）。確定覆蓋嗎？")) {
+        show("error", prior[0]); show("notice", prior[1]);
+        return;
+      }
       r = await post("save", formData({overwrite: "1"}));
     }
     configExists = true;
@@ -280,7 +295,12 @@ $("save_btn").addEventListener("click", async () => {
     savedRouter = $("router").value.trim();
     savedPort = $("ssh_port").value.trim() === "" ? "22" : String(parseInt($("ssh_port").value, 10));
     rootHint();
-    if ($("password").value) $("hint_password").textContent = "已儲存，留空沿用。";
+    // blank password reuses only for the same account; otherwise
+    // this save carries no password and the hint must not claim one
+    const hasPw = $("password").value ||
+      ($("hint_password").textContent && $("account").value.trim() === savedAccount);
+    $("hint_password").textContent = hasPw ? "已儲存，留空沿用。" : "";
+    savedAccount = $("account").value.trim();
     show("notice", "已儲存到 " + r.path);
   } catch (e) { show("error", e.message); }
   finally { $("save_btn").disabled = false; }

@@ -765,4 +765,21 @@ func TestWebPrefillTokenOnlyFile(t *testing.T) {
 	if _, err := loadConfig(path); err == nil {
 		t.Fatal("CLI accepted a config without settings")
 	}
+	// Same for a token carried only in settings.update.token: the
+	// CLI derives it, the form drops it.
+	settingsPath := writeConfig(t, `{"router":"192.168.8.1","settings":{"format":"kmvpn-settings","version":1,"secrets_included":true,"settings":{"vpn":{},"update":{"token":"settingstok"}}}}`)
+	saved, err := parseConfig(settingsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := validateConfig(saved, false); err != nil || saved.FeedToken != "settingstok" {
+		t.Fatalf("saved: token=%q err=%v", saved.FeedToken, err)
+	}
+	c, err = formConfig(v, saved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.FeedToken != "" || strings.Contains(string(c.Settings), "settingstok") {
+		t.Fatalf("form kept settings token: %+v %s", c, c.Settings)
+	}
 }
