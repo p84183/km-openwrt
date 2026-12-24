@@ -93,7 +93,7 @@ footer{margin-top:48px;color:var(--muted);font-size:0.9rem;border-top:1px solid 
       <span class="file">kmvpn-installer-linux-arm64.zip</span>
     </a>
   </div>
-  <p>macOS 解壓後雙擊 <code>kmvpn-installer-macos.command</code>：它會開 Terminal 視窗、自動下載對應 CPU（Apple Silicon／Intel）的安裝器並啟動表單；使用期間不要關掉那個 Terminal 視窗。Linux 解壓後雙擊裡面的執行檔（執行權限已保留，不用再 <code>chmod +x</code>）。</p>
+  <p>macOS 解壓後雙擊 <code>kmvpn-installer-macos.command</code>：它會開 Terminal 視窗、自動下載對應 CPU（Apple Silicon／Intel）的安裝器並啟動表單；使用期間不要關掉那個 Terminal 視窗。Linux 解壓後雙擊裡面的執行檔即可。</p>
   <p>安裝器沒有 Windows 簽章、也未經 Apple 公證，第一次開啟時系統可能攔截，屬正常現象：
   macOS 被 Gatekeeper 擋下（「無法驗證開發者」）時，對 .command 啟動器按右鍵（或 Control＋點按）
   選「開啟」再確認一次；若還是被擋，到「系統設定 → 隱私權與安全性」按「仍要開啟」。
@@ -107,20 +107,6 @@ footer{margin-top:48px;color:var(--muted);font-size:0.9rem;border-top:1px solid 
   </ul>
   <p>安裝器會自動偵測路由器的 CPU 架構與套件管理員（apk／opkg），
   從公開 feed 下載對應的套件並驗證簽章，不用自己挑路由器版本。</p>
-
-  <h2>installer 跟 LuCI 是什麼關係</h2>
-  <div class="card">
-    <ul>
-      <li><code>kmvpn-installer</code> 是電腦端的一次安裝工具：經 SSH 把套件裝到路由器，
-      並把你填的設定寫進去。裝完就可以關掉，不用常駐。</li>
-      <li>日常設定在路由器的 LuCI「服務 → KM VPN」：改帳號、換線路、開關防護、更新都在那裡。
-      installer 寫入的跟 LuCI 讀的是同一份設定，不會各存一份。</li>
-      <li>不用 installer 也可以：手動裝 LuCI 套件（見下方方式三），再到 LuCI 填帳號、選線路，
-      效果一樣。</li>
-      <li>installer 重跑會用表單／設定檔的內容覆寫路由器上的設定；只是改設定用 LuCI 就好，
-      重跑前先確認表單內容是你想要的。</li>
-    </ul>
-  </div>
 
   <h2>三種安裝方式</h2>
 
