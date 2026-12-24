@@ -34,6 +34,7 @@
 - **SHOULD_CHANGE_SERVER**：關掉目前連線，立即重新呼叫 CheckAvailable（kill switch 不放開）。`Identity` 固定送 1：App 只在使用者按連線時加 1，kmvpn 啟動一次等於按一次。模擬伺服器測過（TESTING.md「換線與指定線路」），真實伺服器送出的情況未實測。
 - 大陸 IP 清單用 `scripts/gen-cn-ip.sh` 從 APNIC 產生，不複製 App 的檔案。
 - LAN 流量經防火牆區域 `kmvpn`（綁 `kmvpn0`、masquerade、MSS clamping）轉出。
+- **MTU 維持 1400，跟 App 一樣**（2026-12-24）：深圳線路 API 回直連 IP（不經代理）時，通道內大於約 1250 的封包被丟，全域模式檢查更新 TLS 逾時；走代理、香港、MBE70 都過得了 1400，直連重現不了、上限也不精確，App 會遇到同樣的事，所以請伺服器端查。臨時可在 LuCI「進階」改 MTU（最低 1228，QUIC 需要）。
 
 ### D4b. API 網域（2026-10-21）
 
