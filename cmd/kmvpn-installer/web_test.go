@@ -553,6 +553,41 @@ func TestWebSaveKeepsMemorySecrets(t *testing.T) {
 	}
 }
 
+// The page sends its state to /draft as the user types; prefill
+// hands it back so a refresh restores it, passwords included
+// (memory only). Unknown fields are dropped.
+func TestWebDraft(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "kmvpn-installer.json")
+	w, srv := newTestWeb(t, path)
+	base := srv.URL + "/" + w.token + "/"
+	v := formValues()
+	v.Set("router", "10.0.0.5")
+	v.Set("line", "7-3")
+	v.Set("bogus", "x")
+	if code, body := postForm(t, base+"draft", v); code != http.StatusOK {
+		t.Fatalf("draft: %d %v", code, body)
+	}
+	resp, err := http.Get(base + "prefill")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	var pre struct {
+		Draft map[string]string `json:"draft"`
+	}
+	if err := json.Unmarshal(raw, &pre); err != nil {
+		t.Fatal(err)
+	}
+	if pre.Draft["router"] != "10.0.0.5" || pre.Draft["line"] != "7-3" ||
+		pre.Draft["password"] != "acctpw" || pre.Draft["bogus"] != "" {
+		t.Fatalf("draft prefill: %v", pre.Draft)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Errorf("draft wrote a file: %v", err)
+	}
+}
+
 func TestLogWriterTruncatesLongLines(t *testing.T) {
 	w := &webServer{}
 	_, _ = (&logWriter{w}).Write([]byte(strings.Repeat("x", 2000) + "\nshort\n"))

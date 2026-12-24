@@ -5,9 +5,7 @@ package main
 // It builds the same config the CLI reads, runs the same
 // installConfig flow, and can save the config to
 // ./kmvpn-installer.json for the next run to prefill from. Secrets
-// are never rendered into the page itself: prefill returns
-// non-secret fields plus "a secret is saved" flags, and a blank
-// secret field reuses the saved value on the server side. The
+// are never rendered into the page itself. The
 // exceptions are the root and account passwords, which prefill
 // returns so their fields can show them (behind eye toggles)
 // instead of staying blank; they still never appear in the page
@@ -57,8 +55,9 @@ type webServer struct {
 	lines      []api.Line // cached after the first successful fetch
 
 	mu        sync.Mutex
-	saved     *config // config loaded at startup / last saved, for prefill and secret reuse
-	loadErr   string  // why the existing config could not be loaded, shown on the page
+	draft     map[string]string // last form state the page sent, memory only, for refresh
+	saved     *config           // config loaded at startup / last saved, for prefill and secret reuse
+	loadErr   string            // why the existing config could not be loaded, shown on the page
 	running   bool
 	done      bool
 	success   bool
@@ -174,6 +173,8 @@ func (w *webServer) handler() http.Handler {
 			w.handleHostKey(rw, r)
 		case rest == "save" && r.Method == http.MethodPost:
 			w.handleSave(rw, r)
+		case rest == "draft" && r.Method == http.MethodPost:
+			w.handleDraft(rw, r)
 		case rest == "close" && r.Method == http.MethodPost:
 			w.handleClose(rw)
 		default:
@@ -274,6 +275,9 @@ func (w *webServer) prefill() map[string]any {
 		"load_error":    w.loadErr,
 	}
 	if w.saved == nil {
+		if w.draft != nil {
+			out["draft"] = w.draft
+		}
 		return out
 	}
 	f := parseSettings(w.saved.Settings)
@@ -291,7 +295,36 @@ func (w *webServer) prefill() map[string]any {
 	out["root_password"] = w.saved.RootPassword
 	out["password"] = f.Password
 	out["feed_url"] = w.saved.FeedURL // shown on the page, not silently reused
+	if w.draft != nil {
+		out["draft"] = w.draft
+	}
 	return out
+}
+
+// draftFields is the form state kept in memory so a page refresh
+// restores what was typed, passwords included. Memory only: never
+// written to a file, gone when the installer exits.
+var draftFields = []string{
+	"router", "ssh_port", "root_password", "root_password_prefilled",
+	"account", "password", "password_prefilled", "line", "line_id",
+	"server_id", "manual_line", "mode", "enabled", "kill_switch",
+	"dns_redirect", "block_ipv6", "ntp_direct",
+}
+
+func (w *webServer) handleDraft(rw http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(rw, r.Body, 64<<10)
+	if err := r.ParseForm(); err != nil {
+		writeErr(rw, http.StatusBadRequest, fmt.Errorf("表單格式錯誤"))
+		return
+	}
+	d := make(map[string]string, len(draftFields))
+	for _, k := range draftFields {
+		d[k] = r.Form.Get(k)
+	}
+	w.mu.Lock()
+	w.draft = d
+	w.mu.Unlock()
+	writeJSON(rw, http.StatusOK, map[string]bool{"ok": true})
 }
 
 // formConfig builds the installer config from the submitted form.
