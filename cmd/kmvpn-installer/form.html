@@ -110,8 +110,8 @@
       <div>
         <label for="mode">模式</label>
         <select id="mode" name="mode">
-          <option value="global" selected>全域（全部流量走 VPN）</option>
-          <option value="smart">智能（只有大陸 IP 走 VPN，只有大陸線路生效）</option>
+          <option value="global">全域（全部流量走 VPN）</option>
+          <option value="smart" selected>智能（只有大陸 IP 走 VPN，只有大陸線路生效）</option>
         </select>
       </div>
     </div>
@@ -122,7 +122,7 @@
       <label class="check"><input type="checkbox" name="block_ipv6" checked> IPv6 阻擋</label>
       <label class="check"><input type="checkbox" name="ntp_direct" checked> NTP 直連（校時不走 VPN）</label>
     </fieldset>
-    <label class="check"><input type="checkbox" name="enabled"> 安裝後開啟 VPN</label>
+    <label class="check"><input type="checkbox" name="enabled" checked> 安裝後開啟 VPN</label>
     <div class="hint" id="summary" style="margin-top:16px;font-size:14px"></div>
     <div class="buttons">
       <button type="submit" class="primary" id="install_btn">安裝</button>

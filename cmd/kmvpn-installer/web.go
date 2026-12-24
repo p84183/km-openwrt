@@ -209,7 +209,9 @@ type settingsFields struct {
 }
 
 func parseSettings(raw json.RawMessage) settingsFields {
-	f := settingsFields{Mode: "global", KillSwitch: true, BlockIPv6: true, NTPDirect: true} // LuCI defaults
+	// Form defaults: smart mode, VPN on after install; protections
+	// match LuCI. Saved values below override, incl. global/false.
+	f := settingsFields{Enabled: true, Mode: "smart", KillSwitch: true, BlockIPv6: true, NTPDirect: true}
 	var s struct {
 		Settings struct {
 			VPN struct {
