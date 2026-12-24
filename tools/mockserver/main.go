@@ -127,6 +127,10 @@ func main() {
 		log.Printf("api %s %s", r.URL.Path, r.URL.RawQuery)
 		switch r.URL.Path {
 		case "/Member/Login":
+			if r.URL.Query().Get("LoginPwd") == "wrong" {
+				fmt.Fprint(w, `{"Status":0,"Msg":"帳號或密碼錯誤","Data":null}`)
+				return
+			}
 			fmt.Fprint(w, `{"Status":1,"Msg":"","Data":{"Account":123,"Token":"tok123"}}`)
 		case "/Member/GetLines":
 			fmt.Fprintf(w, `{"Status":1,"Msg":"","Data":[{"LineId":7,"LineName":"測試線路","LineNameEN":"Test","Servers":%s}]}`,

@@ -75,7 +75,7 @@ func TestRefreshQuota(t *testing.T) {
 
 	// token only: no login, the server's text comes back
 	cfg.Password, cfg.Token = "", "bad"
-	if _, err := RefreshQuota(context.Background(), cfg); err == nil || err.Error() != "登入已失效" {
+	if _, err := RefreshQuota(context.Background(), cfg); err == nil || api.Text(err) != "登入已失效" {
 		t.Fatalf("err %v", err)
 	}
 }

@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/p84183/km-openwrt/internal/api"
 	"github.com/p84183/km-openwrt/internal/client"
 	"github.com/p84183/km-openwrt/internal/cnip"
 	"github.com/p84183/km-openwrt/internal/feed"
@@ -141,7 +142,7 @@ func main() {
 		defer cancel()
 		q, err := client.RefreshQuota(ctx, client.LoadConfigLoose(*cfgPath))
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "查詢剩餘流量失敗: %v\n", err)
+			fmt.Fprintf(os.Stderr, "查詢剩餘流量失敗: %s\n", api.Text(err))
 			os.Exit(1)
 		}
 		b, _ := json.Marshal(q)

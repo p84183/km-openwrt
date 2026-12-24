@@ -269,6 +269,9 @@ func (f *fakeRemote) run(cmd string, stdin []byte) (string, error) {
 	case strings.Contains(cmd, "rm -rf"):
 		return "", nil
 	case cmd == "/usr/bin/kmvpn quota" && f.quota != "":
+		if strings.HasPrefix(f.quota, "查詢") {
+			return f.quota, errors.New("exit status 1")
+		}
 		return f.quota, nil
 	}
 	return "", errors.New("unexpected command: " + cmd)
@@ -306,6 +309,11 @@ func TestDetectAndApply(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "VPN 已連線（hk1，防火牆後端 nft）\n剩餘天數 30天，剩餘流量 9.5GB\n") {
 		t.Fatalf("output: %s", out.String())
+	}
+	out.Reset()
+	f.quota = "查詢剩餘流量失敗: 登入已失效\n"
+	if err := pollStatus(f, true, 1, 0, &out); err != nil || !strings.HasSuffix(out.String(), "）\n查詢剩餘流量失敗: 登入已失效\n") {
+		t.Fatalf("quota failure: %v %q", err, out.String())
 	}
 	f.status = `{"state":"error","message":"帳號錯誤"}`
 	if err := pollStatus(f, true, 2, 0, &out); err == nil {

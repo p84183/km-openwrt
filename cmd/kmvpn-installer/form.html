@@ -3,13 +3,14 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>kmvpn 安裝器</title>
+<title>kmvpn 安裝器 {{VERSION}}</title>
 <link rel="icon" href="data:,">
 <style>
   * { box-sizing: border-box; }
   body { font-family: system-ui, sans-serif; margin: 0; padding: 16px; background: #f6f6f6; color: #222; }
   main { max-width: 640px; margin: 0 auto; background: #fff; border: 1px solid #ddd; border-radius: 8px; padding: 20px; }
   h1 { font-size: 20px; margin: 0 0 4px; }
+  h1 small { font-size: 13px; font-weight: normal; color: #666; }
   p.sub { color: #666; margin: 0 0 16px; font-size: 14px; }
   label { display: block; font-size: 14px; margin: 12px 0 4px; }
   input[type=text], input[type=password], input[type=number], select {
@@ -46,7 +47,7 @@
 </head>
 <body>
 <main>
-  <h1>kmvpn 安裝器</h1>
+  <h1>kmvpn 安裝器 <small>{{VERSION}}</small></h1>
   <p class="sub">把 kmvpn 裝到 OpenWrt 路由器並套用設定。這個頁面只在本機開啟。</p>
   <div id="loaderror" class="hint warn"></div>
   <form id="form" autocomplete="off">
@@ -89,6 +90,7 @@
         <div class="hint" id="hint_password"></div>
       </div>
     </div>
+    <button type="button" id="quota_btn" style="margin-top:8px">查詢剩餘流量</button> <span id="quota"></span>
     <div class="hint">清空帳號欄位不會清除路由器上的舊帳號（省略欄位 = 保留現值）。</div>
     <label for="line">線路</label>
     <select id="line" name="line" disabled>
@@ -224,6 +226,21 @@ for (const btn of document.querySelectorAll(".eye")) btn.addEventListener("click
   input.focus();
 });
 
+// Remaining days/data with the account and password above, asked by
+// the installer itself (the page never sees a token); press again to refresh.
+$("quota_btn").addEventListener("click", async () => {
+  $("quota_btn").disabled = true;
+  $("quota").classList.remove("warn");
+  $("quota").textContent = "查詢中…";
+  try {
+    const j = await post("quota", new URLSearchParams({account: $("account").value, password: $("password").value}));
+    $("quota").textContent = `剩餘天數 ${j.LeftDayStr}，剩餘流量 ${j.LeftDataStr}`;
+  } catch (e) {
+    $("quota").textContent = e.message;
+    $("quota").classList.add("warn");
+  }
+  $("quota_btn").disabled = false;
+});
 async function prefill() {
   try {
     const p = await (await fetch("prefill")).json();

@@ -37,17 +37,8 @@ func FetchQuota(ctx context.Context, a *api.Client, cfg *Config, token string) (
 // the daemon or without it and never brings the VPN up. It uses the
 // configured token or the one the daemon last got (token file), and logs
 // in with the password, as a daemon start does, only when it has neither
-// or the API refuses it. An API refusal comes back as the server's text.
+// or the API refuses it.
 func RefreshQuota(ctx context.Context, cfg *Config) (Quota, error) {
-	q, err := refreshQuota(ctx, cfg)
-	var ae *api.APIError
-	if errors.As(err, &ae) && ae.Msg != "" {
-		err = errors.New(ae.Msg)
-	}
-	return q, err
-}
-
-func refreshQuota(ctx context.Context, cfg *Config) (Quota, error) {
 	a := newAPI(cfg)
 	token := cfg.Token
 	if token == "" {
