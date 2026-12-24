@@ -447,12 +447,19 @@ upgrade_opkg() {
 	# update-settings record cannot be written) leaves no kmvpn at all;
 	# a plain upgrade/downgrade that aborts keeps the old one (checked
 	# with the real opkg of 24.10). Only the same version needs it.
-	local opts=
+	local opts= was_on=
 	if [ -n "$force" ]; then
 		opts=--force-downgrade
-		[ "$current" = "$latest" ] && opts="$opts --force-reinstall"
+		if [ "$current" = "$latest" ]; then
+			opts="$opts --force-reinstall"
+			# it runs our prerm as "remove", which turns the VPN off
+			was_on=$(uci -q get kmvpn.main.enabled)
+		fi
 	fi
-	opkg install $opts "$@"
+	opkg install $opts "$@" || return 1
+	if [ "$was_on" = 1 ] && [ "$(uci -q get kmvpn.main.enabled)" != 1 ]; then
+		uci set kmvpn.main.enabled=1 && uci commit kmvpn && /etc/init.d/kmvpn restart >/dev/null 2>&1
+	fi
 }
 
 # opkg runs the old package's prerm (stop + disable) before unpacking and

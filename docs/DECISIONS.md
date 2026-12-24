@@ -92,6 +92,7 @@
   - 伺服器名稱空白時顯示「線路N」；中英文名稱互相 fallback。
   - 指定的伺服器不在 CheckAvailable 清單：顯示「當前線路繁忙，請嘗試其它線路」並停止（kill switch 放開）。App 停止後不重試；路由器旁沒人，照帳號錯誤每 10 分鐘重試。
   - 從 API 抓到的新清單裡指定的伺服器不見了：改選同一條線路的國家列，存檔時寫回 `server_id=0`。抓取失敗或只有舊清單時不改（同 iOS `Subjects`、Android `HomePageViewModel`）。
+- 狀態區塊的訊息（伺服器回的登入錯誤、帳號狀態、伺服器名稱、防護錯誤）一律當文字顯示：LuCI 的 `E()` 收到單一字串會當 HTML，伺服器訊息帶 `<img onerror>` 會在管理頁面執行（2026-12-24 25.12 容器實測，修正後顯示成文字）。
 - 國旗：取自 App 的 `*_flag_img.png`，縮成 40×40、64 色，約 56KB。不用 emoji（Windows 的 Chrome/Edge 不顯示），所以選單用 `ui.Dropdown`。
 - 語言：LuCI 標準 i18n，原文英文，繁中在 `po/zh_Hant/kmvpn.po`，用 `tools/po2lmo` 編譯。安裝時把「正體中文」加進語言清單。kmvpn 自己產生的訊息是中文。英文 msgid 避開系統也有的通用字：LuCI 把同語言的翻譯檔合成一張表，別的套件的翻譯可能蓋過我們的（25.12 的「Updates」被翻成「可升级」，所以 tab 標題用 `KM VPN updates`，2026-12-23）。
 - 三個 tab（使用者決定）：
@@ -258,6 +259,7 @@
 - 0.4.1 裝得上、頁面顯示「已更新」，卻再也更新不了（D6n）；opkg 路由器從 0.4.0 更新到 0.4.1 時，自動更新排程也被刪掉（舊 prerm 停了 `kmvpn-feed`，新的執行不了），一樣顯示成功。
 - `kmvpn-upgrade` 安裝成功後再檢查：`kmvpn-upgrade` 可執行；VPN 有啟用時 kmvpn 在跑（等最多 15 秒；使用者關掉 VPN 時不檢查）；自動更新開著時排程存在。不對就記成失敗，頁面紅字顯示「已更新到 X，但…」。只在從含這段的版本更新時生效。不自動退回舊版。
 - CI `scripts/test-update-e2e.sh`：把剛建好的 x86_64 套件裝進 24.10（opkg）、25.12（apk）容器（procd 在跑），用頁面同樣的 `ubus call file exec` 跑 `kmvpn-upgrade check`，再從本機 HTTPS feed `kmvpn-upgrade -f`，確認狀態 done、排程還在、腳本仍可執行。feed 用臨時鑰重簽並換掉容器裡的 pin 公鑰，PR 建置不需要 secret。用 0.4.1 的壞法（kmvpn-upgrade 644）跑，測試失敗。沒測：VPN 連線中的更新（要模擬伺服器）、19.07。
+- `kmvpn-upgrade -f` 同版本在 opkg 用 `--force-reinstall`，opkg 會以 `remove` 跑我們的 prerm，把 VPN 關掉（19.07 容器實測）。改成記下原本的 `enabled`，裝完被關掉就開回來並重啟。
 
 ### D7. IPv6：兩種模式都擋（2026-12-15，智能模式 2026-12-23）
 

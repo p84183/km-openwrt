@@ -385,13 +385,15 @@ function infoTable(rows, width) {
 	}));
 }
 
+// status texts carry server messages (login errors, server names): always
+// pass them inside an array, so LuCI adds them as text and not as HTML
 function renderStatus(node, st, lines) {
 	var color = st.state == 'connected' ? 'green' : (st.state == 'error' ? 'red' : 'inherit');
 	var rows = [
 		[_('Status'), E('strong', { 'style': 'color:' + color }, stateText[st.state] || st.state)]
 	];
-	if (st.message) rows.push([_('Message'), st.message]);
-	if (st.account_state) rows.push([_('Account'), st.account_state]);
+	if (st.message) rows.push([_('Message'), [ st.message ]]);
+	if (st.account_state) rows.push([_('Account'), [ st.account_state ]]);
 	rows.push([_('Remaining days / data'), quotaRow(node, st, lines)]);
 	if (st.line_id) {
 		var line = lines.filter(function(l) { return l.LineId == st.line_id; })[0];
@@ -401,7 +403,7 @@ function renderStatus(node, st, lines) {
 		rows.push([_('Mode'), st.mode == 'smart' ? _('Smart (only mainland China IPs through the VPN)')
 			: (st.chosen_mode == 'smart' ? _('Global (smart mode only splits on mainland lines)') : _('Global (all traffic through the VPN)'))]);
 	if (st.state == 'connected') {
-		rows.push([_('Server'), '%s (%s)'.format(st.server || '-', (st.protocol || '').toUpperCase())]);
+		rows.push([_('Server'), [ '%s (%s)'.format(st.server || '-', (st.protocol || '').toUpperCase()) ]]);
 		rows.push([_('VPN IP'), st.tunnel_ip || '-']);
 		rows.push([_('DNS'), st.dns || '-']);
 		rows.push([_('Traffic'), '↓ %s / ↑ %s'.format(fmtBytes(st.rx_bytes), fmtBytes(st.tx_bytes))]);
@@ -423,7 +425,7 @@ function renderStatus(node, st, lines) {
 	if (st.dns_redirect) rows.push([_('Force LAN DNS'), _('On')]);
 	if (st.block_ipv6) rows.push([_('Block IPv6'), _('On (LAN devices use IPv4 only)')]);
 	var warn = function(label, text) {
-		rows.push([label, E('strong', { 'style': 'color:#c00' }, text)]);
+		rows.push([label, E('strong', { 'style': 'color:#c00' }, [ text ])]);
 	};
 	// guard_error / dns_error also show while stopped: a stop or cleanup
 	// that could not remove the guard or restore dnsmasq leaves them set,
