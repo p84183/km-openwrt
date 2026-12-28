@@ -575,7 +575,7 @@ prepare_feed_dir() {
 svc_pid() {
 	local p
 	for p in $(pidof kmvpn); do
-		[ "$(tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null | cut -d' ' -f2)" = run ] && echo "$p"
+		[ "$(tr '\0' ' ' 2>/dev/null < "/proc/$p/cmdline" | cut -d' ' -f2)" = run ] && echo "$p"
 	done
 }
 
@@ -583,7 +583,7 @@ svc_pid() {
 # 0.4.1 installed fine but its kmvpn-upgrade had no exec bit, so it could
 # never update itself (DECISIONS D6o). Prints what is wrong.
 installed_ok() {
-	local i=0 pid
+	local i=0 pid p alive ok=
 	[ -x /usr/sbin/kmvpn-upgrade ] || { echo "kmvpn-upgrade 不能執行，之後無法更新"; return 1; }
 	# a VPN the user turned off is not running, and that is fine
 	if [ "$(uci -q get kmvpn.main.enabled)" = 1 ]; then
@@ -592,7 +592,10 @@ installed_ok() {
 		[ -n "$pid" ] || { echo "VPN 沒有在執行"; return 1; }
 		# one that crashes on start is respawned every 5 s with a new pid
 		sleep 6
-		[ "$(svc_pid)" = "$pid" ] || { echo "VPN 一直重新啟動"; return 1; }
+		# one still running is enough: a second "kmvpn run" may end meanwhile
+		alive=" $(svc_pid | tr '\n' ' ')"
+		for p in $pid; do case "$alive" in *" $p "*) ok=1 ;; esac; done
+		[ -n "$ok" ] || { echo "VPN 一直重新啟動"; return 1; }
 	fi
 	feed_config   # what postinst restored
 	if [ "$auto" = 1 ] && ! grep -qF "$MARK" "$CRONTAB" 2>/dev/null; then
