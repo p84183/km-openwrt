@@ -11,19 +11,37 @@
 #                                      APK=<apk-tools v3> also tests 25.12)
 # Unsigned PR builds are fine: the feed copy is re-signed with throwaway
 # keys, which replace the pinned keys inside the container.
+# A hang must become a diagnosable failure, not a silent wait: main run
+# 52254003482 attempt 1 sat 23 minutes after the ipk stage with no output
+# at all (the apk image pull inside "docker create", a wedged feed
+# server, apk/postinst and kmvpn-upgrade were all unbounded and
+# invisible). Every stage now says where it is and every command that
+# can block has a bound far past its normal time; on a timeout the
+# container state is dumped. The assertions are unchanged.
 set -eu
 cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)
 net=kmvpn-e2e-$$
 srv=
+step() { echo "== $*"; }
+# tout secs cmd...: the host's timeout(1) when there is one (CI), plain
+# otherwise, so a wedged docker cannot hold the job either
+if command -v timeout >/dev/null 2>&1; then
+	tout() { _s=$1; shift; timeout -k 5 "$_s" "$@"; }
+elif command -v gtimeout >/dev/null 2>&1; then
+	tout() { _s=$1; shift; gtimeout -k 5 "$_s" "$@"; }
+else
+	tout() { shift; "$@"; }
+fi
 cleanup() {
 	[ -z "$srv" ] || kill "$srv" 2>/dev/null
-	docker rm -f "$net-24" "$net-25" >/dev/null 2>&1
-	docker network rm "$net" >/dev/null 2>&1
+	tout 30 docker rm -f "$net-24" "$net-25" >/dev/null 2>&1
+	tout 30 docker network rm "$net" >/dev/null 2>&1
 	rm -rf "$tmp"
 }
 trap cleanup EXIT
 
+step "signed feed copy + broken 99.0.0 feed"
 # feed copy, re-signed with throwaway keys
 f=$tmp/www/f
 mkdir -p "$f"
@@ -62,7 +80,8 @@ if [ -n "${APK:-}" ]; then
 	sign "$b/apk/x86_64" apk
 fi
 
-docker network create --subnet 172.30.99.0/24 "$net" >/dev/null
+step "docker network + local HTTPS feed server"
+tout 60 docker network create --subnet 172.30.99.0/24 "$net" >/dev/null
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 1 -subj /CN=e2e \
 	-addext subjectAltName=IP:172.30.99.1 -keyout "$tmp/tls.key" -out "$tmp/tls.pem" 2>/dev/null
 python3 - "$tmp" <<'PY' &
@@ -71,14 +90,17 @@ t = sys.argv[1]
 class H(http.server.SimpleHTTPRequestHandler):
     def log_message(self, *a): pass
 h = functools.partial(H, directory=t + "/www")
-s = http.server.HTTPServer(("172.30.99.1", 18090), h)
+# threading: one stalled TLS handshake or keep-alive on a single-threaded
+# server blocks every later feed request, and the feed client waits up
+# to 5 minutes per file, so one wedge stacks into tens of minutes
+s = http.server.ThreadingHTTPServer(("172.30.99.1", 18090), h)
 c = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); c.load_cert_chain(t + "/tls.pem", t + "/tls.key")
 s.socket = c.wrap_socket(s.socket, server_side=True)
 s.serve_forever()
 PY
 srv=$!
 i=0
-until curl -sf --cacert "$tmp/tls.pem" -o /dev/null https://172.30.99.1:18090/f/VERSION; do
+until curl -sf --max-time 2 --cacert "$tmp/tls.pem" -o /dev/null https://172.30.99.1:18090/f/VERSION; do
 	i=$((i + 1)); [ $i -lt 20 ] || { echo "FAIL: feed server did not start"; exit 1; }
 	sleep 0.5
 done
@@ -114,30 +136,63 @@ go run ./tools/mkipk -name kmod-tun -version 99 -arch x86_64 -out "$tmp/kmod-tun
 
 cat > "$tmp/inner.sh" <<'IN'
 set -u
-fail() { echo "FAIL ($pm): $*"; logread 2>/dev/null | tail -n 30; exit 1; }
 pm=$1
+step() { echo "== $pm: $*"; }
+dump() {
+	echo "-- ps"; ps w 2>/dev/null || ps
+	echo "-- upgrade.json"; cat /var/run/kmvpn/upgrade.json 2>/dev/null; echo
+	echo "-- last command output (/tmp/o, tail)"; tail -n 30 /tmp/o 2>/dev/null
+	echo "-- logread (tail)"; logread 2>/dev/null | tail -n 30
+}
+fail() { echo "FAIL ($pm): $*"; dump; exit 1; }
+# timed secs label cmd...: busybox timeout is not guaranteed in the
+# rootfs, so poll the child (a zombie still answers kill -0, hence the
+# /proc state). Output stays where the caller put it (/tmp/o), so a
+# timeout dumps it instead of the stage vanishing into a redirect.
+timed() {
+	local secs=$1 label=$2 pid i
+	shift 2
+	step "$label (timeout ${secs}s)"
+	"$@" & pid=$!
+	i=0
+	while [ -d "/proc/$pid" ] && [ "$(cut -d' ' -f3 "/proc/$pid/stat" 2>/dev/null)" != Z ]; do
+		if [ $i -ge $secs ]; then
+			echo "FAIL ($pm): $label timed out after ${secs}s"
+			dump
+			kill -9 "$pid" 2>/dev/null
+			exit 1
+		fi
+		sleep 1; i=$((i + 1))
+	done
+	wait "$pid"
+}
 cat /t/tls.pem >> /etc/ssl/certs/ca-certificates.crt
 if [ "$pm" = ipk ]; then
-	opkg install /t/kmod-tun.ipk /t/f/ipk/x86_64/kmvpn_*.ipk /t/f/ipk/x86_64/luci-app-kmvpn_*.ipk >/tmp/o 2>&1 ||
-		{ cat /tmp/o; fail "install"; }
+	install() { opkg install /t/kmod-tun.ipk /t/f/ipk/x86_64/kmvpn_*.ipk /t/f/ipk/x86_64/luci-app-kmvpn_*.ipk >/tmp/o 2>&1; }
 	pin() { cp /t/km-openwrt.usign.pub /usr/share/kmvpn/km-openwrt-pin.usign.pub; }
 else
-	apk add --allow-untrusted --no-network /t/kmod-tun.apk /t/f/apk/x86_64/kmvpn-*.apk \
-		/t/f/apk/x86_64/luci-app-kmvpn-*.apk >/tmp/o 2>&1 || { cat /tmp/o; fail "install"; }
+	install() { apk add --allow-untrusted --no-network /t/kmod-tun.apk /t/f/apk/x86_64/kmvpn-*.apk /t/f/apk/x86_64/luci-app-kmvpn-*.apk >/tmp/o 2>&1; }
 	pin() { cp /t/apk.pem /usr/share/kmvpn/km-openwrt-pin.pem; }
 fi
+timed 120 install install || { cat /tmp/o; fail "install"; }
 pin
 uci set kmvpn_feed.feed.url=https://172.30.99.1:18090/f && uci commit kmvpn_feed
 cron_ok() { grep -qF '# kmvpn-upgrade auto' /etc/crontabs/root 2>/dev/null; }
 cron_ok || fail "no auto-update cron entry after a fresh install"
 # what the LuCI page runs
 # (the LuCI postinst just reloaded rpcd: its file object may be back late)
+check_once() { ubus call file exec '{"command":"/usr/sbin/kmvpn-upgrade","params":["check"]}' >/tmp/o 2>&1; }
 i=0
-until out=$(ubus call file exec '{"command":"/usr/sbin/kmvpn-upgrade","params":["check"]}' 2>&1) ||
-	! echo "$out" | grep -q 'Not found' || [ $i -ge 10 ]; do i=$((i + 1)); sleep 1; done
+until timed 30 "LuCI check" check_once || ! grep -q 'Not found' /tmp/o || [ $i -ge 10 ]; do
+	i=$((i + 1)); sleep 1
+done
+out=$(cat /tmp/o)
 echo "$out" | grep -q '"code": 0' || fail "LuCI check: $out"
 # reinstall from the feed (cron runs it the same way: exec, not sh)
-/usr/sbin/kmvpn-upgrade -f >/tmp/o 2>&1 || { cat /tmp/o; fail "kmvpn-upgrade -f"; }
+# 240 s: past the 120 s kill-switch handoff wait, so a legit slow
+# handoff still finishes (or fails its own assertions) first
+upgrade_f() { /usr/sbin/kmvpn-upgrade -f >/tmp/o 2>&1; }
+timed 240 "kmvpn-upgrade -f" upgrade_f || { cat /tmp/o; fail "kmvpn-upgrade -f"; }
 grep -q '"state": "done"' /var/run/kmvpn/upgrade.json || fail "after -f: $(cat /var/run/kmvpn/upgrade.json)"
 cron_ok || fail "auto-update cron entry gone after an update"
 [ -x /usr/sbin/kmvpn-upgrade ] || fail "kmvpn-upgrade not executable after an update"
@@ -149,11 +204,16 @@ uci set kmvpn_feed.feed.url=https://172.30.99.1:18090/b && uci commit kmvpn_feed
 running() { for p in $(pidof kmvpn); do tr '\0' ' ' 2>/dev/null </proc/$p/cmdline | grep -q ' run ' && return 0; done; return 1; }
 # no server: kmvpn keeps retrying, which is enough to hold the kill switch
 uci set kmvpn.main.enabled=1 && uci set kmvpn.main.account=12345 && uci set kmvpn.main.password=x &&
-	uci commit kmvpn && /etc/init.d/kmvpn restart
+	uci commit kmvpn
+timed 60 "kmvpn restart (VPN + kill switch on)" /etc/init.d/kmvpn restart
 i=0; until running || [ $i -ge 15 ]; do i=$((i + 1)); sleep 1; done
 running || fail "kmvpn not running before the broken update"
+# 150 s: past the <100 s assertion below, so 100-150 s still fails as
+# "rollback took N s" with its numbers, not as a bare timeout
+upgrade_broken() { /usr/sbin/kmvpn-upgrade >/tmp/o 2>&1; }
 t0=$(date +%s)
-/usr/sbin/kmvpn-upgrade >/tmp/o 2>&1 && { cat /tmp/o; fail "update to the broken version succeeded"; }
+timed 150 "update to the broken version" upgrade_broken &&
+	{ cat /tmp/o; fail "update to the broken version succeeded"; }
 t=$(($(date +%s) - t0))
 grep -q "已裝回 $v" /var/run/kmvpn/upgrade.json || { cat /tmp/o; fail "no rollback: $(cat /var/run/kmvpn/upgrade.json)"; }
 [ "$(kmvpn version)" = "$v" ] || fail "version after rollback: $(kmvpn version)"
@@ -168,20 +228,54 @@ ls -l /usr/lib/kmvpn-prev/kmvpn[-_]* | grep -q "^-rw------- " || fail "kept pack
 echo "ok   $pm: broken update rolled back to $v in $t s, VPN back on"
 IN
 
+diag() { # container: what was it doing when it wedged
+	echo "-- docker ps -a"; tout 30 docker ps -a 2>&1 || true
+	echo "-- docker logs (tail)"; tout 30 docker logs --tail 50 "$1" 2>&1 || true
+	echo "-- in-container state"
+	tout 30 docker exec "$1" sh -c 'ps w 2>/dev/null || ps; echo "-- upgrade.json"; cat /var/run/kmvpn/upgrade.json 2>/dev/null; echo; echo "-- logread (tail)"; logread 2>/dev/null | tail -n 30' 2>&1 || true
+}
 run() { # name image pm
-	docker create --name "$1" --privileged --network "$net" --ip 172.30.99.2 "$2" /sbin/init >/dev/null
-	docker cp "$tmp/network" "$1:/etc/config/network"
-	docker start "$1" >/dev/null
-	i=0
-	until docker exec "$1" ubus list file >/dev/null 2>&1; do
-		i=$((i + 1)); [ $i -lt 60 ] || { echo "FAIL ($3): procd did not come up"; exit 1; }
+	# pull on its own line with its progress shown: "docker create" pulls
+	# a missing image silently, which is one place the apk stage could
+	# sit for 23 minutes with no output at all
+	# only when missing: a cached image must not gain a registry
+	# dependency (and a registry outage must not fail a local run)
+	if ! tout 30 docker image inspect "$2" >/dev/null 2>&1; then
+		step "$3: docker pull $2 (timeout 300s)"
+		tout 300 docker pull "$2" || { echo "FAIL ($3): docker pull $2"; tout 30 docker ps -a || true; return 1; }
+	fi
+	step "$3: create + start container"
+	tout 60 docker create --name "$1" --privileged --network "$net" --ip 172.30.99.2 "$2" /sbin/init >/dev/null ||
+		{ echo "FAIL ($3): docker create"; diag "$1"; return 1; }
+	tout 60 docker cp "$tmp/network" "$1:/etc/config/network" ||
+		{ echo "FAIL ($3): docker cp"; diag "$1"; return 1; }
+	tout 60 docker start "$1" >/dev/null ||
+		{ echo "FAIL ($3): docker start"; diag "$1"; return 1; }
+	step "$3: wait for procd (90s)"
+	t0=$(date +%s)
+	until tout 10 docker exec "$1" ubus list file >/dev/null 2>&1; do
+		[ $(($(date +%s) - t0)) -lt 90 ] ||
+			{ echo "FAIL ($3): procd did not come up in 90s"; diag "$1"; return 1; }
 		sleep 1
 	done
+	step "$3: copy test files in"
 	tar -C "$tmp" -cf - inner.sh tls.pem km-openwrt.usign.pub apk.pem kmod-tun.ipk \
 		$( [ -f "$tmp/kmod-tun.apk" ] && echo kmod-tun.apk ) -C www f |
-		docker exec -i "$1" sh -c 'mkdir -p /t && tar -xf - -C /t'
-	docker exec "$1" sh /t/inner.sh "$3"
-	docker rm -f "$1" >/dev/null
+		tout 60 docker exec -i "$1" sh -c 'mkdir -p /t && tar -xf - -C /t' ||
+		{ echo "FAIL ($3): copy test files in"; diag "$1"; return 1; }
+	# backstop only (960 s is past the sum of the inner bounds): the
+	# inner stages time out first, with their own dump; this catches a
+	# wedged docker exec / container itself
+	step "$3: inner test (timeout 960s)"
+	rc=0
+	tout 960 docker exec "$1" sh /t/inner.sh "$3" || rc=$?
+	if [ $rc -ne 0 ]; then
+		echo "FAIL ($3): inner test exited $rc (124/137 = outer timeout)"
+		diag "$1"
+		return $rc
+	fi
+	tout 60 docker rm -f "$1" >/dev/null
+	step "$3: done"
 }
 run "$net-24" "${IMAGE_24:-openwrt/rootfs:x86-64-24.10.5}" ipk
 if [ -n "${APK:-}" ] && [ -d "$f/apk" ]; then
