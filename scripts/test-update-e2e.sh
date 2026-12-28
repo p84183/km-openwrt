@@ -4,6 +4,8 @@
 # "kmvpn-upgrade check", then "kmvpn-upgrade -f" from a local HTTPS feed,
 # keeping the auto-update cron entry. 0.4.1 installed fine but could never
 # update again (DECISIONS D6n, D6o); only this kind of test sees that.
+# Then an update to a broken version (no kmvpn-upgrade, kmvpn that only
+# says its version) must put the kept old version back (D6p).
 #   scripts/test-update-e2e.sh        (after build.sh x86_64 + mkfeed.sh;
 #                                      APK=<apk-tools v3> also tests 25.12)
 # Unsigned PR builds are fine: the feed copy is re-signed with throwaway
@@ -28,20 +30,36 @@ cp dist/feed/VERSION "$f/"
 dist/opkgfeed keygen -out "$tmp" >/dev/null
 openssl ecparam -name prime256v1 -genkey -noout -out "$tmp/apk.key"
 openssl ec -in "$tmp/apk.key" -pubout -out "$tmp/apk.pem" 2>/dev/null
-for d in ipk apk; do
-	[ -d "dist/feed/$d/x86_64" ] || continue
-	mkdir -p "$f/$d" && cp -r "dist/feed/$d/x86_64" "$f/$d/"
-	cd "$f/$d/x86_64"
-	if [ $d = ipk ]; then
-		"$OLDPWD/dist/opkgfeed" sign -key "$tmp/km-openwrt.usign.key" Packages
+sign() { # dir pm
+	if [ $2 = ipk ]; then
+		dist/opkgfeed index "$1" && dist/opkgfeed sign -key "$tmp/km-openwrt.usign.key" "$1/Packages"
 	else
-		for p in *.apk packages.adb; do
+		for p in "$1"/*.apk "$1"/packages.adb; do
+			[ -f "$p" ] || continue
 			"$APK" adbsign --allow-untrusted --reset-signatures --sign-key "$tmp/apk.key" "$p"
 		done
 	fi
-	rm files.txt && sha256sum -- * > "$tmp/files.txt" && mv "$tmp/files.txt" files.txt
-	cd "$OLDPWD"
+	rm -f "$1/files.txt" && (cd "$1" && sha256sum -- *) > "$tmp/files.txt" && mv "$tmp/files.txt" "$1/files.txt"
+}
+for d in ipk apk; do
+	[ -d "dist/feed/$d/x86_64" ] || continue
+	mkdir -p "$f/$d" && cp -r "dist/feed/$d/x86_64" "$f/$d/"
+	sign "$f/$d/x86_64" $d
 done
+# the broken update: feed b, version 99.0.0, kmvpn only
+b=$tmp/www/b
+mkdir -p "$b/ipk/x86_64" "$b/apk/x86_64" "$tmp/broken/usr/bin"
+echo 99.0.0 > "$b/VERSION"
+printf '#!/bin/sh\n[ "$1" = version ] && echo 99.0.0\n' > "$tmp/broken/usr/bin/kmvpn"
+chmod 755 "$tmp/broken/usr/bin/kmvpn"
+go run ./tools/mkipk -name kmvpn -version 99.0.0 -arch x86_64 -out "$b/ipk/x86_64/kmvpn_99.0.0_x86_64.ipk" \
+	"$tmp/broken/usr/bin/kmvpn:/usr/bin/kmvpn" >/dev/null
+sign "$b/ipk/x86_64" ipk
+if [ -n "${APK:-}" ]; then
+	"$APK" mkpkg --info name:kmvpn --info version:99.0.0-r0 --info arch:noarch \
+		--files "$tmp/broken" --output "$b/apk/x86_64/kmvpn-99.0.0-r0.apk"
+	sign "$b/apk/x86_64" apk
+fi
 
 docker network create --subnet 172.30.99.0/24 "$net" >/dev/null
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 1 -subj /CN=e2e \
@@ -101,12 +119,13 @@ cat /t/tls.pem >> /etc/ssl/certs/ca-certificates.crt
 if [ "$pm" = ipk ]; then
 	opkg install /t/kmod-tun.ipk /t/f/ipk/x86_64/kmvpn_*.ipk /t/f/ipk/x86_64/luci-app-kmvpn_*.ipk >/tmp/o 2>&1 ||
 		{ cat /tmp/o; fail "install"; }
-	cp /t/km-openwrt.usign.pub /usr/share/kmvpn/km-openwrt-pin.usign.pub
+	pin() { cp /t/km-openwrt.usign.pub /usr/share/kmvpn/km-openwrt-pin.usign.pub; }
 else
 	apk add --allow-untrusted --no-network /t/kmod-tun.apk /t/f/apk/x86_64/kmvpn-*.apk \
 		/t/f/apk/x86_64/luci-app-kmvpn-*.apk >/tmp/o 2>&1 || { cat /tmp/o; fail "install"; }
-	cp /t/apk.pem /usr/share/kmvpn/km-openwrt-pin.pem
+	pin() { cp /t/apk.pem /usr/share/kmvpn/km-openwrt-pin.pem; }
 fi
+pin
 uci set kmvpn_feed.feed.url=https://172.30.99.1:18090/f && uci commit kmvpn_feed
 cron_ok() { grep -qF '# kmvpn-upgrade auto' /etc/crontabs/root 2>/dev/null; }
 cron_ok || fail "no auto-update cron entry after a fresh install"
@@ -122,6 +141,16 @@ grep -q '"state": "done"' /var/run/kmvpn/upgrade.json || fail "after -f: $(cat /
 cron_ok || fail "auto-update cron entry gone after an update"
 [ -x /usr/sbin/kmvpn-upgrade ] || fail "kmvpn-upgrade not executable after an update"
 echo "ok   $pm: LuCI check, update from the feed, cron entry kept"
+ls /usr/lib/kmvpn-prev/kmvpn[-_]* >/dev/null || fail "no kept package after an update"
+v=$(kmvpn version)
+pin   # the update put the package's own key back
+uci set kmvpn_feed.feed.url=https://172.30.99.1:18090/b && uci commit kmvpn_feed
+/usr/sbin/kmvpn-upgrade >/tmp/o 2>&1 && { cat /tmp/o; fail "update to the broken version succeeded"; }
+grep -q "已裝回 $v" /var/run/kmvpn/upgrade.json || { cat /tmp/o; fail "no rollback: $(cat /var/run/kmvpn/upgrade.json)"; }
+[ "$(kmvpn version)" = "$v" ] || fail "version after rollback: $(kmvpn version)"
+[ -x /usr/sbin/kmvpn-upgrade ] || fail "kmvpn-upgrade not executable after rollback"
+cron_ok || fail "auto-update cron entry gone after rollback"
+echo "ok   $pm: broken update rolled back to $v"
 IN
 
 run() { # name image pm
