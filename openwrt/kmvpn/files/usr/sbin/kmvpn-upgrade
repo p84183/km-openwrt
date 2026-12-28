@@ -570,12 +570,13 @@ prepare_feed_dir() {
 	chmod 700 "$DIR" || { echo "無法設定 $DIR 權限" >&2; return 1; }
 }
 
-# pid of the kmvpn service as procd runs it: a passing "kmvpn quota" is
-# not the service, and pidof would count it. Without ubus/jsonfilter,
-# pidof: an empty answer would read as "not running" and roll back
+# pid of the kmvpn daemon ("kmvpn run"): a passing "kmvpn quota" is not
+# the service, and pidof alone would count it
 svc_pid() {
-	command -v ubus >/dev/null && command -v jsonfilter >/dev/null || { pidof kmvpn; return; }
-	ubus call service list '{"name":"kmvpn"}' 2>/dev/null | jsonfilter -e '@.kmvpn.instances.*.pid'
+	local p
+	for p in $(pidof kmvpn); do
+		[ "$(tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null | cut -d' ' -f2)" = run ] && echo "$p"
+	done
 }
 
 # after an install that worked: can the new version run and update again?

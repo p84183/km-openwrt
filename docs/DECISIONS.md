@@ -263,7 +263,7 @@
 
 ### D6p. 更新後不能用就裝回舊版（2026-12-28，使用者同意）
 
-- 取代 D6o 的「不自動退回舊版」：新版一啟動就壞時，kill switch 會讓整個區網斷網，所以 D6o 的檢查不過就裝回更新前的版本。kmvpn 每 5 秒重啟一次（procd 給的服務 pid 6 秒內變了）也算不能用；不用 `pidof`，暫時跑的 `kmvpn quota` 等指令不算；沒有 ubus／jsonfilter 時才退回 `pidof`。
+- 取代 D6o 的「不自動退回舊版」：新版一啟動就壞時，kill switch 會讓整個區網斷網，所以 D6o 的檢查不過就裝回更新前的版本。kmvpn 每 5 秒重啟一次（`kmvpn run` 的 pid 6 秒內變了）也算不能用；只看 `kmvpn run`，暫時跑的 `kmvpn quota` 等指令不算，也不靠 ubus。
 - 舊版套件存在路由器上（`/usr/lib/kmvpn-prev/`，約 3 MB），不從網路下載：feed 只留最新版，而且出事時可能連不上網。每次頁面更新／自動更新成功、電腦端安裝器裝完後，把剛驗證過的套件和驗證它的 apk 公鑰存起來，只存版本跟已安裝一致的。overlay 剩不到 1 MB 就不存，記在 log。移除套件時刪掉。
 - 安裝失敗但版本沒變（套件管理器中途停下）維持原本的處理：重新啟動服務，不裝回。版本變了才裝回；存的 kmvpn 版本跟更新前不同就不裝，記成失敗。LuCI 套件也只裝回跟更新前同版的存檔。
 - 裝回用 `opkg install --force-downgrade`／`apk add` 存的檔案，設定（conffile）不動，kill switch 照 D6 hold。頁面紅字「…；已裝回 X」或「…；裝回 X 失敗」；apk 放不回保存的公鑰、`/etc/apk/keys` 也沒有時直接寫明原因、不裝。
