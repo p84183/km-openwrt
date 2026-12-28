@@ -12,6 +12,9 @@ import (
 	"time"
 )
 
+// rate history: ratePoints samples rateEvery s apart, about 3 minutes
+const ratePoints, rateEvery = 60, 3
+
 const (
 	StateStarting   = "starting"
 	StateConnecting = "connecting"
@@ -37,6 +40,8 @@ type Status struct {
 	RxBytes   uint64 `json:"rx_bytes"`
 	TxBytes   uint64 `json:"tx_bytes"`
 	Reconnect int    `json:"reconnects"`
+	// Rate: bytes/s [rx, tx] every rateEvery s, oldest first (LuCI chart)
+	Rate [][2]uint64 `json:"rate,omitempty"`
 
 	// For the stability scripts (scripts/soak.sh): which address to block,
 	// and leak indicators that RSS alone can't show.
@@ -139,6 +144,17 @@ func (w *statusWriter) update(f func(*Status)) bool {
 	w.s = s
 	w.lastErr = ""
 	return true
+}
+
+// snapshot is the last status written. Rate is shared, so read only:
+// update always gives it a fresh slice.
+func (w *statusWriter) snapshot() Status {
+	if w == nil {
+		return Status{}
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.s
 }
 
 func ReadStatus(dir string) ([]byte, error) {

@@ -225,105 +225,27 @@ function quotaRow(node, st, lines) {
 	];
 }
 
-// Real-time traffic rate chart. renderStatus runs on every 3s poll and
-// rebuilds the status block, so the history lives here at module level.
-// 60 points at one poll each is about the last 3 minutes; nothing is
-// stored on the router and the chart starts empty on every page load.
-var RATE_POINTS = 60,
-    rateHist = [],      // [{ rx, tx }] in bytes per second, oldest first
-    rateLast = null,    // last counters seen while connected
-    rateSeen = false;   // connected at least once since the page opened
+// Traffic rate chart: kmvpn keeps the last 60 rates, one every 3s
+// (about 3 minutes), in memory and in status.json (tmpfs), so the chart
+// is full as soon as the page opens. A point is [rx, tx] in bytes/s.
+var RATE_POINTS = 60;
 
 function fmtRate(n) {
 	return fmtBytes(n) + '/s';
 }
 
-// One sample per render; the rate uses the real time between samples,
-// as a poll can be late (busy router, background tab). kmvpn syncs the
-// counters to status.json every second, so a 3s poll sees fresh values
-// and steady traffic draws a flat line, not a sawtooth. The sampling
-// below also keys off the status "updated" stamp: if it has not moved,
-// there is no new counter to sample (an older kmvpn only syncs every
-// >5s, and an idle tunnel does not rewrite the file), so the chart
-// waits for the next real sample instead of alternating 0 and 2x.
-function sampleRate(st) {
-	var now = Date.now(), rx = +st.rx_bytes, tx = +st.tx_bytes,
-	    since = (+st.since || 0) + '/' + (+st.reconnects || 0),
-	    updated = +st.updated || 0,
-	    point = { rx: 0, tx: 0 };
-	function baseline() {
-		rateLast = { t: now, rx: rx, tx: tx, since: since,
-		             updated: updated, seenAt: now, point: point };
-	}
-	function push(p, n) {
-		for (var i = 0; i < (n || 1); i++) rateHist.push(p);
-		while (rateHist.length > RATE_POINTS) rateHist.shift();
-	}
-	if (st.state == 'connected' && isFinite(rx) && isFinite(tx)) {
-		rateSeen = true;
-		if (!rateLast || since != rateLast.since) {
-			// first sample, or it reconnected (even if the new
-			// counters already passed the old ones): a fresh
-			// baseline, not a spike
-			baseline();
-			push(point);
-		} else if (updated && updated == rateLast.updated) {
-			// no new counters since the last poll: keep showing
-			// the last rate briefly, then the tunnel really is
-			// idle and the line drops to zero
-			if (now - rateLast.seenAt > 7000) {
-				rateLast.t = now;
-				rateLast.point = point;
-				push(point);
-				return point;
-			}
-			return rateLast.point;
-		} else {
-			var dt = (now - rateLast.t) / 1000;
-			if (dt > 15) {
-				// background tab: the gap is not "the last 3 minutes"
-				// any more, so start the chart over instead of
-				// squeezing a long average into one slot
-				rateHist = [];
-				baseline();
-				push(point);
-			} else if (dt > 0) {
-				// counters only grow within a connection; a smaller
-				// one means they restarted, not a negative rate.
-				// Fill one slot per poll interval the sample spans,
-				// so a 6s-old counter does not compress time.
-				point.rx = rx >= rateLast.rx ? (rx - rateLast.rx) / dt : 0;
-				point.tx = tx >= rateLast.tx ? (tx - rateLast.tx) / dt : 0;
-				baseline();
-				push(point, Math.max(1, Math.min(5, Math.round(dt / 3))));
-			} else {
-				return rateLast.point;
-			}
-		}
-	} else {
-		// disconnected or no counters: the line drops to zero and the
-		// next connection starts from its own counters, no spike.
-		// Before the first connection there is nothing to draw yet,
-		// so do not fill the chart with zeroes while waiting.
-		rateLast = null;
-		if (!rateSeen) return point;
-		push(point);
-	}
-	return point;
-}
-
 function rateChart(st) {
-	var cur = sampleRate(st);
-	if (!rateSeen) return '';
+	// stopped: kmvpn no longer samples, so the history is stale
+	var hist = st.rate || [];
+	if (!hist.length || st.state == 'stopped') return '';
 	var W = 600, H = 120, PAD = 6,
-	    max = 0, i;
-	for (i = 0; i < rateHist.length; i++)
-		max = Math.max(max, rateHist[i].rx, rateHist[i].tx);
+	    cur = hist[hist.length - 1],
+	    max = Math.max.apply(null, [].concat.apply([], hist));
 	var scale = max > 0 ? max : 1;
 	function points(key) {
-		return rateHist.map(function(p, i) {
+		return hist.map(function(p, i) {
 			// right-aligned: the newest point is always at the edge
-			var x = W - (rateHist.length - 1 - i) * (W / (RATE_POINTS - 1)),
+			var x = W - (hist.length - 1 - i) * (W / (RATE_POINTS - 1)),
 			    y = H - PAD - (p[key] / scale) * (H - 2 * PAD);
 			return x.toFixed(1) + ',' + y.toFixed(1);
 		}).join(' ');
@@ -359,8 +281,8 @@ function rateChart(st) {
 	return E('div', { 'style': 'margin-top:.6em' }, [
 		E('div', { 'style': 'display:flex;flex-wrap:wrap;gap:.4em 1.2em;align-items:baseline' }, [
 			E('strong', {}, _('Traffic rate (last 3 minutes)')),
-			legend('#2a7fbe', '↓ ' + _('Download'), cur.rx),
-			legend('#e67e22', '↑ ' + _('Upload'), cur.tx),
+			legend('#2a7fbe', '↓ ' + _('Download'), cur[0]),
+			legend('#e67e22', '↑ ' + _('Upload'), cur[1]),
 			E('span', { 'style': 'margin-left:auto;opacity:.7;white-space:nowrap' },
 				max > 0 ? _('Peak %s').format(fmtRate(max)) : _('Waiting for traffic data…'))
 		]),
@@ -370,7 +292,7 @@ function rateChart(st) {
 			'role': 'img',
 			'aria-label': _('Traffic rate (last 3 minutes)'),
 			'style': 'display:block;width:100%;height:120px;margin-top:.3em'
-		}, grid.concat([ line('rx', '#2a7fbe'), line('tx', '#e67e22') ]))
+		}, grid.concat([ line(0, '#2a7fbe'), line(1, '#e67e22') ]))
 	]);
 }
 
