@@ -640,8 +640,9 @@ rollback() { # why
 	done
 	[ -n "$main" ] || { save_install failed "$why；沒有保存 $prev 的套件，無法裝回"; return; }
 	if command -v apk >/dev/null 2>&1; then
+		# no saved copy (keep could not write it): the one in place may still do
 		mkdir -p "$APK_KEYS" && cp "$PREV/km-openwrt.pem" "$APK_KEYS/km-openwrt-kmvpn.pem" ||
-			{ save_install failed "$why；裝回 $prev 失敗：無法把保存的公鑰放進 $APK_KEYS"; return; }
+			[ -s "$APK_KEYS/km-openwrt-kmvpn.pem" ] || { save_install failed "$why；裝回 $prev 失敗：無法把保存的公鑰放進 $APK_KEYS"; return; }
 	fi
 	echo "裝回 $prev"
 	hold_kill_switch
