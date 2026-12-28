@@ -235,8 +235,9 @@ function fmtRate(n) {
 }
 
 function rateChart(st) {
+	// stopped: kmvpn no longer samples, so the history is stale
 	var hist = st.rate || [];
-	if (!hist.length) return '';
+	if (!hist.length || st.state == 'stopped') return '';
 	var W = 600, H = 120, PAD = 6,
 	    cur = hist[hist.length - 1],
 	    max = Math.max.apply(null, [].concat.apply([], hist));

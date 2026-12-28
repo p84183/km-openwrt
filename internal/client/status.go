@@ -146,6 +146,17 @@ func (w *statusWriter) update(f func(*Status)) bool {
 	return true
 }
 
+// snapshot is the last status written. Rate is shared, so read only:
+// update always gives it a fresh slice.
+func (w *statusWriter) snapshot() Status {
+	if w == nil {
+		return Status{}
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.s
+}
+
 func ReadStatus(dir string) ([]byte, error) {
 	return os.ReadFile(filepath.Join(dir, "status.json"))
 }

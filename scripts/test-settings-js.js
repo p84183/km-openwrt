@@ -35,7 +35,23 @@ for (const u of ['http://example.com', 'https://api.github.com@evil.example/x',
 // --- rateChart: draws kmvpn's history, nothing before any ---
 let now;
 const realNow = Date.now;
-assert.strictEqual(eval('var RATE_POINTS = 60;' + extract('rateChart') + ';rateChart')({}), '');
+{
+	const node = (tag, attrs, kids) => ({ tag, attrs: attrs || {}, kids: [].concat(kids || []),
+		setAttribute(k, v) { this.attrs[k] = v; }, appendChild(c) { this.kids.push(c); } });
+	const E = node, fmtBytes = n => String(n),
+	      document = { createElementNS: (ns, tag) => node(tag) };
+	String.prototype.format = function(a) { return this.replace('%s', a); };
+	const rateChart = eval('var RATE_POINTS = 60;' + extract('fmtRate') + extract('rateChart') + ';rateChart');
+	const all = (n, out = []) => (n && typeof n == 'object' && (out.push(n), n.kids.forEach(k => all(k, out))), out);
+	const rate = Array.from({ length: 60 }, (_, i) => [i * 10, i]);
+	assert.strictEqual(rateChart({}), '');                                     // old kmvpn: no rate
+	assert.strictEqual(rateChart({ state: 'stopped', rate }), '');             // stale history
+	const lines = all(rateChart({ state: 'connected', rate })).filter(n => n.tag == 'polyline');
+	assert.strictEqual(lines.length, 2);
+	lines.forEach(l => assert.strictEqual(l.attrs.points.split(' ').length, 60));
+	const text = JSON.stringify(all(rateChart({ state: 'retrying', rate })).map(n => n.kids));
+	assert(text.includes('590/s') && text.includes('59/s') && text.includes('Peak 590/s'), text);
+}
 
 // --- poll outcomes and the shared poll loop ---
 const upgradeOutcome = eval(extract('upgradeOutcome') + ';upgradeOutcome');

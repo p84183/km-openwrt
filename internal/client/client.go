@@ -1001,28 +1001,29 @@ func (c *Client) statusLoop(ctx context.Context) {
 
 func (c *Client) syncCounters(sample bool) {
 	rx, tx := c.rx.Load(), c.tx.Load()
+	// nothing to draw before the first connection; after it, a drop
+	// shows as zeroes
+	st := c.status.snapshot()
+	rec := sample && (st.State == StateConnected || len(st.Rate) > 0)
 	var p [2]uint64
 	if sample {
 		// the real time between samples: a busy router can miss ticks
 		dt := time.Since(c.rateAt).Seconds()
 		p = [2]uint64{uint64(float64(rx-c.rateRx) / dt), uint64(float64(tx-c.rateTx) / dt)}
 		c.rateAt, c.rateRx, c.rateTx = time.Now(), rx, tx
-		if p == [2]uint64{} {
-			c.rateZeros++
-		} else {
-			c.rateZeros = 0
-		}
 	}
-	if rx == c.lastRx && tx == c.lastTx && (!sample || c.rateZeros > ratePoints) {
+	if rec && p == [2]uint64{} {
+		c.rateZeros++
+	} else if rec {
+		c.rateZeros = 0
+	}
+	if rx == c.lastRx && tx == c.lastTx && (!rec || c.rateZeros > ratePoints) {
 		return
 	}
 	c.lastRx, c.lastTx = rx, tx
 	c.status.update(func(s *Status) {
 		s.RxBytes, s.TxBytes = rx, tx
-		// nothing to draw before the first connection; after it,
-		// a drop shows as zeroes. A fresh slice, as update may
-		// throw this copy away.
-		if sample && (s.State == StateConnected || len(s.Rate) > 0) {
+		if rec { // a fresh slice, as update may throw this copy away
 			s.Rate = append(s.Rate[max(0, len(s.Rate)-ratePoints+1):len(s.Rate):len(s.Rate)], p)
 		}
 	})
