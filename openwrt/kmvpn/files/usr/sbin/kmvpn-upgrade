@@ -571,8 +571,12 @@ prepare_feed_dir() {
 }
 
 # pid of the kmvpn service as procd runs it: a passing "kmvpn quota" is
-# not the service, and pidof would count it
-svc_pid() { ubus call service list '{"name":"kmvpn"}' 2>/dev/null | jsonfilter -e '@.kmvpn.instances.*.pid'; }
+# not the service, and pidof would count it. Without ubus/jsonfilter,
+# pidof: an empty answer would read as "not running" and roll back
+svc_pid() {
+	command -v ubus >/dev/null && command -v jsonfilter >/dev/null || { pidof kmvpn; return; }
+	ubus call service list '{"name":"kmvpn"}' 2>/dev/null | jsonfilter -e '@.kmvpn.instances.*.pid'
+}
 
 # after an install that worked: can the new version run and update again?
 # 0.4.1 installed fine but its kmvpn-upgrade had no exec bit, so it could
