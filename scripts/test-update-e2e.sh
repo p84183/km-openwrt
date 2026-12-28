@@ -150,7 +150,8 @@ fail() { echo "FAIL ($pm): $*"; dump; exit 1; }
 # /proc state). Output stays where the caller put it (/tmp/o), so a
 # timeout dumps it instead of the stage vanishing into a redirect.
 timed() {
-	secs=$1 label=$2; shift 2
+	local secs=$1 label=$2 pid i
+	shift 2
 	step "$label (timeout ${secs}s)"
 	"$@" & pid=$!
 	i=0
@@ -237,8 +238,12 @@ run() { # name image pm
 	# pull on its own line with its progress shown: "docker create" pulls
 	# a missing image silently, which is one place the apk stage could
 	# sit for 23 minutes with no output at all
-	step "$3: docker pull $2 (timeout 300s)"
-	tout 300 docker pull "$2" || { echo "FAIL ($3): docker pull $2"; tout 30 docker ps -a || true; return 1; }
+	# only when missing: a cached image must not gain a registry
+	# dependency (and a registry outage must not fail a local run)
+	if ! tout 30 docker image inspect "$2" >/dev/null 2>&1; then
+		step "$3: docker pull $2 (timeout 300s)"
+		tout 300 docker pull "$2" || { echo "FAIL ($3): docker pull $2"; tout 30 docker ps -a || true; return 1; }
+	fi
 	step "$3: create + start container"
 	tout 60 docker create --name "$1" --privileged --network "$net" --ip 172.30.99.2 "$2" /sbin/init >/dev/null ||
 		{ echo "FAIL ($3): docker create"; diag "$1"; return 1; }
