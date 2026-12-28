@@ -571,8 +571,12 @@ prepare_feed_dir() {
 }
 
 # pid of the kmvpn service as procd runs it: a passing "kmvpn quota" is
-# not the service, and pidof would count it
-svc_pid() { ubus call service list '{"name":"kmvpn"}' 2>/dev/null | jsonfilter -e '@.kmvpn.instances.*.pid'; }
+# not the service, and pidof would count it. Without ubus/jsonfilter,
+# pidof: an empty answer would read as "not running" and roll back
+svc_pid() {
+	command -v ubus >/dev/null && command -v jsonfilter >/dev/null || { pidof kmvpn; return; }
+	ubus call service list '{"name":"kmvpn"}' 2>/dev/null | jsonfilter -e '@.kmvpn.instances.*.pid'
+}
 
 # after an install that worked: can the new version run and update again?
 # 0.4.1 installed fine but its kmvpn-upgrade had no exec bit, so it could
@@ -640,8 +644,9 @@ rollback() { # why
 	done
 	[ -n "$main" ] || { save_install failed "$why；沒有保存 $prev 的套件，無法裝回"; return; }
 	if command -v apk >/dev/null 2>&1; then
+		# no saved copy (keep could not write it): the one in place may still do
 		mkdir -p "$APK_KEYS" && cp "$PREV/km-openwrt.pem" "$APK_KEYS/km-openwrt-kmvpn.pem" ||
-			{ save_install failed "$why；裝回 $prev 失敗：無法把保存的公鑰放進 $APK_KEYS"; return; }
+			[ -s "$APK_KEYS/km-openwrt-kmvpn.pem" ] || { save_install failed "$why；裝回 $prev 失敗：無法把保存的公鑰放進 $APK_KEYS"; return; }
 	fi
 	echo "裝回 $prev"
 	hold_kill_switch
