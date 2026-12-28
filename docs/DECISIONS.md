@@ -261,6 +261,15 @@
 - CI `scripts/test-update-e2e.sh`：把剛建好的 x86_64 套件裝進 24.10（opkg）、25.12（apk）容器（procd 在跑），用頁面同樣的 `ubus call file exec` 跑 `kmvpn-upgrade check`，再從本機 HTTPS feed `kmvpn-upgrade -f`，確認狀態 done、排程還在、腳本仍可執行。feed 用臨時鑰重簽並換掉容器裡的 pin 公鑰，PR 建置不需要 secret。用 0.4.1 的壞法（kmvpn-upgrade 644）跑，測試失敗。沒測：VPN 連線中的更新（要模擬伺服器）、19.07。
 - `kmvpn-upgrade -f` 同版本在 opkg 用 `--force-reinstall`，opkg 會以 `remove` 跑我們的 prerm，把 VPN 關掉（19.07 容器實測）。改成記下原本的 `enabled`，裝完被關掉就開回來並重啟。
 
+### D6p. 更新後不能用就裝回舊版（2026-12-28，使用者同意）
+
+- 取代 D6o 的「不自動退回舊版」：新版一啟動就壞時，kill switch 會讓整個區網斷網，所以 D6o 的檢查不過就裝回更新前的版本。kmvpn 每 5 秒重啟一次（pid 6 秒內變了）也算不能用。
+- 舊版套件存在路由器上（`/usr/lib/kmvpn-prev/`，約 3 MB），不從網路下載：feed 只留最新版，而且出事時可能連不上網。每次頁面更新／自動更新成功、電腦端安裝器裝完後，把剛驗證過的套件和驗證它的 apk 公鑰存起來，只存版本跟已安裝一致的。overlay 剩不到 1 MB 就不存，記在 log。移除套件時刪掉。
+- 安裝失敗但版本沒變（套件管理器中途停下）維持原本的處理：重新啟動服務，不裝回。版本變了才裝回；存的 kmvpn 版本跟更新前不同就不裝，記成失敗。
+- 裝回用 `opkg install --force-downgrade`／`apk add` 存的檔案，設定（conffile）不動，kill switch 照 D6 hold。頁面紅字「…；已裝回 X」或「…；裝回 X 失敗」。
+- 要先有存檔：含這段的版本成功更新過一次，或用電腦端安裝器裝過。從還沒有這段的版本（目前最新 0.4.2 以前）更新上來那次不會存（跑的是舊腳本），SSH 手動裝的也沒有。`kmvpn-upgrade -f` 同版本在 opkg 會跑 prerm `remove`，存檔被刪，之後成功才重存。
+- CI `test-update-e2e.sh` 加一步：更新到壞掉的 99.0.0（只有會回報版號的 kmvpn、沒有 kmvpn-upgrade），24.10／25.12 都要裝回原版、排程還在。
+
 ### D7. IPv6：兩種模式都擋（2026-12-15，智能模式 2026-12-23）
 
 - App 對 IPv6（2026-12-23 讀原始碼，未用手機實測）：Android 只設 IPv4、沒呼叫 `allowFamily`，依官方文件系統會擋掉 IPv6，智能、全域都擋；iOS 只設 `ipv4Settings`、沒開 `includeAllNetworks`，推論 IPv6 走原本網路、不擋。路由器比照 Android，兩種模式都擋。

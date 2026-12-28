@@ -6,9 +6,11 @@
 #   kmvpn-upgrade start    在背景安裝新版（LuCI 的「更新」按鈕用）
 #   kmvpn-upgrade auto     自動更新：有開啟才執行（cron 依設定的時間呼叫）
 #   kmvpn-upgrade cron     依設定加入或移除自動更新的 cron 排程
+#   kmvpn-upgrade keep 檔案…  保存已安裝版本的套件，供更新失敗時裝回（安裝器用）
 # 設定在 /etc/config/kmvpn_feed，或 LuCI：服務 → KM VPN → 更新。channel 是 stable（預設，
 # tag 版）或 test（main 版，feed 的 test/ 子目錄）；自動更新跟著所選 channel。
-# 安裝新版時 VPN 會重新啟動（中斷幾秒）。安裝失敗時會把 VPN 重新啟用並啟動。
+# 安裝新版時 VPN 會重新啟動（中斷幾秒）。安裝失敗時會把 VPN 重新啟用並啟動；
+# 新版裝上了卻不能用時，裝回上次更新保存的舊版（/usr/lib/kmvpn-prev）。
 # 結果記在 /var/run/kmvpn/upgrade-check.json（上次檢查）與 upgrade.json（上次安裝），LuCI 顯示用。
 
 DIR=/tmp/kmvpn-feed
@@ -27,6 +29,7 @@ GRACE=60   # seconds a just-started background install may take to lock
 APK_PIN=${KMVPN_APK_PIN:-/usr/share/kmvpn/km-openwrt-pin.pem}
 APK_KEYS=${KMVPN_APK_KEYS_DIR:-/etc/apk/keys}
 USIGN_PIN=${KMVPN_USIGN_PIN:-/usr/share/kmvpn/km-openwrt-pin.usign.pub}
+PREV=/usr/lib/kmvpn-prev   # packages of the running version, for rollback (D6p)
 
 die() { echo "kmvpn-upgrade: $*" >&2; exit 1; }
 now() { date +%s; }
@@ -571,12 +574,15 @@ prepare_feed_dir() {
 # 0.4.1 installed fine but its kmvpn-upgrade had no exec bit, so it could
 # never update itself (DECISIONS D6o). Prints what is wrong.
 installed_ok() {
-	local i=0
+	local i=0 pid
 	[ -x /usr/sbin/kmvpn-upgrade ] || { echo "kmvpn-upgrade 不能執行，之後無法更新"; return 1; }
 	# a VPN the user turned off is not running, and that is fine
 	if [ "$(uci -q get kmvpn.main.enabled)" = 1 ]; then
 		while ! pidof kmvpn >/dev/null && [ $i -lt 15 ]; do sleep 1; i=$((i + 1)); done
-		pidof kmvpn >/dev/null || { echo "VPN 沒有在執行"; return 1; }
+		pid=$(pidof kmvpn) || { echo "VPN 沒有在執行"; return 1; }
+		# one that crashes on start is respawned every 5 s with a new pid
+		sleep 6
+		[ "$(pidof kmvpn)" = "$pid" ] || { echo "VPN 一直重新啟動"; return 1; }
 	fi
 	feed_config   # what postinst restored
 	if [ "$auto" = 1 ] && ! grep -qF "$MARK" "$CRONTAB" 2>/dev/null; then
@@ -585,9 +591,71 @@ installed_ok() {
 	fi
 }
 
+# version inside a package file, in the build.sh spelling
+file_ver() { local id; id=$(pkg_id "$1") && norm_ver "${id#* }"; }
+
+# keep the verified package files of what is installed now, for the next
+# update to roll back to (D6p); a file of another version is skipped
+keep_pkgs() {
+	local f k v
+	mkdir -p -m 700 "$PREV" || return 1
+	for f in "$@"; do
+		case "${f##*/}" in
+		# the apk key that verified them: a broken update may take the
+		# package's copy in /etc/apk/keys with it
+		km-openwrt.pem) cp "$f" "$PREV/"; continue ;;
+		luci-app-kmvpn[-_]*) k=luci-app-kmvpn v=$(ui_version) ;;
+		kmvpn[-_]*) k=kmvpn v=$(/usr/bin/kmvpn version) ;;
+		*) continue ;;
+		esac
+		[ -f "$f" ] && same_ver "$(file_ver "$f")" "$v" || continue
+		rm -f "$PREV/$k"[-_]*
+		# leave 1 MB free on the overlay
+		if [ $(($(df -k "$PREV" | awk 'END { print $4 }') - $(du -k "$f" | cut -f1))) -lt 1024 ]; then
+			echo "空間不足，沒有保存 ${f##*/}，下次更新失敗時無法裝回"
+			continue
+		fi
+		cp "$f" "$PREV/" || rm -f "$PREV/${f##*/}"
+	done
+	return 0
+}
+
+# the new version is installed but broken: put back the kept packages of
+# the version that ran before ($prev), settings untouched (D6p)
+rollback() { # why
+	local why=$1 f bad main=
+	shift
+	for f in "$PREV"/*; do
+		case "${f##*/}" in
+		luci-app-kmvpn[-_]*) [ -n "$prev_ui" ] || continue ;;
+		kmvpn[-_]*) same_ver "$(file_ver "$f")" "$prev" && main=1 || continue ;;
+		*) continue ;;
+		esac
+		set -- "$@" "$f"
+	done
+	[ -n "$main" ] || { save_install failed "$why；沒有保存 $prev 的套件，無法裝回"; return; }
+	echo "裝回 $prev"
+	hold_kill_switch
+	: > "$LOG.ran"
+	if command -v apk >/dev/null 2>&1; then
+		cp "$PREV/km-openwrt.pem" "$APK_KEYS/km-openwrt-kmvpn.pem"
+		apk add "$@"
+	else
+		opkg install --force-downgrade "$@"
+	fi 9>&- 2>&1 | tee -a "$LOG"
+	recover_service
+	release_kill_switch
+	current=$(/usr/bin/kmvpn version 2>/dev/null)
+	if same_ver "$current" "$prev" && bad=$(installed_ok); then
+		save_install failed "$why；已裝回 $current"
+	else
+		save_install failed "$why；裝回 $prev 失敗（目前版本 ${current:-不明}）${bad:+：$bad}"
+	fi
+}
+
 # installs what the feed has (lock held); output goes to stdout and $LOG
 do_install() {
-	local arch rc bad
+	local arch rc bad why prev=$current prev_ui=$ui_current
 	arch=$(cat /usr/share/kmvpn/pkgarch 2>/dev/null) || {
 		save_install failed "找不到 /usr/share/kmvpn/pkgarch，請先手動安裝一次新版套件"
 		echo "$I_message" >&2
@@ -618,13 +686,16 @@ do_install() {
 		release_kill_switch
 		if bad=$(installed_ok); then
 			save_install done "已更新到 $current"
+			keep_pkgs "$DIR"/*/* "$DIR"/apk/keys/*
 		else
-			save_install failed "已更新到 $current，但$bad"
+			rollback "已更新到 $current，但$bad"
 		fi
 	else
 		recover_service
 		release_kill_switch
-		save_install failed "安裝失敗（目前版本 ${current:-不明}）：$(grep -v '^$' "$LOG" | tail -n 1)"
+		why="安裝失敗（目前版本 ${current:-不明}）：$(grep -v '^$' "$LOG" | tail -n 1)"
+		# the old version is still there when the package manager stopped early
+		if [ "$current" = "$prev" ]; then save_install failed "$why"; else rollback "$why"; fi
 	fi
 	echo "$I_message"
 	[ "$I_state" = done ]
@@ -753,8 +824,13 @@ main() {
 	cron)
 		sync_cron
 		;;
+	keep)
+		# the PC installer, after installing verified packages
+		shift
+		keep_pkgs "$@"
+		;;
 	*)
-		sed -n '2,11s/^# \{0,1\}//p' "$0"
+		sed -n '2,13s/^# \{0,1\}//p' "$0"
 		exit 2
 		;;
 	esac

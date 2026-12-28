@@ -27,6 +27,8 @@ remove | [0-9]*)
 		uci -q commit kmvpn
 	fi
 	chmod 600 "${KMVPN_CONFIG:-/etc/config/kmvpn}" 2>/dev/null
+	# packages kept for an update rollback (kmvpn-upgrade, D6p)
+	rm -rf /usr/lib/kmvpn-prev
 	;;
 esac
 initd=${KMVPN_INIT_DIR:-/etc/init.d}

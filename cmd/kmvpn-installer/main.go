@@ -579,6 +579,8 @@ else
   fi
 fi
 [ $rc != 0 ] && restore_services "$3" "$4" "$5" "$6"
+# keep the verified packages for an update rollback (DECISIONS D6p)
+[ $rc = 0 ] && /usr/sbin/kmvpn-upgrade keep "$PWD"/*.apk "$PWD"/*.ipk "$PWD"/keys/km-openwrt.pem >/dev/null 2>&1
 if [ -n "$hold" ]; then
   n=0
   while [ -e /var/run/kmvpn/shutdown ] && [ $n -lt 60 ]; do sleep 2; n=$((n+2)); done
