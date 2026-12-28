@@ -570,6 +570,10 @@ prepare_feed_dir() {
 	chmod 700 "$DIR" || { echo "無法設定 $DIR 權限" >&2; return 1; }
 }
 
+# pid of the kmvpn service as procd runs it: a passing "kmvpn quota" is
+# not the service, and pidof would count it
+svc_pid() { ubus call service list '{"name":"kmvpn"}' 2>/dev/null | jsonfilter -e '@.kmvpn.instances.*.pid'; }
+
 # after an install that worked: can the new version run and update again?
 # 0.4.1 installed fine but its kmvpn-upgrade had no exec bit, so it could
 # never update itself (DECISIONS D6o). Prints what is wrong.
@@ -578,11 +582,12 @@ installed_ok() {
 	[ -x /usr/sbin/kmvpn-upgrade ] || { echo "kmvpn-upgrade 不能執行，之後無法更新"; return 1; }
 	# a VPN the user turned off is not running, and that is fine
 	if [ "$(uci -q get kmvpn.main.enabled)" = 1 ]; then
-		while ! pidof kmvpn >/dev/null && [ $i -lt 15 ]; do sleep 1; i=$((i + 1)); done
-		pid=$(pidof kmvpn) || { echo "VPN 沒有在執行"; return 1; }
+		while [ -z "$(svc_pid)" ] && [ $i -lt 15 ]; do sleep 1; i=$((i + 1)); done
+		pid=$(svc_pid)
+		[ -n "$pid" ] || { echo "VPN 沒有在執行"; return 1; }
 		# one that crashes on start is respawned every 5 s with a new pid
 		sleep 6
-		[ "$(pidof kmvpn)" = "$pid" ] || { echo "VPN 一直重新啟動"; return 1; }
+		[ "$(svc_pid)" = "$pid" ] || { echo "VPN 一直重新啟動"; return 1; }
 	fi
 	feed_config   # what postinst restored
 	if [ "$auto" = 1 ] && ! grep -qF "$MARK" "$CRONTAB" 2>/dev/null; then
