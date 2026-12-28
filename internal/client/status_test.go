@@ -34,7 +34,7 @@ func TestSyncCountersWritesOnlyOnChange(t *testing.T) {
 	c := &Client{status: newStatusWriter(dir)}
 	c.rx.Add(1000)
 	c.tx.Add(2000)
-	c.syncCounters()
+	c.syncCounters(false)
 	b, err := ReadStatus(dir)
 	if err != nil {
 		t.Fatal(err)
@@ -52,7 +52,7 @@ func TestSyncCountersWritesOnlyOnChange(t *testing.T) {
 	if err := os.Chtimes(path, old, old); err != nil {
 		t.Fatal(err)
 	}
-	c.syncCounters()
+	c.syncCounters(false)
 	fi, err := os.Stat(path)
 	if err != nil {
 		t.Fatal(err)
@@ -61,7 +61,7 @@ func TestSyncCountersWritesOnlyOnChange(t *testing.T) {
 		t.Errorf("status.json rewritten with unchanged counters")
 	}
 	c.rx.Add(1)
-	c.syncCounters()
+	c.syncCounters(false)
 	fi, err = os.Stat(path)
 	if err != nil {
 		t.Fatal(err)
@@ -156,5 +156,47 @@ func TestGuardErrorWriteFailureDoesNotPollute(t *testing.T) {
 	unrelated()
 	if st := statusOf(t, dir); st.GuardError != "ensure failed for test" {
 		t.Fatalf("red text cleared by an unrelated update after a failed clear: %+v", st)
+	}
+}
+
+// The chart history: one point per sample from the first connection on,
+// capped at ratePoints, and an idle tunnel stops rewriting the file once
+// the history is all zeroes.
+func TestRateHistory(t *testing.T) {
+	dir := t.TempDir()
+	c := &Client{status: newStatusWriter(dir)}
+	read := func() Status {
+		var s Status
+		b, _ := ReadStatus(dir)
+		_ = json.Unmarshal(b, &s)
+		return s
+	}
+	c.syncCounters(true)
+	if r := read().Rate; len(r) != 0 {
+		t.Fatalf("rate before the first connection = %v", r)
+	}
+	c.status.update(func(s *Status) { s.State = StateConnected })
+	c.rateAt = time.Now().Add(-2 * time.Second)
+	c.rx.Add(4000)
+	c.tx.Add(2000)
+	c.syncCounters(true)
+	r := read().Rate
+	if len(r) != 1 || r[0][0] < 1900 || r[0][0] > 2000 || r[0][1] < 950 || r[0][1] > 1000 {
+		t.Fatalf("rate = %v, want about [[2000 1000]]", r)
+	}
+	c.status.update(func(s *Status) { s.State = StateRetrying })
+	for i := 0; i < ratePoints; i++ {
+		c.syncCounters(true)
+	}
+	if r := read().Rate; len(r) != ratePoints || r[ratePoints-1] != [2]uint64{} {
+		t.Fatalf("rate after a drop = %d points, last %v", len(r), r[len(r)-1])
+	}
+	path := filepath.Join(dir, "status.json")
+	old := time.Now().Add(-time.Hour)
+	_ = os.Chtimes(path, old, old)
+	c.syncCounters(true)
+	c.syncCounters(true)
+	if fi, _ := os.Stat(path); !fi.ModTime().Equal(old) {
+		t.Errorf("status.json rewritten with an all-zero history")
 	}
 }

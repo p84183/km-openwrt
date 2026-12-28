@@ -1,5 +1,5 @@
 // Regression tests for the pure helpers in the LuCI settings page
-// (URL/token decisions, rate sampling, install polling, exec and
+// (URL/token decisions, rate chart, install polling, exec and
 // table helpers). The functions are lifted out of settings.js so no
 // LuCI environment is needed; runSetup must keep using
 // httpsUrlValidate rather than
@@ -32,61 +32,10 @@ for (const u of ['http://example.com', 'https://api.github.com@evil.example/x',
 	assert.notStrictEqual(httpsUrlValidate(null, u), true, u);
 
 
-// --- sampleRate: rate from counter deltas, keyed off "updated" ---
-let RATE_POINTS = 60, rateHist = [], rateLast = null, rateSeen = false;
-const sampleRate = eval(extract('sampleRate') + ';sampleRate');
-let now = 1000000;
+// --- rateChart: draws kmvpn's history, nothing before any ---
+let now;
 const realNow = Date.now;
-Date.now = () => now;
-const conn = (rx, tx, extra) => Object.assign({ state: 'connected',
-	rx_bytes: rx, tx_bytes: tx, since: 1, reconnects: 0,
-	updated: now / 1000 }, extra);
-// before the first connection there is nothing to draw
-assert.deepStrictEqual(sampleRate({ state: 'stopped' }), { rx: 0, tx: 0 });
-assert.strictEqual(rateHist.length, 0);
-// first connected sample is only a baseline
-assert.deepStrictEqual(sampleRate(conn(3000, 600)), { rx: 0, tx: 0 });
-now += 3000;
-assert.deepStrictEqual(sampleRate(conn(9000, 1500)), { rx: 2000, tx: 300 });
-assert.strictEqual(rateHist.length, 2);
-// same "updated" stamp: no new counters, keep the last rate, no point
-now += 3000;
-assert.deepStrictEqual(sampleRate(conn(9000, 1500,
-	{ updated: (now - 3000) / 1000 })), { rx: 2000, tx: 300 });
-assert.strictEqual(rateHist.length, 2);
-// still no new counters after 7s: the tunnel is idle, drop to zero
-now += 5000;
-assert.deepStrictEqual(sampleRate(conn(9000, 1500,
-	{ updated: (now - 8000) / 1000 })), { rx: 0, tx: 0 });
-// new counters again, measured from the idle point
-now += 3000;
-assert.deepStrictEqual(sampleRate(conn(15000, 2400)), { rx: 2000, tx: 300 });
-// counters restarted smaller: zero, not a negative rate
-now += 3000;
-assert.deepStrictEqual(sampleRate(conn(100, 100)), { rx: 0, tx: 0 });
-// reconnected (new "since"): fresh baseline, no spike
-now += 3000;
-assert.deepStrictEqual(sampleRate(conn(999999, 999999, { since: 2 })),
-	{ rx: 0, tx: 0 });
-// a gap over 15s (background tab) starts the chart over
-now += 60000;
-assert.deepStrictEqual(sampleRate(conn(1009999, 1009999, { since: 2 })),
-	{ rx: 0, tx: 0 });
-assert.strictEqual(rateHist.length, 1);
-// disconnected: zero point, and the history is capped
-assert.deepStrictEqual(sampleRate({ state: 'stopped' }), { rx: 0, tx: 0 });
-for (let i = 0; i < 70; i++)
-	sampleRate({ state: 'stopped' });
-assert.strictEqual(rateHist.length, RATE_POINTS);
-// no counters at all counts as disconnected
-assert.deepStrictEqual(sampleRate(conn('x', 'y')), { rx: 0, tx: 0 });
-// a sample spanning two poll intervals fills two slots
-rateHist = []; rateLast = null; rateSeen = false;
-sampleRate(conn(0, 0));
-now += 6000;
-assert.deepStrictEqual(sampleRate(conn(12000, 6000)), { rx: 2000, tx: 1000 });
-assert.strictEqual(rateHist.length, 3);
-Date.now = realNow;
+assert.strictEqual(eval('var RATE_POINTS = 60;' + extract('rateChart') + ';rateChart')({}), '');
 
 // --- poll outcomes and the shared poll loop ---
 const upgradeOutcome = eval(extract('upgradeOutcome') + ';upgradeOutcome');
