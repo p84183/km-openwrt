@@ -542,11 +542,23 @@ drop_hold() {
 # it was set): wait for the new kmvpn to take over (it removes the marker);
 # if none does in time, end the hold
 release_kill_switch() {
-	local n=0
+	local n=0 gone=0 first= now
 	[ -e "$SHUTDOWN_MARK" ] || return 0
 	while [ -e "$SHUTDOWN_MARK" ] && [ $n -lt "$HANDOFF_WAIT" ]; do
 		sleep 2
 		n=$((n + 2))
+		# a new kmvpn that has not run for 16 s, or that restarted, will
+		# never take over: do not keep the LAN blocked for the whole wait.
+		# A slow one keeps its pid and gets all of it (D6p)
+		now=" $(svc_pid | tr '\n' ' ')"
+		if [ "$now" = " " ]; then
+			gone=$((gone + 2))
+			[ $gone -lt 16 ] || break
+			continue
+		fi
+		gone=0
+		[ -n "$first" ] || first=$(echo $now | cut -d' ' -f1)
+		case "$now" in *" $first "*) ;; *) break ;; esac
 	done
 	drop_hold
 }
@@ -628,7 +640,7 @@ keep_pkgs() {
 			echo "空間不足，沒有保存 ${f##*/}，下次更新失敗時無法裝回"
 			continue
 		fi
-		cp "$f" "$PREV/" || rm -f "$PREV/${f##*/}"
+		cp "$f" "$PREV/" && chmod 600 "$PREV/${f##*/}" || rm -f "$PREV/${f##*/}"
 	done
 	return 0
 }
