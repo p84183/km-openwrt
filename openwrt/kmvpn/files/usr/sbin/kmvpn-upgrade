@@ -632,18 +632,21 @@ rollback() { # why
 	shift
 	for f in "$PREV"/*; do
 		case "${f##*/}" in
-		luci-app-kmvpn[-_]*) [ -n "$prev_ui" ] || continue ;;
+		luci-app-kmvpn[-_]*) same_ver "$(file_ver "$f")" "$prev_ui" || continue ;;
 		kmvpn[-_]*) same_ver "$(file_ver "$f")" "$prev" && main=1 || continue ;;
 		*) continue ;;
 		esac
 		set -- "$@" "$f"
 	done
 	[ -n "$main" ] || { save_install failed "$why；沒有保存 $prev 的套件，無法裝回"; return; }
+	if command -v apk >/dev/null 2>&1; then
+		mkdir -p "$APK_KEYS" && cp "$PREV/km-openwrt.pem" "$APK_KEYS/km-openwrt-kmvpn.pem" ||
+			{ save_install failed "$why；裝回 $prev 失敗：無法把保存的公鑰放進 $APK_KEYS"; return; }
+	fi
 	echo "裝回 $prev"
 	hold_kill_switch
 	: > "$LOG.ran"
 	if command -v apk >/dev/null 2>&1; then
-		cp "$PREV/km-openwrt.pem" "$APK_KEYS/km-openwrt-kmvpn.pem"
 		apk add "$@"
 	else
 		opkg install --force-downgrade "$@"
