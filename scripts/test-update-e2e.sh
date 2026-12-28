@@ -5,7 +5,8 @@
 # keeping the auto-update cron entry. 0.4.1 installed fine but could never
 # update again (DECISIONS D6n, D6o); only this kind of test sees that.
 # Then an update to a broken version (no kmvpn-upgrade, kmvpn that only
-# says its version) must put the kept old version back (D6p).
+# says its version) must put the kept old version back (D6p), with the
+# VPN and its kill switch on, without waiting out the whole handoff.
 #   scripts/test-update-e2e.sh        (after build.sh x86_64 + mkfeed.sh;
 #                                      APK=<apk-tools v3> also tests 25.12)
 # Unsigned PR builds are fine: the feed copy is re-signed with throwaway
@@ -145,12 +146,26 @@ ls /usr/lib/kmvpn-prev/kmvpn[-_]* >/dev/null || fail "no kept package after an u
 v=$(kmvpn version)
 pin   # the update put the package's own key back
 uci set kmvpn_feed.feed.url=https://172.30.99.1:18090/b && uci commit kmvpn_feed
+running() { for p in $(pidof kmvpn); do tr '\0' ' ' 2>/dev/null </proc/$p/cmdline | grep -q ' run ' && return 0; done; return 1; }
+# no server: kmvpn keeps retrying, which is enough to hold the kill switch
+uci set kmvpn.main.enabled=1 && uci set kmvpn.main.account=12345 && uci set kmvpn.main.password=x &&
+	uci commit kmvpn && /etc/init.d/kmvpn restart
+i=0; until running || [ $i -ge 15 ]; do i=$((i + 1)); sleep 1; done
+running || fail "kmvpn not running before the broken update"
+t0=$(date +%s)
 /usr/sbin/kmvpn-upgrade >/tmp/o 2>&1 && { cat /tmp/o; fail "update to the broken version succeeded"; }
+t=$(($(date +%s) - t0))
 grep -q "已裝回 $v" /var/run/kmvpn/upgrade.json || { cat /tmp/o; fail "no rollback: $(cat /var/run/kmvpn/upgrade.json)"; }
 [ "$(kmvpn version)" = "$v" ] || fail "version after rollback: $(kmvpn version)"
 [ -x /usr/sbin/kmvpn-upgrade ] || fail "kmvpn-upgrade not executable after rollback"
 cron_ok || fail "auto-update cron entry gone after rollback"
-echo "ok   $pm: broken update rolled back to $v"
+[ "$(uci -q get kmvpn.main.enabled)" = 1 ] || fail "VPN turned off by the rollback"
+i=0; until running || [ $i -ge 15 ]; do i=$((i + 1)); sleep 1; done
+running || fail "VPN not running after rollback"
+ls -l /usr/lib/kmvpn-prev/kmvpn[-_]* | grep -q "^-rw------- " || fail "kept package not 600"
+# the handoff wait is 120 s; a new kmvpn that never runs must not use it up
+[ $t -lt 100 ] || fail "rollback took $t s"
+echo "ok   $pm: broken update rolled back to $v in $t s, VPN back on"
 IN
 
 run() { # name image pm
