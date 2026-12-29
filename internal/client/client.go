@@ -26,7 +26,8 @@ import (
 
 const (
 	idleProbeAfter  = 10 * time.Second // no packet from server -> send TEST_SPEED
-	probeTimeout    = 3 * time.Second  // no answer to TEST_SPEED -> reconnect
+	probeTimeout    = 2 * time.Second  // wait per TEST_SPEED (iOS)
+	maxProbes       = 2                // unanswered TEST_SPEEDs -> reconnect (iOS)
 	tcpLoginTimeout = 2 * time.Second
 	dialTimeout     = 5 * time.Second
 	fatalRetryAfter = 10 * time.Minute
@@ -1051,7 +1052,7 @@ func (c *Client) forward(ctx context.Context, conn tunnel.Conn, tun *netcfg.Tun)
 			c.tx.Add(uint64(n))
 		}
 	}()
-	probing := false
+	probes := 0
 	for {
 		select {
 		case err := <-upErr:
@@ -1059,7 +1060,7 @@ func (c *Client) forward(ctx context.Context, conn tunnel.Conn, tun *netcfg.Tun)
 		default:
 		}
 		wait := idleProbeAfter
-		if probing {
+		if probes > 0 {
 			wait = probeTimeout
 		}
 		pkt, msg, err := conn.Receive(time.Now().Add(wait))
@@ -1069,10 +1070,10 @@ func (c *Client) forward(ctx context.Context, conn tunnel.Conn, tun *netcfg.Tun)
 			}
 			var ne net.Error
 			if errors.As(err, &ne) && ne.Timeout() {
-				if probing {
+				if probes == maxProbes {
 					return false, errors.New("伺服器無回應（測速逾時）")
 				}
-				probing = true
+				probes++
 				c.speedSeq++
 				if err := conn.SendCommand(proto.CmdTestSpeed, proto.SpeedTestPayload(c.speedSeq)); err != nil {
 					return false, err
@@ -1081,7 +1082,7 @@ func (c *Client) forward(ctx context.Context, conn tunnel.Conn, tun *netcfg.Tun)
 			}
 			return false, err
 		}
-		probing = false
+		probes = 0
 		if msg == nil {
 			if _, err := tun.Write(pkt); err != nil {
 				return false, fmt.Errorf("server→tun: %w", err)
