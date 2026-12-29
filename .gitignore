@@ -8,3 +8,4 @@ dist/
 !key/km-openwrt.key
 kmvpn-installer.json
 feed-token
+mockserver.crt

@@ -4,7 +4,9 @@
 //
 //	go run ./tools/mockserver
 //
-// API on :18080, VPN on udp :18443 and tcp :18444. The servers it hands out
+// API on https :18081 (kmvpn only takes https; self-signed certificate
+// mockserver.crt + .key, made on first start, see docs/TESTING.md) and http :18080,
+// VPN on udp :18443 and tcp :18444. The servers it hands out
 // point at 10.0.2.2, the host as seen from a QEMU user-network VM (-ip to
 // change it).
 //
@@ -18,13 +20,22 @@
 package main
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/binary"
+	"encoding/pem"
 	"flag"
 	"fmt"
 	"io"
 	"log"
+	"math/big"
 	"net"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -159,6 +170,11 @@ func main() {
 		}
 	})
 	go func() { log.Fatal(http.ListenAndServe(":18080", nil)) }()
+	go func() {
+		cert := tlsCert(*serverIP)
+		srv := &http.Server{Addr: ":18081", TLSConfig: &tls.Config{Certificates: []tls.Certificate{cert}}}
+		log.Fatal(srv.ListenAndServeTLS("", ""))
+	}()
 	for i := 1; i < *nServers; i++ {
 		go serve(i)
 	}
@@ -269,4 +285,47 @@ func cstr(b []byte) string {
 		}
 	}
 	return string(b)
+}
+
+// tlsCert loads the self-signed certificate mockserver.crt/.key, or makes
+// a new one for ip and 127.0.0.1 when there is none or it does not cover
+// ip. It stays the same across restarts, so the VM only has to trust it once.
+func tlsCert(ip string) tls.Certificate {
+	if c, err := tls.LoadX509KeyPair("mockserver.crt", "mockserver.key"); err == nil && c.Leaf.VerifyHostname(ip) == nil {
+		return c
+	}
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		log.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(time.Now().UnixNano()),
+		Subject:               pkix.Name{CommonName: "kmvpn mockserver"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().AddDate(10, 0, 0),
+		IPAddresses:           []net.IP{net.ParseIP(ip), net.IPv4(127, 0, 0, 1)},
+		BasicConstraintsValid: true,
+		IsCA:                  true, // trusted as its own root in the VM's CA bundle
+		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		log.Fatal(err)
+	}
+	kb, err := x509.MarshalECPrivateKey(key)
+	if err != nil {
+		log.Fatal(err)
+	}
+	cb := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	kp := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: kb})
+	if os.WriteFile("mockserver.crt", cb, 0o644) != nil || os.WriteFile("mockserver.key", kp, 0o600) != nil {
+		log.Fatal("cannot write mockserver.crt/.key")
+	}
+	log.Printf("new certificate mockserver.crt: the VM must trust it again (docs/TESTING.md)")
+	c, err := tls.X509KeyPair(cb, kp)
+	if err != nil {
+		log.Fatal(err)
+	}
+	return c
 }
