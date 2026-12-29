@@ -71,13 +71,46 @@ mkdir -p "$b/ipk/x86_64" "$b/apk/x86_64" "$tmp/broken/usr/bin"
 echo 99.0.0 > "$b/VERSION"
 printf '#!/bin/sh\n[ "$1" = version ] && echo 99.0.0\n' > "$tmp/broken/usr/bin/kmvpn"
 chmod 755 "$tmp/broken/usr/bin/kmvpn"
+# a real release's post-upgrade restarts kmvpn; the broken one cannot start
+# it again (opkg: the old prerm stops it)
+printf '#!/bin/sh\nkillall kmvpn 2>/dev/null\nexit 0\n' > "$tmp/stop.sh"
 go run ./tools/mkipk -name kmvpn -version 99.0.0 -arch x86_64 -out "$b/ipk/x86_64/kmvpn_99.0.0_x86_64.ipk" \
 	"$tmp/broken/usr/bin/kmvpn:/usr/bin/kmvpn" >/dev/null
 sign "$b/ipk/x86_64" ipk
 if [ -n "${APK:-}" ]; then
 	"$APK" mkpkg --info name:kmvpn --info version:99.0.0-r0 --info arch:noarch \
-		--files "$tmp/broken" --output "$b/apk/x86_64/kmvpn-99.0.0-r0.apk"
+		--script "post-upgrade:$tmp/stop.sh" --files "$tmp/broken" --output "$b/apk/x86_64/kmvpn-99.0.0-r0.apk"
 	sign "$b/apk/x86_64" apk
+fi
+# repo r, like the official one on a day it has news: luci-base 99, listed
+# but not downloadable, and kmvpn-newdep 1; feed d, version 99.0.2 (also
+# broken), needs kmvpn-newdep. The update must not take luci-base along,
+# and must still install a dependency it really needs.
+r=$tmp/www/r d=$tmp/www/d
+mkdir -p "$r/ipk" "$r/apk" "$d/ipk/x86_64" "$d/apk/x86_64" "$tmp/nd/usr/share" "$tmp/empty" "$tmp/rkeys"
+echo 99.0.2 > "$d/VERSION"
+echo nd > "$tmp/nd/usr/share/kmvpn-newdep"
+sed -i 's/99.0.0/99.0.2/' "$tmp/broken/usr/bin/kmvpn"
+go run ./tools/mkipk -name kmvpn-newdep -version 1 -arch x86_64 -out "$r/ipk/kmvpn-newdep_1_x86_64.ipk" \
+	"$tmp/nd/usr/share/kmvpn-newdep:/usr/share/kmvpn-newdep" >/dev/null
+go run ./tools/mkipk -name luci-base -version 99 -out "$r/ipk/luci-base_99_all.ipk" \
+	"$tmp/nd/usr/share/kmvpn-newdep:/usr/share/luci-base-99" >/dev/null
+dist/opkgfeed index "$r/ipk" && rm "$r/ipk/luci-base_99_all.ipk"
+go run ./tools/mkipk -name kmvpn -version 99.0.2 -arch x86_64 -depends kmvpn-newdep \
+	-out "$d/ipk/x86_64/kmvpn_99.0.2_x86_64.ipk" "$tmp/broken/usr/bin/kmvpn:/usr/bin/kmvpn" >/dev/null
+sign "$d/ipk/x86_64" ipk
+if [ -n "${APK:-}" ]; then
+	"$APK" mkpkg --info name:kmvpn-newdep --info version:1-r0 --info arch:noarch \
+		--files "$tmp/nd" --output "$r/apk/kmvpn-newdep-1-r0.apk"
+	"$APK" mkpkg --info name:luci-base --info version:99-r0 --info arch:noarch \
+		--files "$tmp/empty" --output "$r/apk/luci-base-99-r0.apk"
+	sign "$r/apk" apk && rm "$r/apk/files.txt"
+	cp "$tmp/apk.pem" "$tmp/rkeys/"
+	"$APK" mkndx --keys-dir "$tmp/rkeys" --sign-key "$tmp/apk.key" --output "$r/apk/packages.adb" "$r"/apk/*.apk
+	rm "$r/apk/luci-base-99-r0.apk"
+	"$APK" mkpkg --info name:kmvpn --info version:99.0.2-r0 --info arch:noarch --info depends:kmvpn-newdep \
+		--script "post-upgrade:$tmp/stop.sh" --files "$tmp/broken" --output "$d/apk/x86_64/kmvpn-99.0.2-r0.apk"
+	sign "$d/apk/x86_64" apk
 fi
 
 step "docker network + local HTTPS feed server"
@@ -226,6 +259,32 @@ ls -l /usr/lib/kmvpn-prev/kmvpn[-_]* | grep -q "^-rw------- " || fail "kept pack
 # the handoff wait is 120 s; a new kmvpn that never runs must not use it up
 [ $t -lt 100 ] || fail "rollback took $t s"
 echo "ok   $pm: broken update rolled back to $v in $t s, VPN back on"
+
+step "official luci-base news that cannot be downloaded, a new dependency that can"
+if [ "$pm" = ipk ]; then
+	echo "src/gz e2e https://172.30.99.1:18090/r/ipk" >> /etc/opkg/customfeeds.conf
+	sed -i '/check_signature/d' /etc/opkg.conf
+	opkg update >/dev/null 2>&1
+	lb() { opkg status luci-base | awk '$1 == "Version:" { print $2 }'; }
+else
+	echo https://172.30.99.1:18090/r/apk/packages.adb > /etc/apk/repositories.d/e2e.list
+	cp /t/apk.pem /etc/apk/keys/e2e.pem
+	lb() { apk list --installed luci-base | awk '{ print $1 }'; }
+fi
+lb0=$(lb)
+pin
+uci set kmvpn_feed.feed.url=https://172.30.99.1:18090/f && uci commit kmvpn_feed
+timed 240 "kmvpn-upgrade -f with luci-base news" upgrade_f || { cat /tmp/o; fail "update with luci-base news: $(cat /var/run/kmvpn/upgrade.json)"; }
+grep -q '"state": "done"' /var/run/kmvpn/upgrade.json || fail "with luci-base news: $(cat /var/run/kmvpn/upgrade.json)"
+[ "$(lb)" = "$lb0" ] || fail "luci-base changed: $lb0 -> $(lb)"
+echo "ok   $pm: update done, luci-base left at $lb0"
+pin
+uci set kmvpn_feed.feed.url=https://172.30.99.1:18090/d && uci commit kmvpn_feed
+timed 150 "update needing a new dependency" upgrade_broken && { cat /tmp/o; fail "broken 99.0.2 succeeded"; }
+grep -q '已更新到 99.0.2，但.*已裝回' /var/run/kmvpn/upgrade.json || { cat /tmp/o; fail "new dependency: $(cat /var/run/kmvpn/upgrade.json)"; }
+# installed with 99.0.2; the rollback may remove it again as orphaned
+grep -qE "(Configuring|Installing) kmvpn-newdep" /tmp/o || { cat /tmp/o; fail "kmvpn-newdep not installed"; }
+echo "ok   $pm: new dependency installed with the update"
 IN
 
 diag() { # container: what was it doing when it wedged

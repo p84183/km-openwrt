@@ -391,7 +391,12 @@ upgrade_apk() {
 		hold_kill_switch
 		: > "$LOG.ran"
 	fi
-	apk add --upgrade ${force:+--force-reinstall} "$@"
+	# no --upgrade: it also upgrades the dependencies (luci-base...) to
+	# whatever the official repo has, and apk fetches them after our
+	# post-upgrade restarted kmvpn, when the router's own traffic has no
+	# tunnel (global mode). A dependency the new version really needs is
+	# still installed, before kmvpn (D6q)
+	apk add ${force:+--force-reinstall} "$@"
 }
 
 upgrade_opkg() {
@@ -594,20 +599,30 @@ svc_pid() {
 # after an install that worked: can the new version run and update again?
 # 0.4.1 installed fine but its kmvpn-upgrade had no exec bit, so it could
 # never update itself (DECISIONS D6o). Prints what is wrong.
-installed_ok() {
-	local i=0 pid p alive ok=
-	[ -x /usr/sbin/kmvpn-upgrade ] || { echo "kmvpn-upgrade 不能執行，之後無法更新"; return 1; }
-	# a VPN the user turned off is not running, and that is fine
-	if [ "$(uci -q get kmvpn.main.enabled)" = 1 ]; then
+# is kmvpn running and staying up? A crash on start is respawned every
+# 5 s with a new pid. One change is allowed: the sample may catch the
+# kmvpn a restart is still stopping (D6q). Prints what is wrong
+vpn_stable() {
+	local i n pid p alive
+	for n in 1 2; do
+		i=0
 		while [ -z "$(svc_pid)" ] && [ $i -lt 15 ]; do sleep 1; i=$((i + 1)); done
 		pid=$(svc_pid)
 		[ -n "$pid" ] || { echo "VPN 沒有在執行"; return 1; }
-		# one that crashes on start is respawned every 5 s with a new pid
 		sleep 6
 		# one still running is enough: a second "kmvpn run" may end meanwhile
 		alive=" $(svc_pid | tr '\n' ' ')"
-		for p in $pid; do case "$alive" in *" $p "*) ok=1 ;; esac; done
-		[ -n "$ok" ] || { echo "VPN 一直重新啟動"; return 1; }
+		for p in $pid; do case "$alive" in *" $p "*) return 0 ;; esac; done
+	done
+	echo "VPN 一直重新啟動"
+	return 1
+}
+
+installed_ok() {
+	[ -x /usr/sbin/kmvpn-upgrade ] || { echo "kmvpn-upgrade 不能執行，之後無法更新"; return 1; }
+	# a VPN the user turned off is not running, and that is fine
+	if [ "$(uci -q get kmvpn.main.enabled)" = 1 ]; then
+		vpn_stable || return 1
 	fi
 	feed_config   # what postinst restored
 	if [ "$auto" = 1 ] && ! grep -qF "$MARK" "$CRONTAB" 2>/dev/null; then
