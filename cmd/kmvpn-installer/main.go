@@ -11,6 +11,7 @@ import (
 	"context"
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -323,7 +324,7 @@ func dial(c *config, password, knownHosts string, confirm func(addr, fingerprint
 	addr := net.JoinHostPort(c.Router, strconv.Itoa(c.SSHPort))
 	conn, err := net.DialTimeout("tcp", addr, 15*time.Second)
 	if err != nil {
-		return nil, fmt.Errorf("SSH 連線 %s 失敗: %w", addr, err)
+		return nil, fmt.Errorf("連不上路由器 %s：位址或 SSH port 錯，或路由器沒開 SSH（%v）", addr, err)
 	}
 	// The handshake deadline must not fire while the web user reads
 	// the fingerprint: clear it for the confirmation, then allow
@@ -356,6 +357,9 @@ func dial(c *config, password, knownHosts string, confirm func(addr, fingerprint
 	sshConn, chans, reqs, err := ssh.NewClientConn(conn, addr, cfg)
 	if err != nil {
 		_ = conn.Close()
+		if strings.Contains(err.Error(), "unable to authenticate") {
+			return nil, fmt.Errorf("路由器 root 密碼錯誤（%s）", addr)
+		}
 		return nil, fmt.Errorf("SSH 連線 %s 失敗: %w", addr, err)
 	}
 	_ = conn.SetDeadline(time.Time{})
@@ -652,7 +656,7 @@ func install(r remote, c *config, info *routerInfo, latest string, out io.Writer
 		bit(info.kmvpnEnabled), bit(info.kmvpnRunning), bit(info.feedEnabled), bit(info.feedRunning),
 		shellQuote(latest))
 	if outStr, err := r.run(cmd, []byte(installScript)); err != nil {
-		return fmt.Errorf("安裝失敗: %v\n%s", err, outStr)
+		return fmt.Errorf("套件安裝失敗，已還原: %v\n%s", err, outStr)
 	} else if strings.TrimSpace(outStr) != "" {
 		fmt.Fprint(out, outStr)
 	}
@@ -706,17 +710,30 @@ func expectedEnabled(r remote, c *config) (bool, error) {
 	return strings.TrimSpace(out) == "1", nil
 }
 
-func reportStatus(r remote, c *config, out io.Writer) error {
+// reportStatus waits for the VPN the settings ask for. since is when the
+// kmvpn running before the import started (statusSince): an error from a
+// later run is this install's own and ends the wait at once.
+func reportStatus(r remote, c *config, since int64, out io.Writer) error {
 	enabled, err := expectedEnabled(r, c)
 	if err != nil {
 		return err
 	}
-	return pollStatus(r, enabled, 15, 2*time.Second, out)
+	return pollStatus(r, enabled, since, 15, 2*time.Second, out)
+}
+
+func statusSince(r remote) int64 {
+	s, _ := r.run("/usr/bin/kmvpn status", nil)
+	var st status
+	_ = json.Unmarshal([]byte(s), &st)
+	return st.Since
 }
 
 type status struct {
 	State      string `json:"state"`
 	Message    string `json:"message"`
+	Since      int64  `json:"since"`
+	Account    string `json:"account_state"`
+	KSPaused   bool   `json:"kill_switch_paused"`
 	Server     string `json:"server"`
 	FWBackend  string `json:"fw_backend"`
 	GuardError string `json:"guard_error"`
@@ -725,7 +742,7 @@ type status struct {
 	AccelError string `json:"accel_error"`
 }
 
-func pollStatus(r remote, enabled bool, attempts int, interval time.Duration, out io.Writer) error {
+func pollStatus(r remote, enabled bool, since int64, attempts int, interval time.Duration, out io.Writer) error {
 	// Only the expected success state returns early: the import's
 	// restart is asynchronous, so early polls can still read the
 	// pre-import status (synthetic stopped on a fresh install, the
@@ -753,6 +770,9 @@ func pollStatus(r remote, enabled bool, attempts int, interval time.Duration, ou
 			if len(errs) == 0 {
 				if enabled && st.State == "connected" {
 					fmt.Fprintf(out, "VPN 已連線（%s，防火牆後端 %s）\n", st.Server, st.FWBackend)
+					if strings.Contains(st.Account, "免費模式") {
+						fmt.Fprintf(out, "注意：帳號%s\n", st.Account)
+					}
 					var q api.Left // best effort: an older kmvpn has no "quota"
 					qs, err := r.run("/usr/bin/kmvpn quota", nil)
 					if err == nil && json.Unmarshal([]byte(qs), &q) == nil {
@@ -767,6 +787,9 @@ func pollStatus(r remote, enabled bool, attempts int, interval time.Duration, ou
 					return nil
 				}
 			}
+			if st.State == "error" && st.Since > since {
+				break
+			}
 		}
 		if i+1 < attempts {
 			time.Sleep(interval)
@@ -776,11 +799,17 @@ func pollStatus(r remote, enabled bool, attempts int, interval time.Duration, ou
 	case len(errs) > 0:
 		return fmt.Errorf("防護沒有生效: %s", strings.Join(errs, "；"))
 	case st.State == "error":
-		return fmt.Errorf("VPN 狀態錯誤: %s", st.Message)
+		hint := ""
+		if st.KSPaused {
+			hint = "；路由器每 10 分鐘自動重試，這段時間 kill switch 暫停，區網走一般網路"
+		}
+		return fmt.Errorf("VPN 沒有連上：%s%s", st.Message, hint)
 	case enabled && st.State == "stopped":
-		return fmt.Errorf("設定 enabled=true，但 VPN 是 stopped（服務沒有起來）")
+		return fmt.Errorf("VPN 服務沒有起來")
+	case st.Message != "":
+		return fmt.Errorf("VPN 30 秒內沒有連上（重試中：%s），路由器會繼續重試", st.Message)
 	default:
-		return fmt.Errorf("等不到 VPN 連線（狀態 %s）", last)
+		return fmt.Errorf("VPN 30 秒內沒有連上（狀態 %s），路由器會繼續重試", last)
 	}
 }
 
@@ -809,6 +838,9 @@ func run(configPath, knownHosts string, out io.Writer) error {
 // form: dial, detect, download and install unless already current,
 // apply the settings, then report the VPN status.
 func installConfig(c *config, password, knownHosts string, out io.Writer, confirm func(addr, fingerprint string) bool) error {
+	if err := checkAccount(c, out); err != nil {
+		return err
+	}
 	r, err := dial(c, password, knownHosts, confirm)
 	if err != nil {
 		return err
@@ -838,6 +870,7 @@ func installConfig(c *config, password, knownHosts string, out io.Writer, confir
 			return err
 		}
 	}
+	since := statusSince(r)
 	if err := applySettings(r, c, out); err != nil {
 		return err
 	}
@@ -846,7 +879,44 @@ func installConfig(c *config, password, knownHosts string, out io.Writer, confir
 		return fmt.Errorf("安裝後 kmvpn 無法執行: %v\n%s", err, v)
 	}
 	fmt.Fprintf(out, "kmvpn 版本 %s\n", strings.TrimSpace(v))
-	return reportStatus(r, c, out)
+	if err := reportStatus(r, c, since, out); err != nil {
+		return fmt.Errorf("已裝好並套用設定，但%w。改好設定再按「安裝」只會重新套用設定", err)
+	}
+	return nil
+}
+
+// newAPI is the KM API client for the account check and the form's
+// quota button (a variable so tests can point it at their server).
+var newAPI = func(apiURL string) *api.Client { return api.New(apiURL, false, 2, "zh_tw", "1.9") }
+
+// checkAccount logs in with the settings' account and password before the
+// router is touched. Only the server refusing them stops the install; a PC
+// that cannot reach the API (the router may still) only gets a warning.
+func checkAccount(c *config, out io.Writer) error {
+	f, err := settingsfile.Parse(c.Settings)
+	if err != nil {
+		return nil // validated already; the router's import reports it
+	}
+	v := f.Settings.VPN
+	if v.Account == nil || v.Password == nil || *v.Password == "" {
+		return nil
+	}
+	n, _ := strconv.Atoi(*v.Account)
+	apiURL := ""
+	if v.APIURL != nil {
+		apiURL = *v.APIURL
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	_, err = newAPI(apiURL).Login(ctx, n, *v.Password)
+	var ae *api.APIError
+	switch {
+	case errors.As(err, &ae):
+		return fmt.Errorf("KM 帳號登入被拒：%s（路由器沒有任何變動）", api.Text(err))
+	case err != nil:
+		fmt.Fprintf(out, "警告：電腦連不到 KM 伺服器，沒辦法先檢查帳號密碼，繼續安裝（%v）\n", err)
+	}
+	return nil
 }
 
 func orNone(s string) string {

@@ -54,7 +54,6 @@ type webServer struct {
 	configPath string
 	install    installFunc
 	fetchLines func(ctx context.Context) ([]api.Line, error)
-	newAPI     func(apiURL string) *api.Client // for "quota" (tests swap it)
 	srv        *http.Server
 	lines      []api.Line // cached after the first successful fetch
 
@@ -84,8 +83,7 @@ func newWebServer(knownHosts, configPath string, install installFunc) (*webServe
 		// and no password is involved at all.
 		fetchLines: func(ctx context.Context) ([]api.Line, error) {
 			return api.New("", false, 2, "zh_tw", "1.9").GetLines(ctx, 0)
-		},
-		newAPI: func(apiURL string) *api.Client { return api.New(apiURL, false, 2, "zh_tw", "1.9") }}
+		}}
 	if _, err := os.Stat(configPath); err == nil {
 		// Parse and validate, but a hand-written file may
 		// legitimately have no settings yet: prefill its fields
@@ -579,7 +577,7 @@ func (w *webServer) handleQuota(rw http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
-	a := w.newAPI(apiURL)
+	a := newAPI(apiURL)
 	if password != "" {
 		acc, err := a.Login(ctx, n, password)
 		if err != nil {
