@@ -259,7 +259,7 @@ rm -f "$LOG.ran"
 upgrade_apk "$url" armv7
 grep -q "apk --keys-dir $DIR/apk/keys verify $DIR/apk/kmvpn-0.3.5-r0-armv7.apk" "$work/apk.args" &&
 	grep -q "apk --keys-dir $DIR/apk/keys verify $DIR/apk/luci-app-kmvpn-0.3.5-r0.apk" "$work/apk.args" &&
-	grep -q 'apk add --upgrade' "$work/apk.args" ||
+	grep -q 'apk add /' "$work/apk.args" ||
 	{ echo "FAIL apk pinned verify: $(cat "$work/apk.args")"; fail=1; }
 [ "$hold_calls" = $((before + 1)) ] && [ -e "$LOG.ran" ] || { echo "FAIL apk install did not hold kill switch"; fail=1; }
 echo "ok   apk packages verified against the pinned key only"
@@ -285,8 +285,8 @@ current=0.3.6 latest=0.3.5 ui_current=0.3.4
 before=$hold_calls
 rm -f "$LOG.ran"
 upgrade_apk "$url" armv7
-grep -q 'apk add --upgrade .*/luci-app-kmvpn-' "$work/apk.args" &&
-	! grep -q 'apk add --upgrade .*/kmvpn-0' "$work/apk.args" ||
+grep -q 'apk add .*/luci-app-kmvpn-' "$work/apk.args" &&
+	! grep -q 'apk add .*/kmvpn-0' "$work/apk.args" ||
 	{ echo "FAIL apk downgrade install set: $(cat "$work/apk.args")"; fail=1; }
 [ "$hold_calls" = "$before" ] && [ ! -e "$LOG.ran" ] || { echo "FAIL apk UI-only held kill switch"; fail=1; }
 echo "ok   older feed does not downgrade kmvpn (apk)"
@@ -334,7 +334,7 @@ grep -q 'install --force-downgrade ' "$work/opkg-install.args" &&
 current=0.3.5 latest=0.3.5 ui_current=0.3.5
 : > "$work/apk.args"
 upgrade_apk "$url" armv7
-grep -q 'apk add --upgrade --force-reinstall' "$work/apk.args" ||
+grep -q 'apk add --force-reinstall /' "$work/apk.args" ||
 	{ echo "FAIL apk -f args: $(cat "$work/apk.args")"; fail=1; }
 echo "ok   -f force-reinstalls on apk and opkg"
 force=
@@ -416,5 +416,21 @@ feed_config
 [ "$KMVPN_FEED_TOKEN" = savedtok ] ||
 	{ echo "FAIL saved token not exported: '$KMVPN_FEED_TOKEN'"; fail=1; }
 echo "ok   feed_config saved token exported"
+
+# the post-install VPN check against a fake clock: one restart (postinst,
+# a reload) is fine, a crash loop is not (D6q)
+eval "$(sed -n '/^vpn_stable() {/,/^}/p' "$src")"
+sleep() { clock=$((clock + $1)); }
+vpn() { # description expected(0/1) svc_pid body
+	clock=0
+	eval "svc_pid() { $3; }"
+	vpn_stable >/dev/null; got=$?
+	if [ "$got" = "$2" ]; then echo "ok   $1"; else echo "FAIL $1: got $got"; fail=1; fi
+}
+vpn "vpn stable"         0 'echo 100'
+vpn "vpn restarted once" 0 '[ $clock -lt 3 ] && echo 100 || echo 200'
+vpn "vpn crash loop"     1 'echo $((100 + clock / 5))'
+vpn "vpn not running"    1 ':'
+unset -f sleep
 
 exit $fail
