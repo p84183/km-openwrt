@@ -361,7 +361,7 @@ func dial(c *config, password, knownHosts string, confirm func(addr, fingerprint
 		if e := err.Error(); strings.Contains(e, "unable to authenticate") {
 			// The methods tried are the ones the router offered.
 			if strings.Contains(e, "password") || strings.Contains(e, "keyboard-interactive") {
-				return nil, fmt.Errorf("路由器 root 密碼錯誤（%s）", addr)
+				return nil, fmt.Errorf("路由器 root 密碼錯誤，或路由器沒允許 root 用密碼登入（%s；LuCI 的 System → Administration → SSH Access 打開 Allow root logins with password）", addr)
 			}
 			return nil, fmt.Errorf("路由器 %s 不接受密碼登入：請在 LuCI 的 System → Administration → SSH Access 打開 Password authentication 和 Allow root logins with password", addr)
 		}
