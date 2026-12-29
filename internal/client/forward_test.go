@@ -36,7 +36,7 @@ func (p *probeConn) SendCommand(cmd proto.Command, _ []byte) error {
 }
 
 func (p *probeConn) Receive(deadline time.Time) ([]byte, *proto.Message, error) {
-	p.waits = append(p.waits, time.Until(deadline).Round(time.Second))
+	p.waits = append(p.waits, (time.Until(deadline)+time.Second-1)/time.Second*time.Second) // round up: a slow scheduler only shortens it
 	answer := p.script[0]
 	p.script = p.script[1:]
 	if answer {
@@ -52,6 +52,7 @@ func TestForwardProbeLikeIOS(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer r.Close()
 	defer w.Close()
 	// idle, 1st reply lost, 2nd answered; idle, both lost
 	conn := &probeConn{script: []bool{false, false, true, false, false, false}}
