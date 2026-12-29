@@ -429,6 +429,8 @@ vpn() { # description expected(0/1) svc_pid body
 }
 vpn "vpn stable"         0 'echo 100'
 vpn "vpn restarted once" 0 '[ $clock -lt 3 ] && echo 100 || echo 200'
+# slow start (14 s), then a restart: each sample gets its own 15 s
+vpn "vpn slow start, restart" 0 'if [ $clock -lt 14 ]; then :; elif [ $clock -lt 20 ]; then echo 100; elif [ $clock -lt 23 ]; then :; else echo 200; fi'
 vpn "vpn crash loop"     1 'echo $((100 + clock / 5))'
 vpn "vpn not running"    1 ':'
 unset -f sleep

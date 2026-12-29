@@ -603,8 +603,9 @@ svc_pid() {
 # 5 s with a new pid. One change is allowed: the sample may catch the
 # kmvpn a restart is still stopping (D6q). Prints what is wrong
 vpn_stable() {
-	local i=0 n pid p alive
+	local i n pid p alive
 	for n in 1 2; do
+		i=0
 		while [ -z "$(svc_pid)" ] && [ $i -lt 15 ]; do sleep 1; i=$((i + 1)); done
 		pid=$(svc_pid)
 		[ -n "$pid" ] || { echo "VPN 沒有在執行"; return 1; }
