@@ -11,6 +11,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -777,6 +779,54 @@ func TestPollStatusOutcome(t *testing.T) {
 	if err := pollStatus(f, true, 0, 2, 0, &out); err == nil || err.Error() != "VPN 30 秒內沒有連上（重試中：取得線路失敗：timeout），路由器會繼續重試" {
 		t.Fatalf("retrying: %v", err)
 	}
+	// status unreadable before the import: no early end
+	if since := statusSince(&fakeRemote{}); since != math.MaxInt64 {
+		t.Fatalf("unreadable status: since=%d", since)
+	}
+}
+
+// A refused login says whether the password was wrong or the router
+// does not take passwords at all (only the methods it offers are tried).
+func TestDialAuthError(t *testing.T) {
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := ssh.NewSignerFromKey(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		srv  ssh.ServerConfig
+		want string
+	}{
+		{"wrong password", ssh.ServerConfig{PasswordCallback: func(ssh.ConnMetadata, []byte) (*ssh.Permissions, error) {
+			return nil, errors.New("no")
+		}}, "路由器 root 密碼錯誤"},
+		{"keys only", ssh.ServerConfig{PublicKeyCallback: func(ssh.ConnMetadata, ssh.PublicKey) (*ssh.Permissions, error) {
+			return nil, errors.New("no")
+		}}, "不接受密碼登入"},
+	} {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv := tc.srv
+		srv.AddHostKey(signer)
+		go func() {
+			if c, err := ln.Accept(); err == nil {
+				_, _, _, _ = ssh.NewServerConn(c, &srv)
+				c.Close()
+			}
+		}()
+		port := ln.Addr().(*net.TCPAddr).Port
+		_, err = dial(&config{Router: "127.0.0.1", SSHPort: port}, "pw", filepath.Join(t.TempDir(), "kh"), func(string, string) bool { return true })
+		ln.Close()
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: %v", tc.name, err)
+		}
+	}
 }
 
 // The account check before the router is touched: only a refusal stops.
@@ -810,6 +860,10 @@ func TestCheckAccount(t *testing.T) {
 	}
 	if err := checkAccount(&config{Settings: []byte(settingsDoc)}, &out); err != nil || logins != 3 {
 		t.Fatalf("settingsDoc: %v logins=%d", err, logins)
+	}
+	off := &config{Settings: []byte(`{"format":"kmvpn-settings","version":1,"secrets_included":true,"settings":{"vpn":{"enabled":false,"account":"12345","password":"bad"}}}`)}
+	if err := checkAccount(off, &out); err != nil || logins != 3 {
+		t.Fatalf("vpn off: %v logins=%d", err, logins)
 	}
 	apiSrv.Close() // the PC cannot reach the API: warn, go on
 	if err := checkAccount(cfg("pw"), &out); err != nil || !strings.Contains(out.String(), "警告：電腦連不到 KM 伺服器") {

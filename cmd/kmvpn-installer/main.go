@@ -15,6 +15,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"os"
@@ -357,8 +358,12 @@ func dial(c *config, password, knownHosts string, confirm func(addr, fingerprint
 	sshConn, chans, reqs, err := ssh.NewClientConn(conn, addr, cfg)
 	if err != nil {
 		_ = conn.Close()
-		if strings.Contains(err.Error(), "unable to authenticate") {
-			return nil, fmt.Errorf("路由器 root 密碼錯誤（%s）", addr)
+		if e := err.Error(); strings.Contains(e, "unable to authenticate") {
+			// The methods tried are the ones the router offered.
+			if strings.Contains(e, "password") || strings.Contains(e, "keyboard-interactive") {
+				return nil, fmt.Errorf("路由器 root 密碼錯誤（%s）", addr)
+			}
+			return nil, fmt.Errorf("路由器 %s 不接受密碼登入：請在 LuCI 的 System → Administration → SSH Access 打開 Password authentication 和 Allow root logins with password", addr)
 		}
 		return nil, fmt.Errorf("SSH 連線 %s 失敗: %w", addr, err)
 	}
@@ -722,9 +727,11 @@ func reportStatus(r remote, c *config, since int64, out io.Writer) error {
 }
 
 func statusSince(r remote) int64 {
-	s, _ := r.run("/usr/bin/kmvpn status", nil)
+	s, err := r.run("/usr/bin/kmvpn status", nil)
 	var st status
-	_ = json.Unmarshal([]byte(s), &st)
+	if err != nil || json.Unmarshal([]byte(s), &st) != nil {
+		return math.MaxInt64 // unknown: no early end, wait the full time
+	}
 	return st.Since
 }
 
@@ -892,13 +899,14 @@ var newAPI = func(apiURL string) *api.Client { return api.New(apiURL, false, 2, 
 // checkAccount logs in with the settings' account and password before the
 // router is touched. Only the server refusing them stops the install; a PC
 // that cannot reach the API (the router may still) only gets a warning.
+// Settings that turn the VPN off are not checked: they never log in.
 func checkAccount(c *config, out io.Writer) error {
 	f, err := settingsfile.Parse(c.Settings)
 	if err != nil {
 		return nil // validated already; the router's import reports it
 	}
 	v := f.Settings.VPN
-	if v.Account == nil || v.Password == nil || *v.Password == "" {
+	if v.Account == nil || v.Password == nil || *v.Password == "" || (v.Enabled != nil && !*v.Enabled) {
 		return nil
 	}
 	n, _ := strconv.Atoi(*v.Account)
