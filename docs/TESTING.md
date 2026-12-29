@@ -27,10 +27,12 @@ scripts/vm.sh start 25
 scripts/vm.sh install 25 dist/kmvpn-*-aarch64.apk dist/luci-app-kmvpn-*.apk
 #   24 版：scripts/vm.sh install 24 dist/kmvpn_*_aarch64.ipk dist/luci-app-kmvpn_*_all.ipk
 cd ~/git/km-openwrt && go run ./tools/mockserver   # 另開視窗，測試期間保持開著
+# kmvpn 只接受 https：讓虛擬機信任模擬伺服器的自簽憑證（第一次啟動時產生 mockserver.crt；重裝 ca-bundle 或換 -ip 後再做一次）
+scripts/vm.sh ssh 25 'cat >> /etc/ssl/certs/ca-certificates.crt' < mockserver.crt
 ```
 
 1. 瀏覽器開 <http://127.0.0.1:8081>（24 版 8080），帳號 `root`、密碼空白。
-2. **Services → KM VPN**：啟用、帳號 `123`、密碼隨意，進階設定 → API 網址 `http://10.0.2.2:18080`。
+2. **Services → KM VPN**：啟用、帳號 `123`、密碼隨意，進階設定 → API 網址 `https://10.0.2.2:18081`。
 3. Save & Apply，狀態應為「已連線」，線路選單有「測試線路」。
 
 ```bash
