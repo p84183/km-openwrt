@@ -10,6 +10,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -18,9 +19,11 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/crypto/ssh"
 
+	"github.com/p84183/km-openwrt/internal/api"
 	"github.com/p84183/km-openwrt/internal/feed"
 )
 
@@ -304,7 +307,7 @@ func TestDetectAndApply(t *testing.T) {
 	if got := string(f.uploads["/tmp/kmvpn-installer.AbC123/settings.json"]); got != settingsDoc {
 		t.Fatalf("settings uploaded changed: %s", got)
 	}
-	if err := reportStatus(f, c, &out); err != nil {
+	if err := reportStatus(f, c, 0, &out); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(out.String(), "VPN 已連線（hk1，防火牆後端 nft）\n剩餘天數 30天，剩餘流量 9.5GB\n") {
@@ -312,11 +315,11 @@ func TestDetectAndApply(t *testing.T) {
 	}
 	out.Reset()
 	f.quota = "查詢剩餘流量失敗: 登入已失效\n"
-	if err := pollStatus(f, true, 1, 0, &out); err != nil || !strings.HasSuffix(out.String(), "）\n查詢剩餘流量失敗: 登入已失效\n") {
+	if err := pollStatus(f, true, 0, 1, 0, &out); err != nil || !strings.HasSuffix(out.String(), "）\n查詢剩餘流量失敗: 登入已失效\n") {
 		t.Fatalf("quota failure: %v %q", err, out.String())
 	}
 	f.status = `{"state":"error","message":"帳號錯誤"}`
-	if err := pollStatus(f, true, 2, 0, &out); err == nil {
+	if err := pollStatus(f, true, 0, 2, 0, &out); err == nil {
 		t.Fatal("error state accepted")
 	}
 }
@@ -339,7 +342,7 @@ func TestPollStatus(t *testing.T) {
 	} {
 		f := &fakeRemote{status: tc.status}
 		var out bytes.Buffer
-		if err := pollStatus(f, tc.enabled, 2, 0, &out); (err != nil) != tc.wantErr {
+		if err := pollStatus(f, tc.enabled, 0, 2, 0, &out); (err != nil) != tc.wantErr {
 			t.Errorf("%s: err=%v, wantErr=%v", name, err, tc.wantErr)
 		}
 	}
@@ -356,7 +359,7 @@ func TestPollStatus(t *testing.T) {
 	} {
 		f := &fakeRemote{statuses: tc.statuses}
 		var out bytes.Buffer
-		if err := pollStatus(f, tc.enabled, 3, 0, &out); err != nil {
+		if err := pollStatus(f, tc.enabled, 0, 3, 0, &out); err != nil {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
@@ -367,11 +370,11 @@ func TestPollStatus(t *testing.T) {
 	if en, err := expectedEnabled(f, c); err != nil || !en {
 		t.Fatalf("expectedEnabled router=1: %v %v", en, err)
 	}
-	if err := pollStatus(f, true, 2, 0, &out); err == nil {
+	if err := pollStatus(f, true, 0, 2, 0, &out); err == nil {
 		t.Fatal("stopped with router enabled=1 accepted")
 	}
 	f.enabled = "0\n"
-	if err := reportStatus(f, c, &out); err != nil {
+	if err := reportStatus(f, c, 0, &out); err != nil {
 		t.Fatalf("stopped with router enabled=0: %v", err)
 	}
 }
@@ -748,5 +751,68 @@ func TestInstallScriptRealFeed(t *testing.T) {
 		if !strings.Contains(got, want) {
 			t.Errorf("%s: never installed\n%s", pm, got)
 		}
+	}
+}
+
+// An error from the kmvpn run the import started ends the wait at once and
+// says why; one from the run before the import does not.
+func TestPollStatusOutcome(t *testing.T) {
+	loginErr := `{"state":"error","message":"登入失敗：密碼錯誤","since":200,"kill_switch_paused":true}`
+	f := &fakeRemote{statuses: []string{loginErr}}
+	var out bytes.Buffer
+	start := time.Now()
+	err := pollStatus(f, true, 100, 15, time.Hour, &out)
+	if err == nil || time.Since(start) > time.Minute ||
+		err.Error() != "VPN 沒有連上：登入失敗：密碼錯誤；路由器每 10 分鐘自動重試，這段時間 kill switch 暫停，區網走一般網路" {
+		t.Fatalf("new error: %v", err)
+	}
+	// the same error from before the import: keep waiting
+	f = &fakeRemote{statuses: []string{loginErr, `{"state":"connected","server":"hk1","account_state":"流量已用完（免費模式）"}`}}
+	out.Reset()
+	if err := pollStatus(f, true, 200, 3, 0, &out); err != nil || !strings.Contains(out.String(), "注意：帳號流量已用完（免費模式）\n") {
+		t.Fatalf("stale error: %v %q", err, out.String())
+	}
+	// still retrying: the router's reason, not the raw status
+	f = &fakeRemote{status: `{"state":"retrying","message":"取得線路失敗：timeout"}`}
+	if err := pollStatus(f, true, 0, 2, 0, &out); err == nil || err.Error() != "VPN 30 秒內沒有連上（重試中：取得線路失敗：timeout），路由器會繼續重試" {
+		t.Fatalf("retrying: %v", err)
+	}
+}
+
+// The account check before the router is touched: only a refusal stops.
+func TestCheckAccount(t *testing.T) {
+	var logins int
+	apiSrv := httptest.NewTLSServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		logins++
+		if r.URL.Query().Get("LoginPwd") == "pw" {
+			fmt.Fprint(rw, `{"Status":1,"Data":{"Account":12345,"Token":"tk"}}`)
+			return
+		}
+		fmt.Fprint(rw, `{"Status":0,"Msg":"密碼錯誤"}`)
+	}))
+	defer apiSrv.Close()
+	old := newAPI
+	defer func() { newAPI = old }()
+	newAPI = func(string) *api.Client {
+		a := api.New(apiSrv.URL, false, 2, "zh_tw", "1.9")
+		a.HTTP = apiSrv.Client()
+		return a
+	}
+	cfg := func(pw string) *config {
+		return &config{Settings: []byte(`{"format":"kmvpn-settings","version":1,"secrets_included":true,"settings":{"vpn":{"account":"12345","password":"` + pw + `"}}}`)}
+	}
+	var out bytes.Buffer
+	if err := checkAccount(cfg("pw"), &out); err != nil || out.Len() != 0 {
+		t.Fatalf("ok: %v %q", err, out.String())
+	}
+	if err := checkAccount(cfg("bad"), &out); err == nil || err.Error() != "KM 帳號登入被拒：密碼錯誤（路由器沒有任何變動）" {
+		t.Fatalf("refused: %v", err)
+	}
+	if err := checkAccount(&config{Settings: []byte(settingsDoc)}, &out); err != nil || logins != 3 {
+		t.Fatalf("settingsDoc: %v logins=%d", err, logins)
+	}
+	apiSrv.Close() // the PC cannot reach the API: warn, go on
+	if err := checkAccount(cfg("pw"), &out); err != nil || !strings.Contains(out.String(), "警告：電腦連不到 KM 伺服器") {
+		t.Fatalf("unreachable: %v %q", err, out.String())
 	}
 }

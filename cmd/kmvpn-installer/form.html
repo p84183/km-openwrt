@@ -305,7 +305,7 @@ async function poll() {
     $("install_btn").disabled = false;
     if (!s.log || !s.log.length) show("log", ""); // drop the 安裝中… placeholder
     if (s.success) show("notice", "安裝成功。可以按「儲存設定檔」把這次的設定存起來，下次開啟自動預填。");
-    else show("error", "安裝失敗：" + (s.error || "不明錯誤"));
+    else show("error", s.error || "安裝失敗（不明錯誤）");
   }
 }
 

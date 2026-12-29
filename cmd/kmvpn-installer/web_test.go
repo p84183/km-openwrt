@@ -869,7 +869,9 @@ func TestWebQuota(t *testing.T) {
 	}))
 	defer apiSrv.Close()
 	var gotURL string
-	w.newAPI = func(apiURL string) *api.Client {
+	old := newAPI
+	defer func() { newAPI = old }()
+	newAPI = func(apiURL string) *api.Client {
 		gotURL = apiURL
 		a := api.New(apiSrv.URL, false, 2, "zh_tw", "1.9")
 		a.HTTP = apiSrv.Client()
